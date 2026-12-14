@@ -27,13 +27,13 @@ window.TASTECARD_CONFIG = {
 
   // 홈 화면에 보이는 예시 카드. 자유롭게 바꾸세요.
   SAMPLE_CARD: {
-    nameKo: "이서윤",
-    nameEn: "Seo-yun Lee",
-    likes: ["이탈리안", "사시미·일식", "와인 페어링", "담백한 한식", "해산물"],
+    nameKo: "류선재",
+    nameEn: "Sun-jae Ryu",
+    likes: ["프렌치", "이탈리안", "사시미·일식", "와인 페어링", "스테이크"],
     avoids: ["고수", "과하게 매운 음식"],
-    notes: ["소식 선호", "조용한 자리 선호"],
-    into: ["전시·미술", "와인 공부", "일본 여행", "재즈바"],
-    regions: ["강남·서초", "한남·이태원"],
+    notes: ["조용한 자리 선호"],
+    into: ["여행", "전시·미술", "음악·재즈바"],
+    regions: ["성수·서울숲", "한남·이태원"],
     role: "",
     contact: "",
     theme: "ivory"

@@ -292,11 +292,12 @@ input,textarea,select{ font:inherit; color:inherit; }
   align-content:start;
   margin-top:clamp(6px,1.9cqw,15px);
 }
-.spec{ min-width:0; display:flex; flex-direction:column; gap:clamp(2px,.7cqw,5px); }
+.spec{ min-width:0; display:flex; flex-direction:column; gap:clamp(5px,1.2cqw,10px); }
 .spec-label{
   font-family:var(--font-mono); font-weight:400;
   font-size:clamp(6.4px,1.45cqw,10px); letter-spacing:.16em; text-transform:uppercase;
   color:var(--face-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  margin-bottom:clamp(2px,.5cqw,4px);
 }
 .spec-value{
   font-size:clamp(9.5px,2.9cqw,18px); line-height:1.45; font-weight:500;
@@ -483,6 +484,10 @@ input,textarea,select{ font:inherit; color:inherit; }
 .field-help{ font-size:11.5px; color:var(--ink-3); margin-top:8px; line-height:1.6; }
 .field-error{ font-size:11.5px; color:var(--danger); margin-top:8px; }
 
+.form-section-hint{
+  font-size:12px; color:var(--ink-2); line-height:1.5;
+  margin:-4px 0 10px; font-weight:400; letter-spacing:-.01em;
+}
 .chips{ display:flex; flex-wrap:wrap; gap:6px; }
 .chip{
   border:1px solid var(--line-strong); background:transparent; color:var(--ink-2);

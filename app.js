@@ -18,15 +18,15 @@
   var MAX = { likes: 8, avoids: 8, notes: 5, into: 5, regions: 3 };
 
   var PRESETS = {
-    likes: ['담백한 한식', '이탈리안', '사시미·일식', '해산물', '스테이크', '파스타·리조또',
+    likes: ['담백한 한식', '이탈리안', '프렌치', '사시미·일식', '해산물', '스테이크', '파스타·리조또',
       '브런치', '태국 음식', '베트남 음식', '중식', '멕시칸', '오마카세',
-      '와인 페어링', '내추럴 와인', '커피·디저트', '채식', '매운 음식', '곱창·술안주'],
-    avoids: ['고수', '갑각류 알레르기', '견과류 알레르기', '유제품', '글루텐', '생굴',
+      '와인 페어링', '내추럴 와인', '커피·디저트', '채식', '매운 음식', '곱창', '술안주'],
+    avoids: ['고수', '유제품', '글루텐', '생굴',
       '내장', '과하게 매운 음식', '기름진 튀김', '과하게 단 음식', '양고기', '파', '오이', '돼지고기'],
     notes: ['소식 선호', '조용한 자리 선호', '늦게까지 괜찮아요', '2차도 좋아요',
       '디저트는 필수', '술은 약해요', '논알콜 환영', '대화 위주로'],
-    into: ['전시·미술', '독서', '골프', '와인 공부', '마작', '가죽공예',
-      '일본 여행', '재즈바', '러닝', '필라테스', '요가', '사진', '영화·드라마', '테니스', '등산', '베이킹'],
+    into: ['여행', '전시·미술', '독서', '골프', '와인 공부', '마작', '가죽공예',
+      '재즈바', '러닝', '필라테스', '요가', '사진', '영화·드라마', '테니스', '등산', '베이킹'],
     regions: ['강남·서초', '한남·이태원', '청담·압구정', '성수·서울숲', '광화문·여의도',
       '홍대·합정', '종로·을지로', '판교·분당', '기흥·수지', '잠실·송파']
   };
@@ -455,13 +455,14 @@
   /* ------------------------------------------------------------
      Taste form
      ------------------------------------------------------------ */
-  function chipsSection(key, title, en) {
+  function chipsSection(key, title, en, hint) {
     return '' +
       '<div class="form-section">' +
         '<div class="form-section-head">' +
           '<div class="form-section-title">' + title + '<span class="en">' + en + '</span></div>' +
           '<span class="form-section-note" data-count-for="' + key + '">0 / ' + MAX[key] + '</span>' +
         '</div>' +
+        (hint ? '<p class="form-section-hint">' + hint + '</p>' : '') +
         '<div class="chips" data-chips="' + key + '"></div>' +
       '</div>';
   }
@@ -475,11 +476,11 @@
         '</div>' +
         '<div class="field">' +
           '<label class="field-label">한글 이름 <span class="req">*</span></label>' +
-          '<input class="input" data-field="nameKo" type="text" maxlength="16" placeholder="예: 김지현" autocomplete="name" aria-label="한글 이름">' +
+          '<input class="input" data-field="nameKo" type="text" maxlength="16" placeholder="예: 류선재" autocomplete="name" aria-label="한글 이름">' +
         '</div>' +
         '<div class="field">' +
           '<label class="field-label">영문 이름 <span class="opt">선택</span></label>' +
-          '<input class="input" data-field="nameEn" type="text" maxlength="32" placeholder="예: Ji Hyun Kim" autocomplete="off" aria-label="영문 이름">' +
+          '<input class="input" data-field="nameEn" type="text" maxlength="32" placeholder="예: Sun-jae Ryu" autocomplete="off" aria-label="영문 이름">' +
         '</div>' +
       '</div>';
   }
@@ -492,11 +493,11 @@
           '<div class="details-body">' +
             '<div class="field">' +
               '<label class="field-label">소속 · 직함 <span class="opt">선택</span></label>' +
-              '<input class="input" data-field="role" type="text" maxlength="60" placeholder="예: Principal Professional, Samsung SDI" aria-label="소속 · 직함">' +
+              '<input class="input" data-field="role" type="text" maxlength="60" placeholder="예: 디자이너 / 크리에이티브 디렉터" aria-label="소속 · 직함">' +
             '</div>' +
             '<div class="field">' +
               '<label class="field-label">연락처 · SNS <span class="opt">선택</span></label>' +
-              '<input class="input" data-field="contact" type="text" maxlength="80" placeholder="예: to.jihyun@gmail.com" aria-label="연락처 · SNS">' +
+              '<input class="input" data-field="contact" type="text" maxlength="80" placeholder="예: hello@tastecard.me 또는 @instagram" aria-label="연락처 · SNS">' +
               '<p class="field-help">명함 뒷면에만 표시됩니다. 공유 링크를 아무나 열 수 있으니 공개되어도 괜찮은 정보만 적어 주세요.</p>' +
             '</div>' +
           '</div>' +
@@ -508,11 +509,11 @@
     var core = [
       nameSection(),
       chipsSection('likes', '좋아하는 음식', 'Likes'),
-      chipsSection('avoids', '못 먹는 음식 · 기피', 'Avoid')
+      chipsSection('avoids', '못 먹는 음식 · 기피', 'Avoid', '*알러지는 직접 입력으로 (알러지) 로 적어주세요.'),
     ].join('');
     var extra = [
       chipsSection('notes', '식사 메모', 'Dining Note'),
-      chipsSection('into', '요즘 빠진 것', 'Lately Into'),
+      chipsSection('into', '요즘 빠진 것', 'Lately Into', '최근 재밌게 본 드라마나 영화를 넣어주셔도 좋아요!'),
       chipsSection('regions', '선호 모임 지역', 'Regions'),
       backFieldsSection()
     ].join('');
@@ -741,11 +742,11 @@
   function renderHome() {
     if (!state.sampleCard) {
       state.sampleCard = normCard(CONFIG.SAMPLE_CARD || {
-        nameKo: '이서윤', nameEn: 'Seo-yun Lee',
-        likes: ['이탈리안', '사시미·일식', '와인 페어링'],
+        nameKo: '류선재', nameEn: 'Sun-jae Ryu',
+        likes: ['프렌치', '이탈리안', '사시미·일식', '와인 페어링'],
         avoids: ['고수'],
-        notes: ['소식 선호'],
-        into: ['전시·미술', '와인 공부'],
+        notes: ['조용한 자리 선호'],
+        into: ['여행', '전시·미술'],
         theme: 'ivory'
       });
     }
@@ -1507,10 +1508,11 @@
 
   function drawSpec(ctx, x, y, width, label, value, pal, mono) {
     drawMono(ctx, label, x, y, 16, pal.muted, 2.2);
+    var labelGap = 48;
     if (!value) {
       ctx.fillStyle = pal.muted;
       ctx.font = '400 26px "Pretendard Variable", Pretendard, sans-serif';
-      ctx.fillText('—', x, y + 36);
+      ctx.fillText('—', x, y + labelGap);
       return 1;
     }
     ctx.fillStyle = pal.ink;
@@ -1519,7 +1521,7 @@
       : '500 30px "Pretendard Variable", Pretendard, sans-serif';
     var lines = wrapLines(ctx, value, width, mono ? 3 : 3);
     for (var i = 0; i < lines.length; i++) {
-      ctx.fillText(lines[i], x, y + 36 + i * (mono ? 36 : 42));
+      ctx.fillText(lines[i], x, y + labelGap + i * (mono ? 36 : 42));
     }
     return lines.length;
   }
