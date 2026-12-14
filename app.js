@@ -1593,9 +1593,9 @@
     ctx.restore();
   }
 
-  function makeCardImage(card) {
+  function makeCardImage(card, onlyFront) {
     var c = normCard(card);
-    var sides = hasBack(c) ? ['front', 'back'] : ['front'];
+    var sides = (!onlyFront && hasBack(c)) ? ['front', 'back'] : ['front'];
     var scale = 2;
     var gap = 28;
     var canvas = document.createElement('canvas');
@@ -1616,13 +1616,21 @@
     return { canvas: canvas, count: sides.length };
   }
 
-  function downloadCardPNG(card) {
+  function downloadCardPNG(card, onlyFront) {
     var c = normCard(card);
     if (!c.nameKo && !c.nameEn) { toast('이름을 먼저 입력해 주세요.'); return; }
+
+    // 뒷면 정보가 있는데 다운로드 모드가 지정되지 않은 경우, 선택 모달을 띄워 물어봅니다.
+    if (onlyFront === undefined && hasBack(c)) {
+      openDownloadChoiceModal(c);
+      return;
+    }
+
     ensureFonts().then(function () {
-      var out = makeCardImage(c);
+      var out = makeCardImage(c, !!onlyFront);
       var canvas = out.canvas;
-      var filename = 'TasteCard_' + safeName(c.nameEn || c.nameKo) + (out.count > 1 ? '_front-back' : '') + '.png';
+      var suffix = onlyFront ? '_front' : (out.count > 1 ? '_front-back' : '');
+      var filename = 'TasteCard_' + safeName(c.nameEn || c.nameKo) + suffix + '.png';
       var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
       if (isIOS || !canvas.toBlob) {
@@ -1640,11 +1648,27 @@
         a.click();
         a.remove();
         setTimeout(function () { URL.revokeObjectURL(url); }, 6000);
-        toast('명함 이미지를 저장했어요.');
+        toast(onlyFront ? '앞면 명함 이미지를 저장했어요.' : '명함 이미지를 저장했어요.');
       }, 'image/png');
     }).catch(function (err) {
       toast((err && err.message) || '이미지를 저장하지 못했습니다.');
     });
+  }
+
+  function openDownloadChoiceModal(card) {
+    var html = '<div class="download-choice-body">' +
+      '<p class="field-help" style="margin-bottom:18px">저장할 방식을 선택해 주세요.</p>' +
+      '<div style="display:flex; flex-direction:column; gap:10px;">' +
+        '<button class="btn btn-solid btn-block" type="button" id="btnSaveFrontOnly">앞면만 저장 (취향 명함)</button>' +
+        '<button class="btn btn-line btn-block" type="button" id="btnSaveFrontBack">앞면 + 뒷면 함께 저장 (소속/연락처 포함)</button>' +
+      '</div>' +
+      '<div class="modal-actions" style="margin-top:16px"><button class="btn btn-sm btn-line" type="button" data-close>취소</button></div>' +
+      '</div>';
+    openModal('PNG 저장 선택', html);
+    var frontBtn = $('#btnSaveFrontOnly');
+    var bothBtn = $('#btnSaveFrontBack');
+    if (frontBtn) frontBtn.addEventListener('click', function () { closeModal(); downloadCardPNG(card, true); });
+    if (bothBtn) bothBtn.addEventListener('click', function () { closeModal(); downloadCardPNG(card, false); });
   }
 
   function openImageModal(dataUrl, filename) {
