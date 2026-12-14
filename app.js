@@ -1,6 +1,11 @@
 /* ============================================================
-   TasteCard — app
+   TasteCard — app  ·  v2
    Vanilla JS · no build step · no framework
+   ------------------------------------------------------------
+   입력 7항목 : Likes · Avoid · Drink Preference · Allergy ·
+                Dining Note · Into · Regions
+   명함 5구획 : LIKES · AVOID · DINING NOTE · INTO · REGIONS
+                (주류는 LIKES 아래, 알레르기는 AVOID 아래에 구분 표기)
    ============================================================ */
 (function (global) {
   'use strict';
@@ -11,11 +16,12 @@
     CITY: 'SEOUL', SAMPLE_CARD: null
   }, global.TASTECARD_CONFIG || {});
 
-  var CITY = CONFIG.CITY || 'SEOL';
+  var CITY = CONFIG.CITY || 'SEOUL';
   var CARD_W = 1080;
   var CARD_H = 760;
+  var CARD_RATIO = CARD_H / CARD_W;
 
-  var MAX = { likes: 8, avoids: 8, notes: 5, into: 5, regions: 3 };
+  var MAX = { likes: 8, avoids: 8, notes: 5, into: 5, regions: 3, drinks: 4, allergies: 6 };
 
   var PRESETS = {
     likes: ['담백한 한식', '이탈리안', '프렌치', '사시미·일식', '해산물', '스테이크', '파스타·리조또',
@@ -24,11 +30,12 @@
     avoids: ['고수', '유제품', '글루텐', '생굴',
       '내장', '과하게 매운 음식', '기름진 튀김', '과하게 단 음식', '양고기', '파', '오이', '돼지고기'],
     notes: ['소식 선호', '조용한 자리 선호', '늦게까지 괜찮아요', '2차도 좋아요',
-      '디저트는 필수', '술은 약해요', '논알콜 환영', '대화 위주로'],
+      '디저트는 필수', '대화 위주로', '빨리 먹는 편'],
     into: ['여행', '전시·미술', '독서', '골프', '와인 공부', '마작', '가죽공예',
       '재즈바', '러닝', '필라테스', '요가', '사진', '영화·드라마', '테니스', '등산', '베이킹'],
     regions: ['강남·서초', '한남·이태원', '청담·압구정', '성수·서울숲', '광화문·여의도',
-      '홍대·합정', '종로·을지로', '판교·분당', '기흥·수지', '잠실·송파']
+      '홍대·합정', '종로·을지로', '판교·분당', '기흥·수지', '잠실·송파'],
+    drinks: ['와인', '맥주', '위스키', '하이볼', '사케', '소주', '칵테일', '전통주', '논알코올']
   };
 
   var LS = {
@@ -54,7 +61,10 @@
     route: { name: 'home' },
     freshBuild: false,
     toastTimer: null,
-    shareCard: null
+    shareCard: null,
+    joined: false,
+    consent: false,
+    session: { userId: null, lost: false }
   };
 
   /* ------------------------------------------------------------
@@ -82,8 +92,22 @@
     var theme = raw.theme || raw.t;
     if (theme === 'o') theme = 'obsidian';
     if (theme === 'i') theme = 'ivory';
+
+    var drinks = arr(raw.drinkPrefs || raw.drinkPreferences || raw.drink_preferences || raw.dp);
+    var noAlcohol = !!(raw.noAlcohol || raw.no_alcohol || raw.na);
+    var allergies = arr(raw.allergies || raw.al);
+    var allergyNone = !!(raw.allergyNone || raw.allergy_none || raw.an);
+
+    // 모순 방지 — 서버 RPC · storage 와 같은 규칙
+    if (noAlcohol) drinks = [];
+    else if (drinks.length) noAlcohol = false;
+    if (allergyNone) allergies = [];
+    else if (allergies.length) allergyNone = false;
+
     return {
       id: raw.id || '',
+      owner_id: raw.owner_id || raw.ownerId || raw.client_id || '',
+      schemaVersion: Number(raw.schema_version || raw.schemaVersion || 2),
       nameKo: str(raw.nameKo || raw.name_ko || raw.ko),
       nameEn: str(raw.nameEn || raw.name_en || raw.en),
       likes: arr(raw.likes || raw.l),
@@ -91,6 +115,10 @@
       notes: arr(raw.notes || raw.n),
       into: arr(raw.into || raw.i),
       regions: arr(raw.regions || raw.r),
+      drinkPrefs: drinks,
+      noAlcohol: noAlcohol,
+      allergies: allergies,
+      allergyNone: allergyNone,
       role: str(raw.role || raw.o),
       contact: str(raw.contact || raw.c),
       theme: theme === 'obsidian' ? 'obsidian' : 'ivory'
@@ -98,7 +126,11 @@
   }
 
   function emptyCard() {
-    return { nameKo: '', nameEn: '', likes: [], avoids: [], notes: [], into: [], regions: [], role: '', contact: '', theme: state.cardTheme };
+    return {
+      nameKo: '', nameEn: '', likes: [], avoids: [], notes: [], into: [], regions: [],
+      drinkPrefs: [], noAlcohol: false, allergies: [], allergyNone: false,
+      role: '', contact: '', theme: state.cardTheme
+    };
   }
 
   function hash32(text) {
@@ -133,16 +165,19 @@
     return new TextDecoder().decode(bytes);
   }
 
+  /** v2 링크. v1 디코더는 아래 decodeCard 가 그대로 받아들입니다. */
   function encodeCard(card) {
     var c = normCard(card);
     var payload = {
-      v: 1, ko: c.nameKo, en: c.nameEn,
+      v: 2, ko: c.nameKo, en: c.nameEn,
       l: c.likes, x: c.avoids, n: c.notes, i: c.into, r: c.regions,
+      dp: c.drinkPrefs, na: c.noAlcohol ? 1 : 0,
+      al: c.allergies, an: c.allergyNone ? 1 : 0,
       o: c.role, c: c.contact, t: c.theme === 'obsidian' ? 'o' : 'i'
     };
     Object.keys(payload).forEach(function (k) {
       var v = payload[k];
-      if (v === '' || (Array.isArray(v) && !v.length)) delete payload[k];
+      if (v === '' || v === 0 || (Array.isArray(v) && !v.length)) delete payload[k];
     });
     return b64urlEncode(JSON.stringify(payload));
   }
@@ -171,8 +206,42 @@
     return baseUrl() + '/#card=' + encodeCard(card);
   }
 
-  function gatheringUrl(slug) {
-    return baseUrl() + '/#g/' + slug;
+  function gatheringUrl(g) {
+    var slug = typeof g === 'string' ? g : (g && g.slug);
+    var token = (g && typeof g === 'object') ? (g.invite_token || '') : '';
+    return baseUrl() + '/#g/' + slug + (token ? ('?t=' + token) : '');
+  }
+
+  /** 초대 코드 입력 — URL 전체 / slug?t=토큰 / slug:토큰 / slug 만 */
+  function parseInviteInput(text) {
+    var value = str(text);
+    if (!value) return null;
+    var token = '';
+
+    // URL 안의 토큰
+    var tm = value.match(/[?&]t=([A-Za-z0-9_-]{6,80})/);
+    if (tm) token = tm[1];
+
+    var m = value.match(/[#?&]\/?g[=/]([A-Za-z0-9_-]{4,40})/);
+    if (m) return { slug: m[1].toLowerCase(), token: token };
+
+    // slug?t=token / slug:token / slug/token
+    m = value.match(/^([A-Za-z0-9_-]{4,40})\s*[?:]\s*([A-Za-z0-9_-]{6,80})$/);
+    if (m) return { slug: m[1].toLowerCase(), token: m[2] };
+
+    m = value.replace(/\/+$/, '').match(/^([A-Za-z0-9_-]{4,40})$/);
+    if (m) return { slug: m[1].toLowerCase(), token: token };
+
+    if (token) {
+      var any = value.match(/([A-Za-z0-9_-]{4,40})/);
+      if (any) return { slug: any[1].toLowerCase(), token: token };
+    }
+    return null;
+  }
+
+  function extractSlug(text) {
+    var p = parseInviteInput(text);
+    return p ? p.slug : '';
   }
 
   function safeName(name) {
@@ -183,8 +252,16 @@
     if (!iso) return '';
     var d = new Date(iso);
     if (isNaN(d.getTime())) return '';
-    var p = function (n) { return n < 10 ? '0' + n : String(n); };
     return d.getFullYear() + '. ' + (d.getMonth() + 1) + '. ' + d.getDate() + '.';
+  }
+
+  function fmtLeft(iso) {
+    if (!iso) return '';
+    var ms = new Date(iso).getTime() - Date.now();
+    if (isNaN(ms)) return '';
+    if (ms <= 0) return '만료됨';
+    var days = Math.ceil(ms / 864e5);
+    return days + '일 남음';
   }
 
   function toast(message) {
@@ -193,7 +270,7 @@
     el.textContent = message;
     el.classList.add('is-on');
     clearTimeout(state.toastTimer);
-    state.toastTimer = setTimeout(function () { el.classList.remove('is-on'); }, 2600);
+    state.toastTimer = setTimeout(function () { el.classList.remove('is-on'); }, 3200);
   }
 
   function copyText(text) {
@@ -218,6 +295,12 @@
       document.body.removeChild(ta);
       return ok;
     } catch (e) { return false; }
+  }
+
+  function isMine(card) {
+    var c = normCard(card);
+    if (!state.session.userId || !c.owner_id) return false;
+    return c.owner_id === state.session.userId;
   }
 
   /* ------------------------------------------------------------
@@ -257,6 +340,10 @@
   /* ------------------------------------------------------------
      Card rendering (DOM)
      ------------------------------------------------------------ */
+  var GLASS_SVG = '<svg class="spec-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+    '<path d="M6.6 3h10.8c0 5.6-2.5 9.2-5.4 9.5-2.9-.3-5.4-3.9-5.4-9.5Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>' +
+    '<path d="M12 12.5v6.2M8.4 20.6h7.2" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
+
   function specValue(list, kind) {
     if (!list || !list.length) {
       return '<div class="spec-value is-empty">—</div>';
@@ -270,8 +357,51 @@
     return '<div class="spec-value">' + parts.join('<span class="value-sep">·</span>') + '</div>';
   }
 
-  function specBlock(label, list, kind) {
-    return '<div class="spec"><div class="spec-label">' + label + '</div>' + specValue(list, kind) + '</div>';
+  /** LIKES 아래 주류 취향 — 둘 다 없으면 생략 */
+  function drinkLine(c) {
+    if (c.noAlcohol) {
+      return '<div class="spec-extra"><span class="spec-icon-wrap">' + GLASS_SVG + '</span>' +
+        '<span class="extra-value is-quiet">무알코올</span></div>';
+    }
+    if (!c.drinkPrefs.length) return '';
+    return '<div class="spec-extra"><span class="spec-icon-wrap">' + GLASS_SVG + '</span>' +
+      '<span class="extra-value">' + esc(c.drinkPrefs.join(' · ')) + '</span></div>';
+  }
+
+  /** AVOID 아래 알레르기 — '알레르기 없음'과 미입력을 구분 */
+  function allergyLine(c) {
+    if (c.allergyNone) {
+      // '알레르기 없음'은 라벨 없이 그대로 읽히게 — 미입력과 확실히 구분됩니다.
+      return '<div class="spec-extra is-alert"><span class="extra-value is-none">allergy (none)</span></div>';
+    }
+    if (!c.allergies.length) return '';
+    return '<div class="spec-extra is-alert"><span class="extra-tag">ALLERGY</span>' +
+      '<span class="extra-value">' + esc(c.allergies.join(' · ')) + '</span></div>';
+  }
+
+  function specBlock(label, list, kind, extra, wide) {
+    return '<div class="spec' + (wide ? ' spec-wide' : '') + '">' +
+      '<div class="spec-label">' + label + '</div>' +
+      specValue(list, kind) +
+      (extra || '') +
+      '</div>';
+  }
+
+  /** 5구획을 행으로 배치합니다. 비어 있는 선택 구획(DINING NOTE / INTO / REGIONS)은 생략합니다. */
+  function frontRows(c) {
+    var rows = [];
+    rows.push({
+      cells: [
+        specBlock('Likes · 좋아하는 음식', c.likes, 'like', drinkLine(c)),
+        specBlock('Avoid · 못 먹는 음식', c.avoids, 'avoid', allergyLine(c))
+      ]
+    });
+    var middle = [];
+    if (c.notes.length) middle.push(specBlock('Dining Note · 식사 메모', c.notes, 'plain'));
+    if (c.into.length) middle.push(specBlock('Lately, I\'m into…', c.into, 'plain'));
+    if (middle.length) rows.push({ cells: middle });
+    if (c.regions.length) rows.push({ cells: [specBlock('Regions · 선호 지역', c.regions, 'plain', '', true)], single: true });
+    return rows;
   }
 
   function cardMarkup(card, side) {
@@ -294,10 +424,9 @@
           '</div>' +
           '<hr class="card-rule">' +
           '<div class="spec-grid">' +
-            specBlock('Likes · 좋아하는 음식', c.likes, 'like') +
-            specBlock('Avoid · 못 먹는 음식', c.avoids, 'avoid') +
-            specBlock('Dining Note · 식사 메모', c.notes, 'plain') +
-            specBlock('Lately, I\'m into…', c.into, 'plain') +
+            frontRows(c).map(function (row) {
+              return '<div class="spec-row' + (row.single ? ' is-single' : '') + '">' + row.cells.join('') + '</div>';
+            }).join('') +
           '</div>' +
           '<div class="card-footline">' +
             '<span class="card-foot">NO. ' + serial + ' · ' + esc(CITY) + '</span>' +
@@ -323,6 +452,12 @@
               '<div class="spec-label">Contact · 연락처 / SNS</div>' +
               '<div class="back-value mono-value' + (c.contact ? '' : ' back-placeholder') + '">' + esc(c.contact || '미등록') + '</div>' +
             '</div>' +
+            '<div class="back-block">' +
+              '<div class="spec-label">Allergy · 알레르기</div>' +
+              '<div class="back-value' + ((c.allergies.length || c.allergyNone) ? '' : ' back-placeholder') + '">' +
+                esc(c.allergyNone ? 'allergy (none)' : (c.allergies.length ? c.allergies.join(' · ') : '미등록')) +
+              '</div>' +
+            '</div>' +
           '</div>' +
           '<div class="card-footline">' +
             '<span class="card-foot">NO. ' + serial + ' · ' + esc(CITY) + '</span>' +
@@ -344,25 +479,23 @@
     var side = stage.dataset.side === 'back' ? 'front' : 'back';
     stage.dataset.side = side;
     var el = stage.querySelector('.biz-card');
-    if (el) {
-      el.classList.toggle('is-flipped', side === 'back');
-      el.style.transform = ''; // let CSS drive the flip
-    }
+    if (el) el.classList.toggle('is-flipped', side === 'back');
   }
 
   function hasBack(card) {
     var c = normCard(card);
-    return !!(c.role || c.contact);
+    return !!(c.role || c.contact || c.allergies.length || c.allergyNone);
   }
 
   /* ------------------------------------------------------------
      Chips
      ------------------------------------------------------------ */
   function mountChips(host, opts) {
-    if (!host) return { value: (opts.selected || []).slice(), set: function () {} };
+    if (!host) return { value: (opts.selected || []).slice(), set: function () {}, count: function () { return 0; }, setDisabled: function () {} };
     var selected = (opts.selected || []).filter(Boolean).slice();
     var max = opts.max || 99;
     var addOpen = false;
+    var disabled = !!opts.disabled;
 
     function emit() {
       if (opts.onChange) opts.onChange(selected.slice());
@@ -379,13 +512,16 @@
           html += '<button type="button" class="chip is-on" data-value="' + escAttr(v) + '" aria-pressed="true">' + esc(v) + '</button>';
         }
       });
-      if (addOpen) {
-        html += '<input class="chip-input" type="text" maxlength="20" data-chip-input placeholder="직접 입력 후 Enter" aria-label="직접 입력">';
-      } else {
-        html += '<button type="button" class="chip chip-add" data-add>+ 직접 입력</button>';
+      if (!disabled) {
+        if (addOpen) {
+          html += '<input class="chip-input" type="text" maxlength="50" data-chip-input placeholder="직접 입력 후 Enter" aria-label="직접 입력">';
+        } else {
+          html += '<button type="button" class="chip chip-add" data-add>+ 직접 입력</button>';
+        }
       }
       host.innerHTML = html;
-      if (addOpen) {
+      host.classList.toggle('is-disabled', disabled);
+      if (addOpen && !disabled) {
         var inp = host.querySelector('[data-chip-input]');
         if (inp) { inp.focus(); bindInput(inp); }
       }
@@ -412,19 +548,14 @@
         emit();
       }
       inp.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit();
-        } else if (e.key === 'Escape') {
-          done = true;
-          addOpen = false;
-          render();
-        }
+        if (e.key === 'Enter') { e.preventDefault(); commit(); }
+        else if (e.key === 'Escape') { done = true; addOpen = false; render(); }
       });
-      inp.addEventListener('blur', function () { commit(); });
+      inp.addEventListener('blur', function () { setTimeout(commit, 0); });
     }
 
     host.addEventListener('click', function (e) {
+      if (disabled) return;
       var target = e.target;
       if (!target || !target.closest) return;
       var addBtn = target.closest('[data-add]');
@@ -447,23 +578,175 @@
 
     return {
       get value() { return selected.slice(); },
-      set: function (list) { selected = (list || []).slice(); render(); },
-      count: function () { return selected.length; }
+      set: function (list) { selected = (list || []).slice(); render(); emit(); },
+      count: function () { return selected.length; },
+      setDisabled: function (flag, clear) {
+        disabled = !!flag;
+        if (disabled && clear) selected = [];
+        render();
+      },
+      isDisabled: function () { return disabled; }
+    };
+  }
+
+  /** 자유 입력 태그 (알레르기) — 쉼표/Enter 로 추가, × 로 삭제 */
+  function mountTagInput(host, opts) {
+    if (!host) return { value: [], set: function () {}, setDisabled: function () {} };
+    opts = opts || {};
+    var tags = (opts.selected || []).filter(Boolean).slice();
+    var max = opts.max || 6;
+    var disabled = !!opts.disabled;
+
+    function emit() { if (opts.onChange) opts.onChange(tags.slice()); }
+
+    function render(focusInput) {
+      var html = '';
+      tags.forEach(function (t, i) {
+        html += '<button type="button" class="chip chip-tag is-on" data-tag-idx="' + i + '" aria-label="' + escAttr(t) + ' 삭제">' +
+          esc(t) + '<span class="tag-x" aria-hidden="true">×</span></button>';
+      });
+      if (!disabled) {
+        html += '<input class="chip-input chip-tag-input" type="text" maxlength="50" data-tag-input ' +
+          'placeholder="' + escAttr(opts.placeholder || '예: 땅콩, 새우 (Enter)') + '" aria-label="알레르기 직접 입력">';
+      }
+      host.innerHTML = html;
+      host.classList.toggle('is-disabled', disabled);
+      var inp = host.querySelector('[data-tag-input]');
+      if (inp) {
+        bindInput(inp);
+        if (focusInput) inp.focus();
+      }
+    }
+
+    function add(raw) {
+      var parts = String(raw || '').split(/[,、\n]/);
+      parts.forEach(function (p) {
+        var v = str(p).replace(/^[·\s]+|[·\s]+$/g, '');
+        if (!v) return;
+        if (tags.indexOf(v) >= 0) return;
+        if (tags.length >= max) { toast('알레르기는 최대 ' + max + '개까지 적을 수 있어요.'); return; }
+        tags.push(v.slice(0, 50));
+      });
+      render();
+      emit();
+    }
+
+    function bindInput(inp) {
+      inp.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          add(inp.value);
+        } else if (e.key === 'Backspace' && !inp.value && tags.length) {
+          tags.pop();
+          render(true);
+          emit();
+        }
+      });
+      // 쉼표는 "입력 중"에 처리합니다 — input 을 다시 그려도 포커스가 유지되도록.
+      inp.addEventListener('input', function () {
+        var value = inp.value;
+        if (value.indexOf(',') < 0 && value.indexOf('、') < 0) return;
+        inp.dataset.skipCommit = '1';           // 이 입력은 여기서 확정 — blur 중복 커밋 방지
+        var parts = value.split(/[,、]/);
+        var rest = parts.pop();
+        if (parts.join('').trim()) add(parts.join(','));
+        var el = host.querySelector('[data-tag-input]');
+        if (el) { el.value = rest; el.focus(); el.setSelectionRange(rest.length, rest.length); }
+      });
+      inp.addEventListener('blur', function () {
+        var value = inp.value;
+        if (!value.trim()) return;
+        if (inp.dataset.skipCommit === '1' || !inp.isConnected) return;
+        setTimeout(function () {
+          if (!inp.isConnected) return;
+          add(value);
+        }, 0);
+      });
+      inp.addEventListener('paste', function (e) {
+        var text = (e.clipboardData || global.clipboardData || {}).getData
+          ? (e.clipboardData || global.clipboardData).getData('text') : '';
+        if (text && /[,、\n]/.test(text)) {
+          e.preventDefault();
+          add(text);
+          inp.value = '';
+        }
+      });
+    }
+
+    host.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.closest) return;
+      var chip = t.closest('[data-tag-idx]');
+      if (!chip || disabled) return;
+      tags.splice(Number(chip.getAttribute('data-tag-idx')), 1);
+      render();
+      emit();
+    });
+
+    render();
+
+    return {
+      get value() { return tags.slice(); },
+      set: function (list) { tags = (list || []).slice(); render(); emit(); },
+      setDisabled: function (flag, clear) {
+        disabled = !!flag;
+        if (disabled && clear) tags = [];
+        render();
+      },
+      isDisabled: function () { return disabled; }
     };
   }
 
   /* ------------------------------------------------------------
-     Taste form
+     Taste form (7 항목)
      ------------------------------------------------------------ */
   function chipsSection(key, title, en, hint) {
     return '' +
-      '<div class="form-section">' +
+      '<div class="form-section" data-section="' + key + '">' +
         '<div class="form-section-head">' +
           '<div class="form-section-title">' + title + '<span class="en">' + en + '</span></div>' +
           '<span class="form-section-note" data-count-for="' + key + '">0 / ' + MAX[key] + '</span>' +
         '</div>' +
         (hint ? '<p class="form-section-hint">' + hint + '</p>' : '') +
         '<div class="chips" data-chips="' + key + '"></div>' +
+      '</div>';
+  }
+
+  function toggleRow(key, label, help) {
+    return '' +
+      '<label class="toggle-row" for="toggle-' + key + '">' +
+        '<span class="toggle-copy"><span class="toggle-label">' + label + '</span>' +
+        (help ? '<span class="toggle-help">' + help + '</span>' : '') + '</span>' +
+        '<span class="toggle">' +
+          '<input type="checkbox" id="toggle-' + key + '" data-toggle="' + key + '">' +
+          '<span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>' +
+        '</span>' +
+      '</label>';
+  }
+
+  function drinkSection() {
+    return '' +
+      '<div class="form-section" data-section="drinks">' +
+        '<div class="form-section-head">' +
+          '<div class="form-section-title">주류 취향<span class="en">Drink Preference</span></div>' +
+          '<span class="form-section-note" data-note="drinks">선택</span>' +
+        '</div>' +
+        '<p class="form-section-hint">좋아하는 술을 골라 주세요. 명함에는 LIKES 아래에 작게 표시됩니다.</p>' +
+        '<div class="chips" data-chips="drinks"></div>' +
+        toggleRow('no_alcohol', '술을 마시지 않아요', '선택하면 주류 선택이 자동으로 해제됩니다.') +
+      '</div>';
+  }
+
+  function allergySection() {
+    return '' +
+      '<div class="form-section" data-section="allergies">' +
+        '<div class="form-section-head">' +
+          '<div class="form-section-title">알레르기<span class="en">Allergy</span></div>' +
+          '<span class="form-section-note" data-note="allergies">선택</span>' +
+        '</div>' +
+        '<p class="form-section-hint">직접 입력해 주세요(쉼표 또는 Enter). 기피 음식(Avoid)과 따로 표시됩니다.</p>' +
+        '<div class="chips chips-tags" data-tags="allergies"></div>' +
+        toggleRow('allergy_none', '알레르기 없음', '입력하지 않은 것과 구분해 명함에 allergy (none) 으로 표시됩니다.') +
       '</div>';
   }
 
@@ -476,11 +759,11 @@
         '</div>' +
         '<div class="field">' +
           '<label class="field-label">한글 이름 <span class="req">*</span></label>' +
-          '<input class="input" data-field="nameKo" type="text" maxlength="16" placeholder="예: 류선재" autocomplete="name" aria-label="한글 이름">' +
+          '<input class="input" data-field="nameKo" type="text" maxlength="30" placeholder="예: 류선재" autocomplete="name" aria-label="한글 이름">' +
         '</div>' +
         '<div class="field">' +
           '<label class="field-label">영문 이름 <span class="opt">선택</span></label>' +
-          '<input class="input" data-field="nameEn" type="text" maxlength="32" placeholder="예: Sun-jae Ryu" autocomplete="off" aria-label="영문 이름">' +
+          '<input class="input" data-field="nameEn" type="text" maxlength="40" placeholder="예: Sun-jae Ryu" autocomplete="off" aria-label="영문 이름">' +
         '</div>' +
       '</div>';
   }
@@ -498,18 +781,20 @@
             '<div class="field">' +
               '<label class="field-label">연락처 · SNS <span class="opt">선택</span></label>' +
               '<input class="input" data-field="contact" type="text" maxlength="80" placeholder="예: hello@tastecard.me 또는 @instagram" aria-label="연락처 · SNS">' +
-              '<p class="field-help">명함 뒷면에만 표시됩니다. 공유 링크를 아무나 열 수 있으니 공개되어도 괜찮은 정보만 적어 주세요.</p>' +
+              '<p class="field-help">뒷면에만 표시됩니다. 모임방 참가자와 공유 링크를 연 사람이 볼 수 있으니 공개되어도 괜찮은 정보만 적어 주세요.</p>' +
             '</div>' +
           '</div>' +
         '</details>' +
       '</div>';
   }
 
-  function formHTML(compact) {
+  function formHTML(compact, withConsent) {
     var core = [
       nameSection(),
       chipsSection('likes', '좋아하는 음식', 'Likes'),
-      chipsSection('avoids', '못 먹는 음식 · 기피', 'Avoid', '*알러지는 직접 입력으로 (알러지) 로 적어주세요.'),
+      chipsSection('avoids', '못 먹는 음식 · 기피', 'Avoid', '술·알레르기는 아래에서 따로 적습니다.'),
+      drinkSection(),
+      allergySection()
     ].join('');
     var extra = [
       chipsSection('notes', '식사 메모', 'Dining Note'),
@@ -530,7 +815,19 @@
       body = core + extra;
     }
 
-    return '<form class="taste-form" novalidate>' + body +
+    var consent = withConsent
+      ? '<div class="consent-box">' +
+          '<label class="consent-check">' +
+            '<input type="checkbox" id="consentShare" data-consent>' +
+            '<span class="consent-track" aria-hidden="true"></span>' +
+            '<span class="consent-copy"><b>공개 범위에 동의합니다</b>' +
+              '<span>이 모임방에 참여한 사람은 내가 적은 이름 · 취향 · 알레르기 · (뒷면을 채운 경우) 연락처를 볼 수 있습니다. 모임 밖으로는 공개되지 않습니다.</span>' +
+            '</span>' +
+          '</label>' +
+        '</div>'
+      : '';
+
+    return '<form class="taste-form" novalidate>' + body + consent +
       '<div class="form-actions">' +
         '<button class="btn btn-solid btn-block" type="submit">' + submitLabel + '</button>' +
       '</div>' +
@@ -544,20 +841,28 @@
     if (opts.initial && opts.initial.theme) state.cardTheme = opts.initial.theme;
     var compact = !!opts.compact;
 
-    host.innerHTML = formHTML(compact);
+    host.innerHTML = formHTML(compact, !!opts.withConsent);
 
     var nameInput = $('[data-field="nameKo"]', host);
     var nameEnInput = $('[data-field="nameEn"]', host);
     var roleInput = $('[data-field="role"]', host);
     var contactInput = $('[data-field="contact"]', host);
+    var noAlcoholToggle = $('[data-toggle="no_alcohol"]', host);
+    var allergyNoneToggle = $('[data-toggle="allergy_none"]', host);
     var chips = {};
     var api;
 
     function updateCounts() {
       Object.keys(MAX).forEach(function (key) {
         var el = $('[data-count-for="' + key + '"]', host);
-        if (el) el.textContent = (chips[key] ? chips[key].value.length : 0) + ' / ' + MAX[key];
+        if (!el) return;
+        var current = chips[key] ? chips[key].count() : 0;
+        el.textContent = current + ' / ' + MAX[key];
       });
+      var drinkNote = $('[data-note="drinks"]', host);
+      if (drinkNote) drinkNote.textContent = (noAlcoholToggle && noAlcoholToggle.checked) ? '마시지 않음' : '선택';
+      var allergyNote = $('[data-note="allergies"]', host);
+      if (allergyNote) allergyNote.textContent = (allergyNoneToggle && allergyNoneToggle.checked) ? '없음' : '선택';
     }
 
     function emit() {
@@ -570,14 +875,42 @@
     if (roleInput) roleInput.value = initial.role;
     if (contactInput) contactInput.value = initial.contact;
 
-    ['likes', 'avoids', 'notes', 'into', 'regions'].forEach(function (key) {
+    ['likes', 'avoids', 'notes', 'into', 'regions', 'drinks'].forEach(function (key) {
       chips[key] = mountChips($('[data-chips="' + key + '"]', host), {
         options: PRESETS[key],
-        selected: initial[key],
+        selected: key === 'drinks' ? initial.drinkPrefs : initial[key],
         max: MAX[key],
+        disabled: key === 'drinks' && initial.noAlcohol,
         onChange: emit
       });
     });
+    chips.allergies = mountTagInput($('[data-tags="allergies"]', host), {
+      selected: initial.allergies,
+      max: MAX.allergies,
+      disabled: initial.allergyNone,
+      onChange: emit
+    });
+
+    if (noAlcoholToggle) noAlcoholToggle.checked = !!initial.noAlcohol;
+    if (allergyNoneToggle) allergyNoneToggle.checked = !!initial.allergyNone;
+
+    // 모순 방지 토글
+    if (noAlcoholToggle) {
+      noAlcoholToggle.addEventListener('change', function () {
+        var on = noAlcoholToggle.checked;
+        if (chips.drinks) chips.drinks.setDisabled(on, on);
+        updateCounts();
+        emit();
+      });
+    }
+    if (allergyNoneToggle) {
+      allergyNoneToggle.addEventListener('change', function () {
+        var on = allergyNoneToggle.checked;
+        if (chips.allergies) chips.allergies.setDisabled(on, on);
+        updateCounts();
+        emit();
+      });
+    }
 
     [nameInput, nameEnInput, roleInput, contactInput].forEach(function (input) {
       if (!input) return;
@@ -587,22 +920,23 @@
       });
     });
 
+    var consent = $('[data-consent]', host);
+    if (consent) consent.addEventListener('change', function () { emit(); });
+
     var form = $('form', host);
     if (form) {
       form.addEventListener('submit', function (e) {
         e.preventDefault();
-        var values = api.getValues();
-        if (!values.nameKo) {
-          if (nameInput) { nameInput.classList.add('is-invalid'); nameInput.focus(); }
-          toast('이름을 입력해 주세요.');
-          return;
-        }
-        if (opts.onSubmit) opts.onSubmit(values);
+        if (opts.onSubmit) opts.onSubmit(api.getValues());
       });
     }
 
     api = {
       getValues: function () {
+        var noAlcohol = !!(noAlcoholToggle && noAlcoholToggle.checked);
+        var allergyNone = !!(allergyNoneToggle && allergyNoneToggle.checked);
+        var drinks = (chips.drinks && !noAlcohol) ? chips.drinks.value : [];
+        var allergies = (chips.allergies && !allergyNone) ? chips.allergies.value : [];
         return normCard({
           nameKo: nameInput ? nameInput.value : '',
           nameEn: nameEnInput ? nameEnInput.value : '',
@@ -611,11 +945,17 @@
           notes: chips.notes ? chips.notes.value : [],
           into: chips.into ? chips.into.value : [],
           regions: chips.regions ? chips.regions.value : [],
+          drinkPrefs: drinks,
+          noAlcohol: noAlcohol,
+          allergies: allergies,
+          allergyNone: allergyNone,
           role: roleInput ? roleInput.value : '',
           contact: contactInput ? contactInput.value : '',
           theme: state.cardTheme
         });
       },
+      consentGiven: function () { return !!(consent && consent.checked); },
+      setConsent: function (v) { if (consent) consent.checked = !!v; updateCounts(); },
       focusName: function () { if (nameInput) nameInput.focus(); },
       values: function (card) {
         var c = normCard(card);
@@ -623,7 +963,15 @@
         if (nameEnInput) nameEnInput.value = c.nameEn;
         if (roleInput) roleInput.value = c.role;
         if (contactInput) contactInput.value = c.contact;
-        Object.keys(chips).forEach(function (k) { chips[k].set(c[k]); });
+        if (noAlcoholToggle) noAlcoholToggle.checked = c.noAlcohol;
+        if (allergyNoneToggle) allergyNoneToggle.checked = c.allergyNone;
+        Object.keys(chips).forEach(function (k) {
+          if (k === 'drinks') chips[k].set(c.drinkPrefs);
+          else if (k === 'allergies') chips[k].set(c.allergies);
+          else chips[k].set(c[k]);
+        });
+        if (chips.drinks) chips.drinks.setDisabled(c.noAlcohol, c.noAlcohol);
+        if (chips.allergies) chips.allergies.setDisabled(c.allergyNone, c.allergyNone);
         updateCounts();
       }
     };
@@ -679,17 +1027,24 @@
   function parseRoute() {
     var hash = global.location.hash || '';
     var search = global.location.search || '';
+
+    // #/g/{slug}?t={token}
+    var gm = hash.match(/^#\/?g[=/]([A-Za-z0-9_-]{2,40})(?:\?(.*))?/);
+    if (gm) {
+      var params = new URLSearchParams(gm[2] || '');
+      return { name: 'gathering', slug: gm[1], token: params.get('t') || '' };
+    }
+
     var q = null;
     try { q = new URLSearchParams(search); } catch (e) { q = null; }
-    if (q && q.get('g')) return { name: 'gathering', slug: q.get('g') };
+    if (q && q.get('g')) return { name: 'gathering', slug: q.get('g'), token: q.get('t') || '' };
+
     if (!hash || hash === '#' || hash === '#/') return { name: 'home' };
     if (hash.indexOf('#card=') === 0) return { name: 'card', payload: hash.slice(6) };
     if (hash.indexOf('#/c/') === 0) return { name: 'card', payload: hash.slice(4) };
     if (hash.indexOf('#/new') === 0) return { name: 'build' };
     if (hash.indexOf('#/me') === 0) return { name: 'me' };
     if (hash.indexOf('#/host') === 0) return { name: 'host' };
-    var m = hash.match(/^#\/?g[=\/]([A-Za-z0-9_-]+)/);
-    if (m) return { name: 'gathering', slug: m[1] };
     return { name: 'missing' };
   }
 
@@ -701,11 +1056,8 @@
   }
 
   function navigate(hash) {
-    if (global.location.hash === hash) {
-      route();
-    } else {
-      global.location.hash = hash;
-    }
+    if (global.location.hash === hash) route();
+    else global.location.hash = hash;
   }
 
   function cleanup() {
@@ -728,12 +1080,11 @@
     else if (r.name === 'build') renderBuild();
     else if (r.name === 'me') renderMe();
     else if (r.name === 'host') renderHost();
-    else if (r.name === 'gathering') renderGathering(r.slug);
+    else if (r.name === 'gathering') renderGathering(r.slug, r.token);
     else if (r.name === 'card') renderSharedCard(r.payload);
     else showMissing('링크를 확인해 주세요.', '페이지를 찾을 수 없습니다. 주소를 다시 확인해 주세요.');
 
-    if (r.name !== 'home') global.scrollTo(0, 0);
-    else global.scrollTo(0, 0);
+    global.scrollTo(0, 0);
   }
 
   /* ------------------------------------------------------------
@@ -745,8 +1096,11 @@
         nameKo: '류선재', nameEn: 'Sun-jae Ryu',
         likes: ['프렌치', '이탈리안', '사시미·일식', '와인 페어링'],
         avoids: ['고수'],
+        drinkPrefs: ['와인', '사케'],
+        allergyNone: true,
         notes: ['조용한 자리 선호'],
         into: ['여행', '전시·미술'],
+        regions: ['성수·서울숲', '한남·이태원'],
         theme: 'ivory'
       });
     }
@@ -786,6 +1140,12 @@
         saveDraft(state.buildDraft);
       },
       onSubmit: function (card) {
+        if (!card.nameKo) {
+          var nameInput = $('[data-field="nameKo"]', host);
+          if (nameInput) { nameInput.classList.add('is-invalid'); nameInput.focus(); }
+          toast('이름을 입력해 주세요.');
+          return;
+        }
         card.theme = state.cardTheme;
         state.myCard = normCard(card);
         persistMyCard(state.myCard);
@@ -813,7 +1173,7 @@
     var hint = $('#buildHint');
     if (hint) {
       hint.textContent = card.nameKo
-        ? '마음에 들면 입력 완료를 눌러 카드를 확정하세요.'
+        ? '마음에 들면 입력 완료를 눌러 카드를 확정하세요. 비어 있는 선택 항목은 카드에서 생략됩니다.'
         : '이름을 입력하면 카드가 완성됩니다.';
     }
   }
@@ -875,21 +1235,18 @@
       .then(function (g) {
         var hostCard = state.myCard;
         if (!hostCard && nameInput && nameInput.value.trim()) {
-          // 카드 없이 이름만 적은 경우: 빈 카드를 만들지 않고 참여 폼에 이름만 미리 채워 줍니다.
           state.suggestedName = nameInput.value.trim();
         }
         var chain = Promise.resolve();
         if (hostCard && (hostCard.nameKo || hostCard.likes.length)) {
-          chain = Store.saveCard(g.id, hostCard, Store.clientId()).then(function (saved) {
-            if (saved && saved.id) Store.setJoinedCardId(g.slug, saved.id);
-          }).catch(function (err) {
+          chain = Store.saveCard(g.id, hostCard).catch(function (err) {
             toast('모임은 만들어졌지만 방장 카드는 저장하지 못했어요. 모임방에서 다시 입력할 수 있습니다.');
             if (global.console) console.warn(err);
           });
         }
         return chain.then(function () {
           toast('모임방이 열렸어요. 초대 링크를 복사해 공유하세요.');
-          navigate('#g/' + g.slug);
+          navigate('#g/' + g.slug + (g.invite_token ? '?t=' + g.invite_token : ''));
         });
       })
       .catch(function (err) {
@@ -903,35 +1260,115 @@
   /* ------------------------------------------------------------
      Gathering
      ------------------------------------------------------------ */
-  function renderGathering(slug) {
+  function renderGathering(slug, token) {
     var root = $('#gatheringRoot');
     if (!root) return;
     if (!slug) { showMissing('모임방을 찾을 수 없어요.', '초대 링크가 올바르지 않습니다.'); return; }
+
     root.innerHTML = '<div class="g-head"><div class="eyebrow"><span class="eyebrow-line"></span>GATHERING ROOM</div><h1 class="g-title">모임방을 불러오는 중…</h1></div>';
 
+    // 1) 이미 멤버면 바로 열립니다(토큰 불필요).
     Store.getGathering(slug).then(function (g) {
+      if (g) return g;
+      // 2) 멤버가 아니면 초대 토큰으로 입장을 시도합니다.
+      if (!token) return { needsToken: true, slug: slug };
+      return Store.joinGathering(slug, token, false).then(function (joined) {
+        state.joined = true;
+        return joined;
+      }).catch(function (err) {
+        throw err;
+      });
+    }).then(function (g) {
       if (!g) {
         showMissing('모임방을 찾을 수 없어요.', '초대 링크가 만료되었거나 주소가 잘못되었습니다. 링크를 다시 확인해 주세요.');
         return;
       }
+      if (g.needsToken) {
+        paintTokenGate(g.slug);
+        return;
+      }
       state.gathering = g;
+      state.joined = true;
       return Store.listCards(g.id).then(function (cards) {
         state.gatheringCards = cards;
         paintGathering(g, cards);
         subscribeGathering(g);
       });
     }).catch(function (err) {
+      var hint = err && err.hint;
+      if (hint === 'not_found') {
+        showMissing('모임방을 찾을 수 없어요.', '초대 링크가 만료되었거나 주소가 잘못되었습니다. 링크를 다시 확인해 주세요.');
+        return;
+      }
+      if (hint === 'invalid_token' || hint === 'gathering_closed' || hint === 'gathering_expired' || hint === 'gathering_full') {
+        paintTokenGate(slug, err.message);
+        return;
+      }
       showMissing('모임방을 불러오지 못했어요.', err && err.message ? err.message : '잠시 후 다시 시도해 주세요.');
     });
+  }
+
+  function paintTokenGate(slug, message) {
+    var root = $('#gatheringRoot');
+    if (!root) return;
+    root.innerHTML = '' +
+      '<div class="g-head">' +
+        '<a class="back-link" href="#/">← 처음으로</a>' +
+        '<div class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>INVITE ONLY</div>' +
+        '<h1 class="g-title">초대 코드가 필요합니다.</h1>' +
+        '<p class="page-sub">이 모임방은 초대받은 사람만 볼 수 있습니다. 카톡으로 받은 링크 전체를 붙여넣어 주세요.</p>' +
+      '</div>' +
+      '<div class="g-body">' +
+        '<section class="join-panel">' +
+          '<form class="modal-form" id="gateForm" novalidate>' +
+            (message ? '<p class="field-error" id="gateError">' + esc(message) + '</p>' : '') +
+            '<div class="field">' +
+              '<label class="field-label" for="gateInput">초대 링크 또는 코드</label>' +
+              '<input class="input" id="gateInput" type="text" autocomplete="off" placeholder="예: …/#g/' + escAttr(slug) + '?t=abc123">' +
+              '<p class="field-help">링크가 없으면 모임을 연 사람에게 다시 받아 주세요.</p>' +
+            '</div>' +
+            '<button class="btn btn-solid btn-block" type="submit">입장하기</button>' +
+          '</form>' +
+        '</section>' +
+      '</div>';
+    var form = $('#gateForm');
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var input = $('#gateInput');
+        var parsed = parseInviteInput(input ? input.value : '');
+        if (!parsed || !parsed.token) {
+          var err = $('#gateError');
+          if (!err) {
+            err = document.createElement('p');
+            err.id = 'gateError';
+            err.className = 'field-error';
+            form.insertBefore(err, form.firstChild);
+          }
+          err.textContent = '초대 코드를 찾지 못했어요. 링크 전체를 붙여넣어 주세요.';
+          return;
+        }
+        navigate('#g/' + parsed.slug + '?t=' + parsed.token);
+        route();
+      });
+    }
+  }
+
+  function isHost(g) {
+    if (!g) return false;
+    if (g.role === 'host') return true;
+    return !!(state.session.userId && g.owner_id === state.session.userId);
   }
 
   function paintGathering(g, cards) {
     var root = $('#gatheringRoot');
     if (!root) return;
-    var inviteUrl = gatheringUrl(g.slug);
+    var inviteUrl = gatheringUrl(g);
     var region = g.default_region || '지역 미정';
     var liveLabel = Store.isDemo ? 'LOCAL' : 'LIVE';
     var liveClass = Store.isDemo ? ' is-local' : '';
+    var closed = g.status === 'closed';
+    var mine = isHost(g);
 
     root.innerHTML = '' +
       '<div class="g-head">' +
@@ -942,21 +1379,36 @@
           '<span>' + esc(region) + '</span>' +
           '<span id="gCount">' + cards.length + '명 참여</span>' +
           '<span>' + esc(fmtDate(g.created_at)) + '</span>' +
+          (g.expires_at ? '<span>' + esc(fmtLeft(g.expires_at)) + '</span>' : '') +
+          (closed ? '<span class="badge-closed">CLOSED</span>' : '') +
           '<span class="live' + liveClass + '" id="gLive"><i class="live-dot"></i>' + liveLabel + '</span>' +
         '</div>' +
       '</div>' +
+      (closed
+        ? '<div class="notice-banner"><b>종료된 모임입니다.</b> 기록은 계속 볼 수 있지만 새 참여와 카드 수정은 할 수 없습니다.</div>'
+        : '') +
       '<div class="g-body">' +
         '<section class="invite-panel">' +
           '<div>' +
-            '<div class="invite-label">Invite Link · 초대 링크</div>' +
+            '<div class="invite-label">Invite Link · 초대 링크 <span class="invite-tag">초대받은 사람만</span></div>' +
             '<div class="invite-url" id="gInviteUrl">' + esc(inviteUrl) + '</div>' +
             (Store.isDemo ? '<p class="invite-warn">데모 모드 — 이 링크는 이 브라우저에서만 열립니다. 실제 공유는 Supabase 연결 후 가능합니다.</p>' : '') +
+            (mine ? '<p class="invite-warn">방장입니다. 이 링크를 아는 사람은 이 모임방의 취향을 볼 수 있습니다.</p>' : '') +
           '</div>' +
           '<div class="invite-actions">' +
             '<button class="btn btn-sm btn-solid" type="button" id="gCopy">링크 복사</button>' +
             '<button class="btn btn-sm btn-line" type="button" id="gQr">QR 보기</button>' +
             '<button class="btn btn-sm btn-line" type="button" id="gShare">공유</button>' +
           '</div>' +
+          (mine
+            ? '<div class="host-actions">' +
+                '<span class="host-label mono">HOST</span>' +
+                (closed
+                  ? ''
+                  : '<button class="btn btn-sm btn-line" type="button" id="gClose">모임 종료</button>') +
+                '<button class="btn btn-sm btn-line btn-danger" type="button" id="gDelete">모임 삭제</button>' +
+              '</div>'
+            : '') +
           '<div class="qr-panel" id="gQrPanel" hidden>' +
             '<div class="qr-box" id="gQrBox"></div>' +
             '<div class="qr-copy"><b>모임 자리에서 이 QR을 보여주세요.</b><br>지인은 앱 설치나 로그인 없이 스캔만으로 자기 취향을 남길 수 있습니다.' +
@@ -982,7 +1434,7 @@
       }
     }
 
-    var qrBtn = $('#gQr') ;
+    var qrBtn = $('#gQr');
     var qrPanel = $('#gQrPanel');
     if (qrBtn && qrPanel) {
       qrBtn.addEventListener('click', function () {
@@ -992,6 +1444,34 @@
           renderQr($('#gQrBox'), inviteUrl);
           qrPanel.dataset.ready = '1';
         }
+      });
+    }
+
+    var closeBtn = $('#gClose');
+    if (closeBtn) {
+      closeBtn.addEventListener('click', function () {
+        openConfirm('모임 종료', '모임을 종료하면 새로 참여하거나 카드를 수정할 수 없습니다. 지금까지의 취향 기록은 계속 볼 수 있습니다.', '종료하기', function () {
+          Store.closeGathering(g.id).then(function (updated) {
+            toast('모임을 종료했어요.');
+            state.gathering = Object.assign({}, g, updated || {}, { status: 'closed' });
+            paintGathering(state.gathering, state.gatheringCards);
+          }).catch(function (err) { toast(err.message || '모임을 종료하지 못했습니다.'); });
+        });
+      });
+    }
+
+    var deleteBtn = $('#gDelete');
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', function () {
+        openConfirm('모임 삭제', '모임방과 참석자 카드가 모두 삭제됩니다. 되돌릴 수 없어요.', '삭제하기', function () {
+          Store.deleteGathering(g.id).then(function (ok) {
+            if (!ok) { toast('모임을 삭제하지 못했습니다.'); return; }
+            state.gathering = null;
+            state.gatheringCards = [];
+            toast('모임을 삭제했어요.');
+            navigate('#/');
+          }).catch(function (err) { toast(err.message || '모임을 삭제하지 못했습니다.'); });
+        });
       });
     }
 
@@ -1018,14 +1498,14 @@
         if (action === 'summary') {
           copyAndToast(summaryText(state.gathering, state.gatheringCards), '모임 요약을 복사했어요.');
         } else if (action === 'refresh') {
-          refreshCards(state.gathering, true);
+          refreshCards(state.gathering, false);
         } else if (action === 'seed') {
           act.disabled = true;
           var has = state.gatheringCards.some(function (c) { return c.is_sample; });
           var job = has ? Store.clearDemoCards(state.gathering.id) : Store.seedDemo(state.gathering.id);
           job.then(function () {
             toast(has ? '샘플 카드를 비웠어요.' : '샘플 참석자 6명을 추가했어요.');
-            return refreshCards(state.gathering, true);
+            return refreshCards(state.gathering, false);
           }).catch(function (err) {
             toast(err.message || '샘플 데이터를 처리하지 못했습니다.');
           }).then(function () { act.disabled = false; });
@@ -1037,16 +1517,22 @@
   function paintJoinPanel(g, cards) {
     var panel = $('#gJoin');
     if (!panel) return;
-    var joinedId = Store.getJoinedCardId(g.slug);
+    var closed = g.status === 'closed';
     var myCard = null;
-    if (joinedId) {
-      for (var i = 0; i < cards.length; i++) {
-        if (cards[i].id === joinedId) { myCard = cards[i]; break; }
-      }
+    for (var i = 0; i < cards.length; i++) {
+      if (isMine(cards[i])) { myCard = cards[i]; break; }
     }
-    if (joinedId && !myCard) {
-      Store.clearJoinedCardId(g.slug);
-      joinedId = null;
+
+    if (closed) {
+      panel.innerHTML = '' +
+        '<div class="join-head">' +
+          '<div>' +
+            '<div class="mono muted">CLOSED</div>' +
+            '<h2 class="join-title">모임이 종료되었습니다</h2>' +
+            '<p class="join-sub">새 참여와 카드 수정은 할 수 없지만, 취향 기록과 대시보드는 계속 볼 수 있습니다.</p>' +
+          '</div>' +
+        '</div>';
+      return;
     }
 
     if (myCard && !state.editingJoin) {
@@ -1056,11 +1542,12 @@
           '<div class="join-joined-copy">' +
             '<div class="mono muted">YOU\'RE IN</div>' +
             '<h2 class="joined-title">참여 완료 — ' + esc(myCard.nameKo) + '</h2>' +
-            '<p class="joined-sub">카드가 모임방에 저장되었습니다. 초대 링크를 받은 다른 사람도 자기 취향을 남길 수 있어요.</p>' +
+            '<p class="joined-sub">카드가 모임방에 저장되었습니다. 익명 세션이 바뀌면(브라우저 데이터 삭제 등) 이 카드는 수정할 수 없으니, 필요하면 링크를 복사해 두세요.</p>' +
             '<div class="joined-actions">' +
               '<button class="btn btn-sm btn-solid" type="button" data-act="png">내 카드 PNG</button>' +
               '<button class="btn btn-sm btn-line" type="button" data-act="edit">수정</button>' +
-              '<button class="btn btn-sm btn-line" type="button" data-act="delete">삭제</button>' +
+              '<button class="btn btn-sm btn-line" type="button" data-act="backup">링크 복사</button>' +
+              '<button class="btn btn-sm btn-line btn-danger" type="button" data-act="delete">삭제</button>' +
             '</div>' +
           '</div>' +
         '</div>';
@@ -1072,18 +1559,20 @@
           var action = btn.getAttribute('data-act');
           if (action === 'png') {
             downloadCardPNG(myCard);
+          } else if (action === 'backup') {
+            copyAndToast(cardUrl(myCard), '내 카드 링크를 복사했어요. 이 링크는 다시 열어도 그대로 보입니다.');
           } else if (action === 'edit') {
             state.editingJoin = true;
             paintJoinPanel(g, cards);
           } else if (action === 'delete') {
             openConfirm('카드 삭제', '모임방에 저장된 내 카드를 삭제할까요? 통계에서도 빠집니다.', '삭제', function () {
-              Store.deleteCard(g.id, myCard.id, Store.clientId()).then(function (removed) {
+              Store.deleteCard(g.id, myCard.id).then(function (removed) {
                 if (!removed) { toast('카드를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.'); return; }
-                Store.clearJoinedCardId(g.slug);
                 state.editingJoin = false;
                 toast('카드를 삭제했어요.');
-                return refreshCards(g, true).then(function () {
+                return refreshCards(g, false).then(function () {
                   paintJoinPanel(g, state.gatheringCards);
+                  paintGatheringMeta();
                 });
               }).catch(function (err) {
                 toast(err.message || '카드를 삭제하지 못했습니다.');
@@ -1102,26 +1591,46 @@
           '<h2 class="join-title">내 취향 입력하고 참여하기</h2>' +
           '<p class="join-sub">이름과 몇 가지 체크만 하면 끝. 15초면 충분합니다.</p>' +
         '</div>' +
-        '<span class="form-section-note">' + cards.length + '명 참여 중</span>' +
+        '<span class="form-section-note">' + cards.length + '명 참여 중 · 정원 ' + (g.max_members || 30) + '명</span>' +
       '</div>' +
       '<div class="join-form" id="joinFormHost"></div>';
 
     var initial = myCard ? myCard : (state.myCard ? state.myCard : (state.suggestedName ? normCard({ nameKo: state.suggestedName, theme: state.cardTheme }) : null));
-    mountTasteForm($('#joinFormHost'), {
+    var form = mountTasteForm($('#joinFormHost'), {
       initial: initial,
       compact: true,
+      withConsent: !myCard,
       onChange: function () {},
       onSubmit: function (values) {
-        if (myCard) values.id = myCard.id;
-        Store.saveCard(g.id, values, Store.clientId()).then(function (saved) {
-          if (saved && saved.id) Store.setJoinedCardId(g.slug, saved.id);
+        if (!values.nameKo) {
+          var nameInput = $('#joinFormHost [data-field="nameKo"]');
+          if (nameInput) { nameInput.classList.add('is-invalid'); nameInput.focus(); }
+          toast('이름을 입력해 주세요.');
+          return;
+        }
+        if (!myCard && !form.consentGiven()) {
+          toast('공개 범위 안내에 동의해 주세요.');
+          var box = $('#joinFormHost [data-consent]');
+          if (box) { box.focus(); box.closest('.consent-box').classList.add('is-invalid'); }
+          return;
+        }
+        var btn = $('#joinFormHost button[type="submit"]');
+        if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
+
+        var job = myCard ? Promise.resolve() : Store.joinGathering(g.slug, g.invite_token, form.consentGiven());
+        job.then(function () {
+          return Store.saveCard(g.id, values);
+        }).then(function () {
           state.editingJoin = false;
           toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.');
-          return refreshCards(g, true).then(function () {
+          return refreshCards(g, false).then(function () {
             paintJoinPanel(g, state.gatheringCards);
+            paintGatheringMeta();
           });
         }).catch(function (err) {
           toast(err.message || '참여하지 못했습니다.');
+        }).then(function () {
+          if (btn) { btn.disabled = false; btn.textContent = '참여하고 내 카드 완성'; }
         });
       }
     });
@@ -1140,12 +1649,16 @@
     }
   }
 
+  function paintGatheringMeta() {
+    var countEl = $('#gCount');
+    if (countEl) countEl.textContent = state.gatheringCards.length + '명 참여';
+  }
+
   function refreshCards(g, scroll) {
     if (!g) return Promise.resolve();
     return Store.listCards(g.id).then(function (cards) {
       state.gatheringCards = cards;
-      var countEl = $('#gCount');
-      if (countEl) countEl.textContent = cards.length + '명 참여';
+      paintGatheringMeta();
       paintDashboard(g, cards);
       if (scroll) {
         var panel = $('#gJoin');
@@ -1185,6 +1698,11 @@
     cards = cards || [];
     var total = cards.length;
     var regionBase = 0;
+    var drinkBase = 0;
+    var allergyBase = 0;
+    var noAlcoholPeople = [];
+    var allergyNonePeople = [];
+    var allergyUnset = 0;
 
     function tally(key) {
       var map = {};
@@ -1205,15 +1723,37 @@
       });
     }
 
-    cards.forEach(function (c) { if ((c.regions || []).length) regionBase += 1; });
+    cards.forEach(function (c) {
+      var card = normCard(c);
+      if ((card.regions || []).length) regionBase += 1;
+      if (card.drinkPrefs.length || card.noAlcohol) {
+        drinkBase += 1;
+        if (card.noAlcohol) noAlcoholPeople.push(card.nameKo || card.nameEn || '이름 없음');
+      }
+      if (card.allergies.length || card.allergyNone) {
+        allergyBase += 1;
+        if (card.allergyNone) allergyNonePeople.push(card.nameKo || card.nameEn || '이름 없음');
+      } else {
+        allergyUnset += 1;
+      }
+    });
 
     return {
       total: total,
       regionBase: regionBase,
+      drinkBase: drinkBase,
+      allergyBase: allergyBase,
       likes: tally('likes'),
       avoids: tally('avoids'),
       regions: tally('regions'),
-      into: tally('into')
+      into: tally('into'),
+      drinks: tally('drinkPrefs'),
+      allergies: tally('allergies'),
+      noAlcoholCount: noAlcoholPeople.length,
+      noAlcoholPeople: noAlcoholPeople,
+      allergyNoneCount: allergyNonePeople.length,
+      allergyNonePeople: allergyNonePeople,
+      allergyUnset: allergyUnset
     };
   }
 
@@ -1222,15 +1762,13 @@
       return '아직 취향이 모이지 않았습니다. 초대 링크를 공유하면 통계가 바로 채워집니다.';
     }
     var bits = [];
-    if (st.likes.length) {
-      bits.push('가장 많이 나온 음식은 ‘' + st.likes[0].name + '’ (' + st.likes[0].count + '명).');
-    }
-    if (st.avoids.length) {
-      bits.push('피해야 할 요소 1위는 ‘' + st.avoids[0].name + '’ (' + st.avoids[0].count + '명)입니다.');
-    }
-    if (st.regions.length) {
-      bits.push('선호 지역은 ‘' + st.regions[0].name + '’이 가장 많습니다 (' + st.regions[0].count + '명).');
-    }
+    if (st.likes.length) bits.push('가장 많이 나온 음식은 ‘' + st.likes[0].name + '’ (' + st.likes[0].count + '명).');
+    if (st.avoids.length) bits.push('피해야 할 요소 1위는 ‘' + st.avoids[0].name + '’ (' + st.avoids[0].count + '명)입니다.');
+    var allergyBig = st.allergies[0];
+    if (allergyBig) bits.push('알레르기는 ‘' + allergyBig.name + '’ (' + allergyBig.count + '명)을 꼭 확인하세요.');
+    else if (st.allergyNoneCount && !st.allergyUnset) bits.push('알레르기를 적은 참석자 중 확인할 항목은 없습니다.');
+    if (st.noAlcoholCount) bits.push('술을 마시지 않는 참석자가 ' + st.noAlcoholCount + '명입니다.');
+    if (st.regions.length) bits.push('선호 지역은 ‘' + st.regions[0].name + '’이 가장 많습니다 (' + st.regions[0].count + '명).');
     if (!bits.length) return '이름만 남긴 참석자가 많습니다. 취향을 조금 더 채우면 통계가 풍성해집니다.';
     return bits.join(' ');
   }
@@ -1258,6 +1796,40 @@
     }).join('') + '</div>';
   }
 
+  function allergyListHTML(st) {
+    var rows = st.allergies;
+    if (!rows.length && !st.allergyNoneCount) {
+      return '<p class="empty-note">알레르기를 입력한 참석자가 없습니다.</p>';
+    }
+    var html = '<div class="avoid-list">';
+    rows.slice(0, 8).forEach(function (row) {
+      html += '<div class="avoid-row">' +
+        '<span class="avoid-item"><span class="alert-dot">!</span>' + esc(row.name) + '</span>' +
+        '<span class="avoid-names"><span class="avoid-count">' + row.count + '명</span>' + esc(row.people.join(', ')) + '</span>' +
+      '</div>';
+    });
+    if (st.allergyNoneCount) {
+      html += '<div class="avoid-row is-quiet">' +
+        '<span class="avoid-item"><span class="alert-dot">–</span>알레르기 없음</span>' +
+        '<span class="avoid-names"><span class="avoid-count">' + st.allergyNoneCount + '명</span>' + esc(st.allergyNonePeople.join(', ')) + '</span>' +
+      '</div>';
+    }
+    html += '</div>';
+    html += '<p class="stat-foot">미입력 ' + st.allergyUnset + '명 · ‘없음’과 ‘미입력’은 다릅니다.' +
+      (st.allergyBase ? ' (' + st.allergyBase + '명 응답)' : '') + '</p>';
+    return html;
+  }
+
+  function drinkHTML(st) {
+    var base = st.drinkBase;
+    var html = st.drinks.length ? barsHTML(st.drinks, base, 9) : '<p class="empty-note">주류 취향을 고른 참석자가 없습니다.</p>';
+    if (st.noAlcoholCount) {
+      html += '<div class="mini-row"><span>술을 마시지 않아요</span><b>' + st.noAlcoholCount + '명</b></div>';
+    }
+    if (!st.drinkBase) html += '<p class="stat-foot">주류는 선택 항목입니다 · 미입력 ' + st.total + '명</p>';
+    return html;
+  }
+
   function talkHTML(rows) {
     if (!rows.length) return '<p class="empty-note">아직 관심사가 없습니다.</p>';
     return '<div class="talk-chips">' + rows.slice(0, 12).map(function (row) {
@@ -1268,7 +1840,11 @@
   function miniCardHTML(card, idx) {
     var c = normCard(card);
     var likeText = c.likes.length ? c.likes.slice(0, 2).join(' · ') : (c.nameEn ? '' : '취향 미입력');
-    var avoidText = c.avoids.length ? '✕ ' + c.avoids.slice(0, 1).join(' · ') + (c.avoids.length > 1 ? ' 외 ' + (c.avoids.length - 1) : '') : '기피 없음';
+    var bits = [];
+    if (c.avoids.length) bits.push('✕ ' + c.avoids.slice(0, 1).join(' · ') + (c.avoids.length > 1 ? ' 외 ' + (c.avoids.length - 1) : ''));
+    if (c.allergies.length) bits.push('! 알레르기 ' + c.allergies.slice(0, 1).join('') + (c.allergies.length > 1 ? ' 외' : ''));
+    else if (c.allergyNone) bits.push('알레르기 없음');
+    var avoidText = bits.length ? bits.join(' / ') : '기피 없음';
     return '<button type="button" class="mini-card theme-' + c.theme + '" data-idx="' + idx + '" aria-label="' + escAttr(c.nameKo || c.nameEn) + ' 카드 보기">' +
       '<span class="mini-top"><span class="mono">NO. ' + serialFor(c) + '</span><span class="mono">' + esc(CITY) + '</span></span>' +
       '<span class="mini-name">' + esc(c.nameKo || '이름 없음') + '</span>' +
@@ -1307,8 +1883,17 @@
           barsHTML(st.likes, st.total, 8) +
         '</div>' +
         '<div class="stat-card">' +
+          '<div class="stat-head"><div><div class="stat-label">Drink</div><div class="stat-name">주류 취향</div></div><span class="stat-sub">' + st.drinkBase + '명 응답</span></div>' +
+          drinkHTML(st) +
+        '</div>' +
+        '<div class="stat-card">' +
           '<div class="stat-head"><div><div class="stat-label">Avoid</div><div class="stat-name">피해야 할 요소</div></div><span class="stat-sub">' + st.avoids.length + '종</span></div>' +
           avoidListHTML(st.avoids) +
+          '<p class="stat-foot">기피 음식입니다. 알레르기는 별도 카드에서 따로 집계합니다.</p>' +
+        '</div>' +
+        '<div class="stat-card stat-card-alert">' +
+          '<div class="stat-head"><div><div class="stat-label">Allergy</div><div class="stat-name">알레르기</div></div><span class="stat-sub">' + st.allergyBase + '명 응답</span></div>' +
+          allergyListHTML(st) +
         '</div>' +
         '<div class="stat-card">' +
           '<div class="stat-head"><div><div class="stat-label">Regions</div><div class="stat-name">선호 모임 지역</div></div><span class="stat-sub">' + st.regionBase + '명 응답</span></div>' +
@@ -1334,9 +1919,16 @@
     if (st.avoids.length) {
       lines.push('피해야 할 요소: ' + st.avoids.map(function (r) { return r.name + '(' + r.count + '명 - ' + r.people.join(', ') + ')'; }).join(' / '));
     }
+    if (st.allergies.length) {
+      lines.push('알레르기: ' + st.allergies.map(function (r) { return r.name + '(' + r.count + '명 - ' + r.people.join(', ') + ')'; }).join(' / '));
+    } else if (st.allergyNoneCount) {
+      lines.push('알레르기: 확인된 항목 없음 (' + st.allergyNoneCount + '명이 "없음" 선택)');
+    }
+    if (st.drinks.length) lines.push('주류 취향: ' + st.drinks.map(function (r) { return r.name + '(' + r.count + ')'; }).join(', '));
+    if (st.noAlcoholCount) lines.push('술을 마시지 않음: ' + st.noAlcoholCount + '명 (' + st.noAlcoholPeople.join(', ') + ')');
     if (st.regions.length) lines.push('선호 지역: ' + st.regions.slice(0, 5).map(function (r) { return r.name + '(' + r.count + ')'; }).join(', '));
     if (st.into.length) lines.push('요즘 관심사: ' + st.into.slice(0, 8).map(function (r) { return r.name; }).join(', '));
-    if (g) lines.push(gatheringUrl(g.slug));
+    if (g) lines.push(gatheringUrl(g));
     return lines.join('\n');
   }
 
@@ -1369,6 +1961,8 @@
             '<div class="preview-tools-right"><button class="tool-btn" type="button" id="sharedFlip">앞 / 뒤</button></div>' +
           '</div>' +
           '<dl class="shared-meta">' +
+            (card.drinkPrefs.length || card.noAlcohol ? '<div class="shared-meta-row"><dt>Drink</dt><dd>' + esc(card.noAlcohol ? '마시지 않음' : card.drinkPrefs.join(' · ')) + '</dd></div>' : '') +
+            (card.allergies.length || card.allergyNone ? '<div class="shared-meta-row"><dt>Allergy</dt><dd>' + esc(card.allergyNone ? 'allergy (none)' : card.allergies.join(' · ')) + '</dd></div>' : '') +
             (card.regions.length ? '<div class="shared-meta-row"><dt>Regions</dt><dd>' + esc(card.regions.join(' · ')) + '</dd></div>' : '') +
             (card.role ? '<div class="shared-meta-row"><dt>Affiliation</dt><dd>' + esc(card.role) + '</dd></div>' : '') +
             (card.contact ? '<div class="shared-meta-row"><dt>Contact</dt><dd>' + esc(card.contact) + '</dd></div>' : '') +
@@ -1412,9 +2006,13 @@
     var lines = ['[TasteCard] ' + (c.nameKo || c.nameEn) + (c.nameEn ? ' (' + c.nameEn + ')' : '')];
     if (c.likes.length) lines.push('Likes · 좋아하는 음식: ' + c.likes.join(', '));
     if (c.avoids.length) lines.push('Avoid · 못 먹는 음식: ' + c.avoids.map(function (v) { return '✕ ' + v; }).join(', '));
+    if (c.drinkPrefs.length) lines.push('Drink · 주류 취향: ' + c.drinkPrefs.join(', '));
+    if (c.noAlcohol) lines.push('Drink · 주류 취향: 마시지 않음 (무알코올)');
+    if (c.allergies.length) lines.push('Allergy · 알레르기: ' + c.allergies.join(', '));
+    if (c.allergyNone) lines.push('Allergy · 알레르기: allergy (none)');
     if (c.notes.length) lines.push('Dining Note · 식사 메모: ' + c.notes.join(', '));
     if (c.into.length) lines.push('Lately, I\'m into: ' + c.into.join(', '));
-    if (c.regions.length) lines.push('선호 지역: ' + c.regions.join(', '));
+    if (c.regions.length) lines.push('Regions · 선호 지역: ' + c.regions.join(', '));
     if (c.role) lines.push('소속: ' + c.role);
     if (c.contact) lines.push('연락처: ' + c.contact);
     return lines.join('\n');
@@ -1438,12 +2036,12 @@
   }
 
   /* ------------------------------------------------------------
-     PNG export
+     PNG export — 내용에 따라 높이가 달라집니다
      ------------------------------------------------------------ */
   function palette(theme) {
     return theme === 'obsidian'
-      ? { bg: '#181817', ink: '#F4F1EA', muted: '#9A958B', line: '#302F2C' }
-      : { bg: '#FFFFFF', ink: '#111111', muted: '#8C8880', line: '#E4E1D8' };
+      ? { bg: '#181817', ink: '#F4F1EA', muted: '#9A958B', line: '#302F2C', alert: '#C8A98A' }
+      : { bg: '#FFFFFF', ink: '#111111', muted: '#8C8880', line: '#E4E1D8', alert: '#8C5A3C' };
   }
 
   function ensureFonts() {
@@ -1478,6 +2076,7 @@
       startX += ctx.measureText(chars[i]).width + tracking;
     }
     ctx.restore();
+    return width;
   }
 
   function wrapLines(ctx, text, maxWidth, maxLines) {
@@ -1506,32 +2105,151 @@
     return lines;
   }
 
-  function drawSpec(ctx, x, y, width, label, value, pal, mono) {
-    drawMono(ctx, label, x, y, 16, pal.muted, 2.2);
-    var labelGap = 48;
-    if (!value) {
-      ctx.fillStyle = pal.muted;
-      ctx.font = '400 26px "Pretendard Variable", Pretendard, sans-serif';
-      ctx.fillText('—', x, y + labelGap);
-      return 1;
-    }
-    ctx.fillStyle = pal.ink;
+  /* --- 레이아웃 계산 (측정용 ctx 하나로 높이를 먼저 구합니다) --- */
+  var LAYOUT = {
+    pad: 76,
+    gap: 64,
+    labelGap: 48,
+    valueLine: 42,
+    valueSize: 30,
+    extraLine: 40,
+    rowGap: 34,
+    headerTop: 76,
+    nameY: 186,
+    nameEnY: 238,
+    ruleY: 266,
+    blocksTop: 308,
+    footRuleFromBottom: 92,
+    footTextFromBottom: 50
+  };
+
+  function frontCells(c) {
+    var colW = (CARD_W - LAYOUT.pad * 2 - LAYOUT.gap) / 2;
+    var drinkText = c.noAlcohol ? '무알코올' : c.drinkPrefs.join(' · ');
+    var allergyText = c.allergyNone ? 'allergy (none)' : c.allergies.join(' · ');
+    var rows = [[
+      { label: 'LIKES · 좋아하는 음식', value: c.likes.join(' · '), extra: drinkText, extraKind: 'drink' },
+      { label: 'AVOID · 못 먹는 음식', value: c.avoids.map(function (v) { return '✕ ' + v; }).join(' · '), extra: allergyText, extraKind: 'allergy' }
+    ]];
+    var middle = [];
+    if (c.notes.length) middle.push({ label: 'DINING NOTE · 식사 메모', value: c.notes.join(' · ') });
+    if (c.into.length) middle.push({ label: 'LATELY, I\'M INTO…', value: c.into.join(' · ') });
+    if (middle.length) rows.push(middle);
+    if (c.regions.length) rows.push([{ label: 'REGIONS · 선호 지역', value: c.regions.join(' · '), full: true }]);
+    return { colW: colW, rows: rows };
+  }
+
+  function measureCell(ctx, cell, width) {
+    ctx.save();
+    ctx.font = '500 ' + LAYOUT.valueSize + 'px "Pretendard Variable", Pretendard, sans-serif';
+    var lines = cell.value ? wrapLines(ctx, cell.value, width, 3) : ['—'];
+    ctx.restore();
+    var h = LAYOUT.labelGap + lines.length * LAYOUT.valueLine;
+    if (cell.extra) h += LAYOUT.extraLine;
+    return { lines: lines, height: h, cell: cell, width: width };
+  }
+
+  function frontGeometry(ctx, c) {
+    var geo = frontCells(c);
+    var total = LAYOUT.blocksTop;
+    var rows = geo.rows.map(function (row) {
+      var cells = row.map(function (cell) {
+        return measureCell(ctx, cell, cell.full ? (CARD_W - LAYOUT.pad * 2) : geo.colW);
+      });
+      var h = Math.max.apply(null, cells.map(function (m) { return m.height; }));
+      total += h + LAYOUT.rowGap;
+      return { cells: cells, height: h };
+    });
+    total -= LAYOUT.rowGap;
+    total += LAYOUT.footRuleFromBottom + 20;
+    return { rows: rows, colW: geo.colW, height: Math.max(CARD_H, Math.ceil(total)) };
+  }
+
+  function backGeometry(ctx, c) {
+    var fullW = CARD_W - LAYOUT.pad * 2;
+    var cells = [
+      { label: 'AFFILIATION · 소속 / 직함', value: c.role, mono: false, placeholder: '미등록' },
+      { label: 'CONTACT · 연락처 / SNS', value: c.contact, mono: true, placeholder: '미등록' },
+      { label: 'ALLERGY · 알레르기', value: c.allergyNone ? 'allergy (none)' : c.allergies.join(' · '), mono: false, placeholder: '미등록' }
+    ].map(function (cell) {
+      ctx.save();
+      ctx.font = cell.mono
+        ? '400 24px "JetBrains Mono", monospace'
+        : '500 ' + LAYOUT.valueSize + 'px "Pretendard Variable", Pretendard, sans-serif';
+      var lines = wrapLines(ctx, cell.value || cell.placeholder, fullW, cell.mono ? 3 : 2);
+      ctx.restore();
+      var h = LAYOUT.labelGap + lines.length * (cell.mono ? 36 : LAYOUT.valueLine);
+      return { cell: cell, lines: lines, height: h };
+    });
+    var total = LAYOUT.blocksTop;
+    cells.forEach(function (m) { total += m.height + 34; });
+    total += LAYOUT.footRuleFromBottom;
+    return { cells: cells, fullW: fullW, height: Math.max(CARD_H, Math.ceil(total)) };
+  }
+
+  function drawSpecCell(ctx, m, x, y, pal) {
+    var cell = m.cell;
+    drawMono(ctx, cell.label, x, y, 16, pal.muted, 2.2);
+    var mono = !!cell.mono;
+    ctx.fillStyle = cell.value ? pal.ink : pal.muted;
     ctx.font = mono
       ? '400 24px "JetBrains Mono", monospace'
-      : '500 30px "Pretendard Variable", Pretendard, sans-serif';
-    var lines = wrapLines(ctx, value, width, mono ? 3 : 3);
-    for (var i = 0; i < lines.length; i++) {
-      ctx.fillText(lines[i], x, y + labelGap + i * (mono ? 36 : 42));
+      : '500 ' + LAYOUT.valueSize + 'px "Pretendard Variable", Pretendard, sans-serif';
+    for (var i = 0; i < m.lines.length; i++) {
+      ctx.fillText(m.lines[i], x, y + LAYOUT.labelGap + i * (mono ? 36 : LAYOUT.valueLine));
     }
-    return lines.length;
+    return m;
+  }
+
+  function drawExtra(ctx, cell, x, y, width, pal) {
+    if (!cell.extra) return;
+    var yy = y + LAYOUT.extraLine - 4;
+    ctx.save();
+    if (cell.extraKind === 'drink') {
+      // 작은 와인잔 아이콘
+      ctx.strokeStyle = pal.muted;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      var cx = x + 7.5, top = yy - 14.5;
+      // 와인잔: 볼
+      ctx.beginPath();
+      ctx.moveTo(cx - 6.2, top);
+      ctx.lineTo(cx + 6.2, top);
+      ctx.bezierCurveTo(cx + 6.2, top + 7.6, cx + 2.8, top + 11.4, cx, top + 11.6);
+      ctx.bezierCurveTo(cx - 2.8, top + 11.4, cx - 6.2, top + 7.6, cx - 6.2, top);
+      ctx.stroke();
+      // 스템 · 받침
+      ctx.beginPath();
+      ctx.moveTo(cx, top + 11.4);
+      ctx.lineTo(cx, top + 17);
+      ctx.moveTo(cx - 4.6, top + 17);
+      ctx.lineTo(cx + 4.6, top + 17);
+      ctx.stroke();
+      ctx.lineCap = 'butt';
+      ctx.fillStyle = pal.muted;
+      ctx.font = '400 19px "Pretendard Variable", Pretendard, sans-serif';
+      ctx.fillText(cell.extra, x + 26, yy);
+    } else if (cell.extra === 'allergy (none)') {
+      ctx.fillStyle = pal.muted;
+      ctx.font = 'italic 400 20px "Bodoni Moda", Georgia, serif';
+      var only = wrapLines(ctx, cell.extra, width, 1);
+      ctx.fillText(only[0] || '', x, yy);
+    } else {
+      drawMono(ctx, 'ALLERGY', x, yy, 12, pal.alert, 1.8);
+      ctx.fillStyle = pal.ink;
+      ctx.font = '400 19px "Pretendard Variable", Pretendard, sans-serif';
+      var lines = wrapLines(ctx, cell.extra, width - 66, 1);
+      ctx.fillText(lines[0] || '', x + 66, yy);
+    }
+    ctx.restore();
   }
 
   function drawCard(ctx, card, side) {
     var c = normCard(card);
     var pal = palette(c.theme);
     var W = CARD_W;
-    var H = CARD_H;
-    var PAD = 76;
+    var geo = side === 'front' ? frontGeometry(ctx, c) : backGeometry(ctx, c);
+    var H = geo.height;
 
     ctx.save();
     ctx.fillStyle = pal.bg;
@@ -1540,57 +2258,70 @@
     ctx.lineWidth = 2;
     ctx.strokeRect(1, 1, W - 2, H - 2);
 
-    drawMono(ctx, side === 'front' ? 'TASTECARD · PRIVATE PALATE' : 'BUSINESS PROFILE · OPTIONAL', PAD, 76, 18, pal.muted, 3.2);
-    drawMono(ctx, side === 'front' ? 'PRIVATE' : 'BACK', W - PAD, 76, 14, pal.muted, 2.4, 'right');
+    drawMono(ctx, side === 'front' ? 'TASTECARD · PRIVATE PALATE' : 'BUSINESS PROFILE · OPTIONAL', LAYOUT.pad, LAYOUT.headerTop, 18, pal.muted, 3.2);
+    drawMono(ctx, side === 'front' ? 'PRIVATE' : 'BACK', W - LAYOUT.pad, LAYOUT.headerTop, 14, pal.muted, 2.4, 'right');
 
     ctx.textAlign = 'left';
     ctx.fillStyle = pal.ink;
     ctx.font = '600 58px Hahmlet, "Nanum Myeongjo", serif';
-    ctx.fillText(c.nameKo || '이름 없음', PAD, 186);
+    ctx.fillText(c.nameKo || '이름 없음', LAYOUT.pad, LAYOUT.nameY);
 
     if (c.nameEn) {
       ctx.save();
       ctx.globalAlpha = 0.88;
       ctx.font = 'italic 400 32px "Bodoni Moda", Georgia, serif';
-      ctx.fillText(c.nameEn, PAD, 238);
+      ctx.fillText(c.nameEn, LAYOUT.pad, LAYOUT.nameEnY);
       ctx.restore();
     }
 
     ctx.strokeStyle = pal.line;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(PAD, 266);
-    ctx.lineTo(W - PAD, 266);
+    ctx.moveTo(LAYOUT.pad, LAYOUT.ruleY);
+    ctx.lineTo(W - LAYOUT.pad, LAYOUT.ruleY);
     ctx.stroke();
 
     if (side === 'front') {
-      var colW = (W - PAD * 2 - 64) / 2;
-      var x1 = PAD;
-      var x2 = PAD + colW + 64;
-      var y1 = 308;
-      var l1 = drawSpec(ctx, x1, y1, colW, 'LIKES · 좋아하는 음식', c.likes.join(' · '), pal);
-      var r1 = drawSpec(ctx, x2, y1, colW, 'AVOID · 못 먹는 음식', c.avoids.map(function (v) { return '✕ ' + v; }).join(' · '), pal);
-      var y2 = y1 + 34 + Math.max(l1, r1) * 42 + 22;
-      drawSpec(ctx, x1, y2, colW, 'DINING NOTE · 식사 메모', c.notes.join(' · '), pal);
-      drawSpec(ctx, x2, y2, colW, 'LATELY, I\'M INTO…', c.into.join(' · '), pal);
+      var y = LAYOUT.blocksTop;
+      geo.rows.forEach(function (row) {
+        var isFull = row.cells.length === 1;
+        row.cells.forEach(function (m, idx) {
+          var x = isFull ? LAYOUT.pad : (idx === 0 ? LAYOUT.pad : LAYOUT.pad + geo.colW + LAYOUT.gap);
+          drawSpecCell(ctx, m, x, y, pal);
+          if (m.cell.extra) drawExtra(ctx, m.cell, x, y + LAYOUT.labelGap + m.lines.length * LAYOUT.valueLine, m.width, pal);
+        });
+        y += row.height + LAYOUT.rowGap;
+      });
     } else {
-      var fullW = W - PAD * 2;
-      var backLines = drawSpec(ctx, PAD, 308, fullW, 'AFFILIATION · 소속 / 직함', c.role, pal);
-      var yContact = 308 + 34 + Math.max(backLines, 1) * 42 + 34;
-      drawSpec(ctx, PAD, yContact, fullW, 'CONTACT · 연락처 / SNS', c.contact, pal, true);
+      var by = LAYOUT.blocksTop;
+      geo.cells.forEach(function (m) {
+        drawSpecCell(ctx, m, LAYOUT.pad, by, pal);
+        by += m.height + 34;
+      });
     }
 
     ctx.strokeStyle = pal.line;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(PAD, H - 92);
-    ctx.lineTo(W - PAD, H - 92);
+    ctx.moveTo(LAYOUT.pad, H - LAYOUT.footRuleFromBottom);
+    ctx.lineTo(W - LAYOUT.pad, H - LAYOUT.footRuleFromBottom);
     ctx.stroke();
 
-    drawMono(ctx, 'NO. ' + serialFor(c) + ' · ' + CITY, PAD, H - 50, 15, pal.muted, 2.4);
-    drawMono(ctx, side === 'front' ? 'TASTECARD' : 'TASTECARD · BACK', W - PAD, H - 50, 12, pal.muted, 2.2, 'right');
+    drawMono(ctx, 'NO. ' + serialFor(c) + ' · ' + CITY, LAYOUT.pad, H - LAYOUT.footTextFromBottom, 15, pal.muted, 2.4);
+    drawMono(ctx, side === 'front' ? 'TASTECARD' : 'TASTECARD · BACK', W - LAYOUT.pad, H - LAYOUT.footTextFromBottom, 12, pal.muted, 2.2, 'right');
 
     ctx.restore();
+    return H;
+  }
+
+  /** 카드 높이를 먼저 재고 캔버스를 그 크기로 만듭니다(동적 높이). */
+  function measureSides(card, sides) {
+    var measure = document.createElement('canvas').getContext('2d');
+    var heights = sides.map(function (side) {
+      var c = normCard(card);
+      return side === 'front' ? frontGeometry(measure, c).height : backGeometry(measure, c).height;
+    });
+    return heights;
   }
 
   function makeCardImage(card, onlyFront) {
@@ -1598,29 +2329,33 @@
     var sides = (!onlyFront && hasBack(c)) ? ['front', 'back'] : ['front'];
     var scale = 2;
     var gap = 28;
+    var heights = measureSides(c, sides);
+    var totalH = heights.reduce(function (a, b) { return a + b; }, 0) + gap * (sides.length - 1);
+
     var canvas = document.createElement('canvas');
     canvas.width = CARD_W * scale;
-    canvas.height = (CARD_H * sides.length + gap * (sides.length - 1)) * scale;
+    canvas.height = totalH * scale;
     var ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('이 브라우저에서는 이미지를 만들 수 없습니다.');
     var pal = palette(c.theme);
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.scale(scale, scale);
+
+    var y = 0;
     sides.forEach(function (side, i) {
       ctx.save();
-      ctx.translate(0, i * (CARD_H + gap));
-      drawCard(ctx, c, side);
+      ctx.translate(0, y);
+      y += drawCard(ctx, c, side) + (i < sides.length - 1 ? gap : 0);
       ctx.restore();
     });
-    return { canvas: canvas, count: sides.length };
+    return { canvas: canvas, count: sides.length, heights: heights };
   }
 
   function downloadCardPNG(card, onlyFront) {
     var c = normCard(card);
     if (!c.nameKo && !c.nameEn) { toast('이름을 먼저 입력해 주세요.'); return; }
 
-    // 뒷면 정보가 있는데 다운로드 모드가 지정되지 않은 경우, 선택 모달을 띄워 물어봅니다.
     if (onlyFront === undefined && hasBack(c)) {
       openDownloadChoiceModal(c);
       return;
@@ -1660,7 +2395,7 @@
       '<p class="field-help" style="margin-bottom:18px">저장할 방식을 선택해 주세요.</p>' +
       '<div style="display:flex; flex-direction:column; gap:10px;">' +
         '<button class="btn btn-solid btn-block" type="button" id="btnSaveFrontOnly">앞면만 저장 (취향 명함)</button>' +
-        '<button class="btn btn-line btn-block" type="button" id="btnSaveFrontBack">앞면 + 뒷면 함께 저장 (소속/연락처 포함)</button>' +
+        '<button class="btn btn-line btn-block" type="button" id="btnSaveFrontBack">앞면 + 뒷면 함께 저장 (소속·연락처·알레르기 포함)</button>' +
       '</div>' +
       '<div class="modal-actions" style="margin-top:16px"><button class="btn btn-sm btn-line" type="button" data-close>취소</button></div>' +
       '</div>';
@@ -1725,8 +2460,8 @@
       '<form class="modal-form" id="joinCodeForm" novalidate>' +
         '<div class="field">' +
           '<label class="field-label">초대 링크 또는 코드</label>' +
-          '<input class="input" id="joinCodeInput" type="text" autocomplete="off" placeholder="예: …/#g/ab3k9xz 또는 ab3k9xz">' +
-          '<p class="field-help">카톡으로 받은 링크를 그대로 붙여넣어도 됩니다.</p>' +
+          '<input class="input" id="joinCodeInput" type="text" autocomplete="off" placeholder="예: …/#g/ab3k9xm2?t=7f3a… 또는 ab3k9xm2:7f3a…">' +
+          '<p class="field-help">카톡으로 받은 링크를 그대로 붙여넣어도 됩니다. 초대받은 사람만 입장할 수 있습니다.</p>' +
         '</div>' +
         '<button class="btn btn-solid btn-block" type="submit">모임방 들어가기</button>' +
       '</form>';
@@ -1740,22 +2475,12 @@
       form.addEventListener('submit', function (e) {
         e.preventDefault();
         var input = $('#joinCodeInput');
-        var slug = extractSlug(input ? input.value : '');
-        if (!slug) { toast('초대 코드를 찾지 못했어요. 링크를 다시 확인해 주세요.'); return; }
+        var parsed = parseInviteInput(input ? input.value : '');
+        if (!parsed) { toast('초대 코드를 찾지 못했어요. 링크를 다시 확인해 주세요.'); return; }
         closeModal();
-        navigate('#g/' + slug);
+        navigate('#g/' + parsed.slug + (parsed.token ? '?t=' + parsed.token : ''));
       });
     }
-  }
-
-  function extractSlug(text) {
-    var value = str(text);
-    if (!value) return '';
-    var m = value.match(/[#?&]g[=\/]([A-Za-z0-9_-]{4,32})/);
-    if (m) return m[1];
-    m = value.match(/^([A-Za-z0-9_-]{4,32})$/);
-    if (m) return m[1];
-    return '';
   }
 
   function openCardModal(card) {
@@ -1802,6 +2527,26 @@
     if (p) p.textContent = text;
     showView('missing');
     global.scrollTo(0, 0);
+  }
+
+  function renderSessionNotice() {
+    var host = $('#sessionNotice');
+    if (!host) return;
+    if (state.session.lost) {
+      host.innerHTML = '<div class="notice-banner is-warn">' +
+        '<b>익명 세션이 새로 시작되었습니다.</b> 브라우저 데이터가 지워졌거나 다른 기기에서 접속한 경우입니다. ' +
+        '이전에 모임방에 남긴 카드는 수정·삭제할 수 없고, 읽기만 됩니다. 내 카드 화면에서 <b>카드 링크 복사</b>로 백업해 두세요.' +
+        '<button class="notice-close" type="button" aria-label="안내 닫기">✕</button>' +
+        '</div>';
+      host.hidden = false;
+      var close = host.querySelector('.notice-close');
+      if (close) {
+        close.addEventListener('click', function () { host.hidden = true; });
+      }
+    } else {
+      host.hidden = true;
+      host.innerHTML = '';
+    }
   }
 
   /* ------------------------------------------------------------
@@ -1916,7 +2661,7 @@
     if (modeNote) {
       modeNote.textContent = Store.isDemo
         ? 'LOCAL DEMO MODE · 데이터는 이 브라우저에만 저장됩니다'
-        : 'SUPABASE LIVE MODE · 실시간 동기화';
+        : 'SUPABASE LIVE MODE · 익명 세션 + 실시간 동기화';
     }
   }
 
@@ -1926,7 +2671,8 @@
     if (!q) return;
     var slug = q.get('g');
     if (!slug || !/^[A-Za-z0-9_-]{3,40}$/.test(slug)) return;
-    var hash = '#g/' + slug;
+    var token = q.get('t') || '';
+    var hash = '#g/' + slug + (token ? '?t=' + token : '');
     try {
       if (global.history && global.history.replaceState) {
         global.history.replaceState(null, '', baseUrl() + '/' + hash);
@@ -1947,13 +2693,17 @@
     normalizeQueryRoute();
 
     Store.init().then(function (res) {
+      state.session = { userId: res.userId || null, lost: !!res.lost };
+      renderSessionNotice();
       if (!res.ok) toast(res.error || '데이터베이스에 연결하지 못했습니다.');
       route();
-    }).catch(function () {
+    }).catch(function (err) {
+      state.session = Store.session ? Store.session() : state.session;
+      renderSessionNotice();
+      if (global.console) console.warn(err);
       route();
     });
 
-    // 다른 탭에서 내 카드가 바뀐 경우 (데모)
     global.addEventListener('storage', function (e) {
       if (!e || e.key !== LS.myCard) return;
       state.myCard = loadMyCard();
@@ -1972,14 +2722,20 @@
     cardUrl: cardUrl,
     gatheringUrl: gatheringUrl,
     extractSlug: extractSlug,
+    parseInviteInput: parseInviteInput,
     summaryText: summaryText,
     insightText: insightText,
+    cardText: cardText,
+    drinkLine: drinkLine,
+    allergyLine: allergyLine,
     /* internal — used by the verification harness */
     _drawCard: drawCard,
     _makeCardImage: makeCardImage,
     _wrapLines: wrapLines,
     _palette: palette,
-    _cardMarkup: cardMarkup
+    _cardMarkup: cardMarkup,
+    _frontGeometry: frontGeometry,
+    _backGeometry: backGeometry
   };
 
   if (document.readyState === 'loading') {

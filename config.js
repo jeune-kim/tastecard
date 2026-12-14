@@ -4,11 +4,14 @@
    1) Supabase를 쓰지 않으면 아래 두 값을 비워 두세요.
       → 로컬(데모) 모드로 100% 동작합니다. 데이터는 이 브라우저의
         localStorage 에만 저장되고, 같은 브라우저의 여러 탭끼리
-        실시간으로 동기화됩니다.
+        실시간으로 동기화됩니다. (탭마다 다른 참석자로 동작)
 
-   2) 실제 다중 사용자 모드로 전환하려면 Supabase 프로젝트를 만들고
-      supabase_schema.sql 을 실행한 뒤, 아래 두 값을 채우세요.
-      → 새로고침 즉시 실제 DB + Realtime 모드로 전환됩니다.
+   2) 실제 다중 사용자 모드로 전환하려면
+      · Supabase 프로젝트를 만들고 supabase_schema.sql (v2) 을 실행
+      · Authentication → Anonymous sign-ins 를 켜기
+      · 아래 두 값을 채우기
+      → 로그인 화면 없이 익명 세션이 자동으로 만들어지고,
+        모임방/카드는 초대 토큰을 받은 사람에게만 보입니다.
    ============================================================ */
 window.TASTECARD_CONFIG = {
   // 예: "https://abcdefghijklm.supabase.co"
@@ -31,6 +34,10 @@ window.TASTECARD_CONFIG = {
     nameEn: "Sun-jae Ryu",
     likes: ["프렌치", "이탈리안", "사시미·일식", "와인 페어링", "스테이크"],
     avoids: ["고수", "과하게 매운 음식"],
+    drinkPrefs: ["와인", "사케"],
+    noAlcohol: false,
+    allergies: ["갑각류"],
+    allergyNone: false,
     notes: ["조용한 자리 선호"],
     into: ["여행", "전시·미술", "음악·재즈바"],
     regions: ["성수·서울숲", "한남·이태원"],
