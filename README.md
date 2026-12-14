@@ -23,6 +23,24 @@
 | 스팸 방지 | 없음 | 개설 5개/24h · 카드 저장 10회/분 · 정원 30명 · 길이/용량 제한 |
 | 모임 관리 | 없음 | 방장 **종료(closed)** · **삭제**, 30일 만료 + 7일 뒤 자동 정리 |
 
+### v2.1 — 보안 · 운영 안정성 (v2 → v2.1)
+
+| 항목 | v2 | v2.1 |
+|---|---|---|
+| v1 잔재 | 함수는 남아 있을 수 있음 | **v1 `SECURITY DEFINER` RPC · `client_id` 컬럼 명시적 제거** (v1 서명 호출은 `42883`) |
+| 민감정보 저장 | `cards.contact` · `cards.allergies` | **`card_private` 분리 저장** + RLS(주인/동의한 멤버만). Realtime 으로도 새지 않음 |
+| 카드 저장 동의 | 클라이언트 체크만 | **서버가 `p_consent=true` 강제** — 방장도 자동 동의 없음, 첫 저장 때 동의 |
+| 동의 철회 | 없음 | **`tastecard_revoke_consent`** — 데이터는 남기고 상대에게만 빈 값 |
+| 알레르기 모순 | 조용히 항목 삭제 | **확인 후에만 삭제**, 서버는 `22023` 으로 거부(유실 방지) |
+| '술 안 마심' + 논알코올 | 논알코올도 잠김 | **논알코올 계열은 그대로 선택 가능** |
+| 정원 경쟁 | count 후 insert | **`gatherings … FOR UPDATE`** 로 직렬화, `closed` 는 즉시 거부 |
+| Rate Limit | count 후 insert | **`pg_advisory_xact_lock(hashtextextended(user:action))`** 로 원자화 |
+| 멀티 탭 익명 로그인 | 중복 로그인 가능 | **localStorage 뮤텍스 + 기존 세션 우선 확인** |
+| SDK | `@2`(최신) | **`@2.48.1` 고정** |
+| 초대/멤버 | 없음 | **토큰 재발급 · 참석자 내보내기 · 본인 탈퇴** |
+| 만료 정리 | authenticated 도 실행 | **`service_role` 전용** |
+| 공유 링크·텍스트·PNG | 연락처·알레르기 포함 | **기본 제외**, 공유 모달에서 선택 포함. “Base64 는 암호화가 아님” 안내 |
+
 ### 입력 7항목 → 명함 5구획
 
 | 입력 | 명함 표기 |
@@ -49,7 +67,7 @@ tastecard-web/
 ├── app.js                # 라우팅 · 카드 렌더링 · 통계 · PNG 내보내기
 ├── storage.js            # 저장소 추상화 (localStorage 데모 ↔ Supabase 익명 인증 + RPC)
 ├── config.js             # Supabase 키 · 도시명 · 예시 카드 설정
-├── supabase_schema.sql   # 테이블 · RLS · RPC · Rate Limit · Realtime (v2)
+├── supabase_schema.sql   # 테이블 · RLS · RPC · Rate Limit · Realtime (v2.1)
 ├── vendor/qrcode.js      # QR 코드 생성 (qrcode-generator 1.4.4, MIT)
 ├── preview/              # 디자인 미리보기 스크린샷 (배포와 무관)
 ├── tests/
@@ -100,9 +118,11 @@ python3 -m http.server 8000
 | **LOCAL DEMO** | `config.js` 의 Supabase 값이 비어 있음 | 탭마다 발급되는 `client_id` (sessionStorage) | 이 브라우저의 `localStorage` | 같은 브라우저의 탭끼리 |
 | **SUPABASE LIVE** | URL과 anon key를 채움 | `auth.signInAnonymously()` 로 만든 익명 JWT | Supabase Postgres (RLS) | Supabase Realtime |
 
-데모 모드도 **v2 규칙을 그대로 흉내 냅니다** — 초대 토큰이 있어야 입장하고, 남의 카드는 수정·삭제할 수 없고, 개설 5개/24h · 저장 10회/분 제한이 걸립니다. 그래서 브라우저 탭 두 개를 열면 “두 사람”처럼 참여·권한·실시간 동기화를 그대로 시험할 수 있습니다.
+데모 모드도 **v2.1 규칙을 그대로 흉내 냅니다** — 초대 토큰이 있어야 입장하고, 남의 카드는 수정·삭제할 수 없고, 개설 5개/24h · 저장 10회/분 제한이 걸립니다. 그래서 브라우저 탭 두 개를 열면 “두 사람”처럼 참여·권한·실시간 동기화를 그대로 시험할 수 있습니다.
 
 데모 모드에서도 카드 공유 링크(`#card=…`)는 카드 내용 자체를 URL에 담기 때문에 상대방에게 그대로 보입니다. 모임방만 브라우저에 갇힙니다.
+
+데모 모드도 **v2.1 의 개인정보 규칙을 그대로 흉내 냅니다** — 모임방 공유 동의 없이는 카드를 저장할 수 없고(방장 포함), 동의를 철회하면 다른 탭의 참석자에게 내 연락처·알레르기가 빈 값으로 보입니다. 공유 링크·텍스트·PNG 도 **연락처·알레르기가 기본 제외**됩니다.
 
 ### 초대 링크
 
@@ -113,7 +133,8 @@ https://<사이트>/#g/{slug}?t={invite_token}
 - `slug` 8자, `invite_token` 32자(hex). 토큰을 모르면 모임방을 **조회할 수 없습니다**(RLS).
 - 홈의 **초대 코드로 입장** 은 `URL 전체`, `slug?t=토큰`, `slug:토큰`, `slug` 를 모두 받습니다.
 - 이미 멤버인 사람은 토큰 없이 `#g/{slug}` 로 들어와도 됩니다.
-- 방장은 모임방에서 **모임 종료**(신규 참여·수정 차단, 조회 유지) · **모임 삭제**(카드까지 삭제)를 할 수 있습니다.
+- 방장은 모임방에서 **초대 링크 재발급**(기존 링크 즉시 무효) · **참석자 내보내기**(그 카드도 삭제) · **모임 종료**(신규 참여·수정 차단, 조회 유지) · **모임 삭제**(카드까지 삭제)를 할 수 있습니다.
+- 참석자는 **모임 나가기**(내 카드 삭제)와 **공유 동의 철회**를 직접 할 수 있습니다. 방장은 나갈 수 없고 종료·삭제로 정리합니다.
 
 ---
 
@@ -124,7 +145,7 @@ https://<사이트>/#g/{slug}?t={invite_token}
 1. <https://supabase.com> → **New project** (리전 `Northeast Asia (Seoul)` 권장)
 2. **SQL Editor** → `supabase_schema.sql` 전체를 붙여넣고 **Run**
 3. **Authentication → Sign In / Providers → Anonymous sign-ins → Enable**
-   - 이 앱은 로그인 화면 없이 익명 세션을 씁니다. 꺼져 있으면 카드 저장이 실패합니다.
+   - 이 앱은 로그인 화면 없이 익명 세션을 씁니다. 꺼져 있으면 카드 저장이 실패합니다. (v2.1 은 익명 세션 하나를 여러 탭이 함께 씁니다)
 4. **Project Settings → API** 에서 두 값을 복사해 `config.js` 에 채웁니다.
 
 ```js
@@ -147,18 +168,21 @@ window.TASTECARD_CONFIG = {
 - [ ] 홈 → **15초 만에 내 카드 만들기** → 이름 입력 → 카드가 실시간으로 그려지는가
 - [ ] 주류 칩을 고르고 `술을 마시지 않아요` 를 켜면 칩이 꺼지고 카드가 **무알코올** 로 바뀌는가
 - [ ] `알레르기 없음` 을 켜면 카드에 **allergy (none)**, 아무것도 안 넣으면 **줄이 없는가**
-- [ ] **PNG 저장** → 앞면만 / 앞+뒷면(소속·연락처·알레르기) 두 가지로 저장되는가
-- [ ] **모임방 열기** → 초대 링크에 `?t=` 토큰이 붙는가
+- [ ] **PNG 저장** → 공유 옵션 모달이 뜨고, **연락처·알레르기가 기본 제외**인가 (체크하면 포함)
+- [ ] **모임방 열기** → 공유 동의를 체크해야 열리고, 초대 링크에 `?t=` 토큰이 붙는가
 - [ ] 시크릿 창에서 **토큰 없는** `#g/{slug}` 를 열면 “초대 코드가 필요합니다” 가 뜨는가
 - [ ] 토큰이 있는 링크로 참여 → 공개 범위 동의 → 호스트 화면 인원·통계가 새로고침 없이 바뀌는가
+- [ ] 참석자 화면에서 **공유 동의 철회** → 방장 화면에서 그 사람의 연락처·알레르기가 빈 값인가
+- [ ] 방장으로 **초대 링크 재발급** → 이전 링크가 열리지 않는가
 - [ ] 방장으로 **모임 종료** → 참석자 화면에서 카드 수정이 막히는가
+- [ ] 두 탭을 동시에 열어도 익명 세션이 하나로 유지되는가
 
 문제가 생기면: Realtime은 **Database → Replication** 에서 `cards` 가 `supabase_realtime` 에 포함됐는지, 새 RPC는 **Project Settings → API → Reload schema cache** 를 한 번 실행하세요.
 Supabase JS SDK는 `cdn.jsdelivr.net` 에서 불러옵니다(사내망에서 막히면 `storage.js` 의 `SDK_URL` 을 미러로 교체).
 
 ---
 
-## 데이터 모델 (v2)
+## 데이터 모델 (v2.1)
 
 ```sql
 gatherings (
@@ -168,22 +192,32 @@ gatherings (
   created_at, updated_at
 )
 
-cards (
+cards (                       -- 공개 가능한 취향 정보만
   id uuid pk, gathering_id uuid fk, owner_id uuid,
   schema_version int default 2,
   name_ko, name_en,
   likes[], avoids[], notes[], "into"[], regions[],
   drink_preferences[], no_alcohol boolean,
-  allergies[], allergy_none boolean,
-  role, contact, theme,
+  role, theme,
+  consent_shared boolean, consent_version text, consented_at timestamptz,
   created_at, updated_at,
   unique (gathering_id, owner_id)
 )
 
+card_private (                -- 민감정보 전용 (RLS)
+  card_id uuid pk fk→cards on delete cascade,
+  gathering_id uuid fk, owner_id uuid,
+  contact text, allergies[], allergy_none boolean, updated_at
+)
+
 gathering_members (
   gathering_id uuid, user_id uuid, role ('host'|'guest'),
-  consent_shared boolean, joined_at,
-  primary key (gathering_id, user_id)
+  consent_shared boolean, consent_version text, consented_at timestamptz,
+  joined_at, primary key (gathering_id, user_id)
+)
+
+cards_view (                  -- security_invoker 뷰: cards + 동의 범위의 민감정보
+  cards 의 모든 컬럼 + contact / allergies / allergy_none
 )
 
 tastecard_events (id bigserial, user_id uuid, action text, at timestamptz)  -- rate limit 근거
@@ -192,20 +226,27 @@ tastecard_events (id bigserial, user_id uuid, action text, at timestamptz)  -- r
 - `"into"` — PostgreSQL 예약어라 스키마에서 큰따옴표로 감쌉니다.
 - `schema_version` — v1 카드(1)와 v2 카드(2)를 구분합니다. v1 `#card=…` 공유 링크는 그대로 열립니다.
 - `allergy_none` / `no_alcohol` — “없음”과 “미입력”을 구분하는 값입니다.
+- **연락처·알레르기는 `cards` 에 없습니다.** `card_private` 에만 있고, 앱은 `cards_view` 로 읽습니다.
+  앱은 Realtime 으로 `cards` 의 변경 신호만 받고 값을 다시 읽으므로, 구독 payload 로 민감정보가 새지 않습니다.
 
 ### RPC (모든 쓰기)
 
 | 함수 | 권한 | 하는 일 |
 |---|---|---|
-| `tastecard_create_gathering(p_title, p_default_region, p_max_members)` | authenticated | 모임 생성 + 방장 등록 + 토큰 발급 (24h 5개 제한) |
-| `tastecard_join_gathering(p_slug, p_invite_token, p_consent)` | authenticated | 토큰 검증 후 멤버 등록 (정원·상태·만료 확인) |
-| `tastecard_save_card(p_gathering, p_payload)` | authenticated | 멤버 확인 + 검증 + UPSERT (분당 10회) |
+| `tastecard_create_gathering(p_title, p_default_region, p_max_members)` | authenticated | 모임 생성 + 방장 등록 + 토큰 발급 (24h 5개 제한). **방장 자동 동의 없음** |
+| `tastecard_join_gathering(p_slug, p_invite_token, p_consent)` | authenticated | 토큰 검증 후 멤버 등록. `FOR UPDATE` 로 정원 경쟁 방지, `closed` 는 즉시 거부 |
+| `tastecard_save_card(p_gathering, p_payload, p_consent)` | authenticated | **동의 강제** + 모순 거부 + UPSERT (분당 10회) |
 | `tastecard_delete_card(p_id)` | authenticated | 본인 카드만 삭제 |
-| `tastecard_close_gathering(p_gathering)` | authenticated | 방장만, `status='closed'` |
-| `tastecard_delete_gathering(p_gathering)` | authenticated | 방장만, 카드까지 삭제 |
-| `tastecard_cleanup_expired()` | authenticated | 만료 7일 지난 모임 정리 |
+| `tastecard_revoke_consent(p_gathering)` | authenticated | 공유 동의 철회(데이터는 유지, 상대에게만 가림) |
+| `tastecard_rotate_invite_token(p_gathering)` | authenticated(방장) | 초대 토큰 재발급, 기존 링크 무효 |
+| `tastecard_kick_member(p_gathering, p_target_user)` | authenticated(방장) | 참석자 내보내기 + 그 카드 삭제 |
+| `tastecard_leave_gathering(p_gathering)` | authenticated(멤버) | 본인 탈퇴 + 내 카드 삭제. 방장은 불가 |
+| `tastecard_close_gathering(p_gathering)` | authenticated(방장) | `status='closed'` |
+| `tastecard_delete_gathering(p_gathering)` | authenticated(방장) | 카드까지 삭제 |
+| `tastecard_cleanup_expired()` | **service_role 전용** | 만료 7일 지난 모임 정리 (브라우저에서 호출 불가) |
 
 모두 `SECURITY DEFINER` + `SET search_path = public, pg_temp` 이고, `REVOKE ALL FROM PUBLIC` 후 `authenticated` 에게만 `GRANT EXECUTE` 합니다. 테이블에는 `SELECT` 권한만 있고 INSERT/UPDATE/DELETE 정책은 만들지 않습니다.
+스키마 마지막에서 `REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon` 으로 한 번 더 닫고, 확장(pgcrypto 등) 소속 함수만 기본값으로 되돌립니다(Supabase Auth 가 `crypt()` 를 쓰므로).
 
 ### RLS
 
@@ -216,7 +257,14 @@ using (exists (select 1 from gathering_members m
 -- 그 모임방의 카드만
 using (exists (select 1 from gathering_members m
                where m.gathering_id = cards.gathering_id and m.user_id = auth.uid()))
+-- 민감정보는 주인 또는 '주인이 동의한' 모임방 멤버만
+using (public.tastecard_can_read_private(card_private.gathering_id, card_private.owner_id))
+-- 방장은 자기 모임의 멤버 목록을 본다(참석자 관리)
+using (user_id = auth.uid() or public.tastecard_is_host(gathering_members.gathering_id))
 ```
+
+`tastecard_is_host` · `tastecard_can_read_private` 는 `SECURITY DEFINER` 헬퍼입니다. 정책 안에서 다른 RLS 테이블을
+다시 조회하면 정책이 재귀하므로, 멤버십·동의 확인만 definer 함수로 분리했습니다.
 
 ### 입력 검증 (서버)
 
@@ -234,16 +282,33 @@ using (exists (select 1 from gathering_members m
 
 ---
 
-## v1 → v2 마이그레이션
+## v1 → v2.1 마이그레이션
 
-`supabase_schema.sql` 은 v1 테이블이 이미 있어도 그대로 실행됩니다.
+`supabase_schema.sql` 은 v1 테이블이 이미 있어도 그대로 실행됩니다(여러 번 실행해도 안전).
 
-- 새 컬럼(`owner_id` · `invite_token` · `status` · `max_members` · `expires_at` · `drink_preferences` · `no_alcohol` · `allergies` · `allergy_none` · `schema_version`)이 추가되고 NOT NULL 로 채워집니다.
-- v1 의 `client_id` 공개 SELECT · 공개 INSERT 정책과 `cards_gathering_client_key` 제약은 제거됩니다.
-- **v1 시절 서버에 저장된 모임/카드는 소유자(auth uid)를 알 수 없어 접근할 수 없게 됩니다.** (임의 owner 부여) 남겨야 하는 카드는 v1의 `#card=…` 공유 링크로 열어 백업하세요.
-- 앱의 `localStorage` 데모 데이터는 최초 실행 시 v2 구조로 옮겨집니다.
+1. **v1 RPC · `client_id` 제거** — `tastecard_save_card(uuid,text,jsonb)`, `tastecard_delete_card(uuid,text)` 와
+   v2 초기 시그니처 `tastecard_save_card(uuid,jsonb)` 를 `DROP FUNCTION IF EXISTS` 로 지우고,
+   `cards.client_id` 컬럼을 제거합니다. 이후 v1 서명 호출은 `42883 undefined function` 으로 실패합니다.
+2. **민감정보 분리** — `cards` 의 `contact` · `allergies` · `allergy_none` 값을 `card_private` 로 옮긴 뒤
+   세 컬럼을 `cards` 에서 제거합니다. (v1 에는 해당 컬럼이 없으므로 `to_jsonb` 로 존재 여부와 무관하게 처리)
+3. **재동의** — v2 의 “자동 동의” 값은 신뢰하지 않습니다. `consent_version` 이 없는 멤버/카드는
+   `consent_shared = false` 로 내려가고, 각자 카드를 다시 저장할 때 동의를 다시 받습니다.
+4. **권한 마감** — 파일 끝에서 `REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon` 을 실행합니다.
+   `tastecard_cleanup_expired()` 는 `service_role` 에게만 남습니다.
 
----
+> v1 시절 서버에 저장된 모임/카드는 소유자(auth uid)를 알 수 없어 접근할 수 없습니다(임의 owner 부여).
+> 남겨야 하는 카드는 v1 의 `#card=…` 공유 링크로 열어 백업하세요.
+> 앱의 `localStorage` 데모 데이터는 최초 실행 시 v2 구조로 옮겨집니다.
+
+### 만료 정리 자동화
+
+`tastecard_cleanup_expired()` 는 `service_role` 전용이라 브라우저(익명 사용자)는 호출할 수 없습니다.
+매일 돌리려면 SQL Editor(또는 DB 관리자 권한)에서:
+
+```sql
+create extension if not exists pg_cron;
+select cron.schedule('tastecard-cleanup', '17 4 * * *', $$ select public.tastecard_cleanup_expired() $$);
+```
 
 ## 커스터마이징
 
@@ -265,26 +330,31 @@ using (exists (select 1 from gathering_members m
 
 ## 검증 기록
 
-실제 Chromium(Chrome for Testing 160, Playwright)과 실제 PostgreSQL 엔진(PGlite 17 WASM, Supabase `auth` 스키마 흉내)으로 자동 검증했습니다.
+실제 Chromium(Playwright)과 실제 PostgreSQL 엔진(PGlite 19 WASM, Supabase `auth`/`anon`/`authenticated`/`service_role` 흉내)으로 자동 검증했습니다.
 
 ```bash
 python3 -m http.server 8811 &          # 저장소 루트에서
-python3 tests/sql/run_sql_tests.py     # 77 checks
-python3 tests/e2e.py                   # 112 checks
+python3 tests/sql/run_sql_tests.py     # 145 checks
+python3 tests/e2e.py                   # 175 checks
 ```
 
-- **스키마 77**: 문법 실행 · 테이블/컬럼 · RLS 정책 개수 · 테이블/RPC 권한(`anon` 차단) · 익명 세션 없이 RPC 차단 · 모임 개설 5/24h · 토큰 검증(틀림/없음/멱등) · 비멤버 0행 · 정원 초과 · 카드 UPSERT 1건 · 남의 카드 삭제 거부 · 저장 10/분 · 종료/삭제 권한 · 종료 후 수정 차단 · 만료 30일+7일 정리 · v1→v2 마이그레이션 · 정제 헬퍼
-- **브라우저 112**: 7항목 폼 · 5구획 렌더 · 주류/알레르기 모순 방지(양방향) · `allergy (none)` vs 미입력 · 빈 구획 생략 · XSS 이스케이프 · PNG 앞면/앞+뒤/동적 높이/테마 배경 · v1·v2 공유 링크 · 초대 토큰 접근 제어(토큰 없음/틀림/정상) · 동의 없이 제출 차단 · 타인 카드 수정·삭제 차단 · 비멤버 조회 차단 · 길이·Rate Limit · 방장 종료/삭제와 게스트 권한 · 초대 코드 3가지 입력 형식 · 390/1440px · Ivory/Obsidian 가로 스크롤·클리핑 없음 · Supabase 경로(익명 로그인 1회, RPC 전용, 오류 문구 매핑, 세션 유실 배너)
+- **스키마 145**: 문법 실행·재실행 · v1 시그니처/`client_id` 제거(호출 시 `42883`) · 테이블/뷰/컬럼 · 정책 개수 · 테이블/RPC 권한(`anon` 0건, 모든 함수 anon 실행 불가) · `cleanup_expired` service_role 전용/authenticated 거부 · 익명 세션 없이 RPC 차단 · 모임 개설 5/24h · 동의 없는 저장 거부(consent_required) · 동의 기록(버전·시각) · 방장 첫 저장 동의 · 동의 철회 후 조회 필터링(상대에게 빈 값, 본인은 유지) · 알레르기 모순 `22023` + 데이터 유지 · 논알코올 유지 · `FOR UPDATE`·advisory 잠금 코드 · 정원 초과 방어 · 토큰 재발급/내보내기(카드 삭제·cascade)/탈퇴/방장 예외 · 종료 상태 즉시 거부 · 만료 30일+7일 정리 · v1→v2.1 마이그레이션(민감정보 이동 포함) · 정제 헬퍼
+- **브라우저 175**: 7항목 폼 · 5구획 렌더 · 알레르기 모순 확인 모달(취소 시 유지/확인 시 삭제) · 주류 모순 + **논알코올 예외** · `allergy (none)` vs 미입력 · 빈 구획 생략 · XSS 이스케이프 · **공유 링크/텍스트/PNG 민감정보 기본 제외·선택 포함** · 공유 안내 문구(Base64≠암호화, 재전달 가능) · PNG 앞면/앞+뒤/동적 높이/테마 배경 · v1·v2 공유 링크 · 방장 동의 없이 개설 불가 · 초대 토큰 접근 제어(토큰 없음/틀림/정상) · 동의 없이 참여·저장 차단 · 동의 철회/재동의 UI · 초대 링크 재발급(이전 링크 무효) · 참석자 내보내기(카드 삭제) · 본인 탈퇴 · 타인 카드 수정·삭제 차단 · 길이·Rate Limit · 방장 종료/삭제와 게스트 권한 · 초대 코드 3가지 입력 형식 · 390/1440px · Ivory/Obsidian 가로 스크롤·클리핑 없음 · Supabase 경로(`p_consent` 전달, `cards_view` 조회, 오류 문구 매핑, 관리 RPC 이름, 만료 정리 차단, SDK 버전 고정, **멀티 탭 익명 로그인 1회**, 세션 유실 배너)
 - 콘솔/페이지 오류 0건
 
----
+> 정원·Rate Limit 의 **실제 병렬 경쟁**은 PGlite 가 단일 연결이라 여기서 재현할 수 없습니다.
+> 잠금 적용은 함수 본문(`FOR UPDATE` · `pg_advisory_xact_lock`)으로 확인했고, 실서비스 연결 전
+> Supabase SQL Editor 에서 두 세션으로 한 번 더 확인하는 것을 권합니다.
 
 ## 알려진 한계 / 다음 단계
 
 - 익명 세션은 브라우저에 묶입니다. 브라우저 데이터를 지우면 **내 카드를 수정·삭제할 수 없습니다** (앱이 안내 배너로 알리고 링크 복사 백업을 권합니다). 계정 연결(이메일 매직링크)로 이어받는 기능은 다음 단계입니다.
 - 모임방 삭제는 방장만 가능하며 되돌릴 수 없습니다.
 - 이미지 저장은 iOS에서 길게 눌러 ‘사진에 저장’하는 방식(모달 안내)입니다.
-- `tastecard_cleanup_expired()` 는 수동/크론 실행입니다. 자동화하려면 `pg_cron` 주석을 풀어 쓰세요(스키마 하단).
+- `tastecard_cleanup_expired()` 는 `service_role` 전용입니다. 브라우저에서는 실행되지 않으며, 자동화는 `pg_cron`(스키마 하단 예시)으로 돌립니다.
+- 익명 세션이 바뀌면(브라우저 데이터 삭제) 이전 카드는 **수정할 수 없습니다**. 모임방 멤버십도 새 사람으로 바뀌므로 초대 링크로 다시 들어와야 합니다.
+- 공유 링크(`#card=…`)는 카드 내용을 Base64 로 담은 것으로 **암호화가 아닙니다**. 링크를 가진 사람은 내용을 볼 수 있고, 다시 전달할 수 있습니다. 그래서 연락처·알레르기는 기본으로 빼고, 넣을 때만 선택합니다.
+- 동의를 철회해도 **내 카드 데이터 자체는 남습니다**(상대에게만 가려집니다). 완전 삭제는 ‘카드 삭제’ 또는 ‘모임 나가기’입니다.
 - 데모 모드는 탭마다 다른 사람으로 동작하므로, 같은 탭을 새로고침하면 같은 사람입니다.
 
 다음 단계로는 ① 계정 연결로 카드 이어받기, ② 메뉴 추천(좋아요 교집합 + 알레르기 제외), ③ 카드 OG 이미지, ④ 모임 만료 임박 알림이 자연스럽습니다.

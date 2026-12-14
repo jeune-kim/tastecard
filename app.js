@@ -22,6 +22,8 @@
   var CARD_RATIO = CARD_H / CARD_W;
 
   var MAX = { likes: 8, avoids: 8, notes: 5, into: 5, regions: 3, drinks: 4, allergies: 6 };
+  var CONSENT_VERSION = (Store && Store.consentVersion) || '2026-12-v2.1';
+  var NON_ALCOHOL_LABEL = '논알코올';
 
   var PRESETS = {
     likes: ['담백한 한식', '이탈리안', '프렌치', '사시미·일식', '해산물', '스테이크', '파스타·리조또',
@@ -87,6 +89,13 @@
     return String(v).split(',').map(str).filter(Boolean);
   }
 
+  function isNonAlcohol(value) {
+    var v = str(value);
+    var lower = v.toLowerCase();
+    return v === NON_ALCOHOL_LABEL || v.indexOf('무알코올') === 0 ||
+      lower.indexOf('non-alcohol') === 0 || lower.indexOf('nonalcohol') === 0;
+  }
+
   function normCard(raw) {
     raw = raw || {};
     var theme = raw.theme || raw.t;
@@ -98,11 +107,10 @@
     var allergies = arr(raw.allergies || raw.al);
     var allergyNone = !!(raw.allergyNone || raw.allergy_none || raw.an);
 
-    // 모순 방지 — 서버 RPC · storage 와 같은 규칙
-    if (noAlcohol) drinks = [];
-    else if (drinks.length) noAlcohol = false;
-    if (allergyNone) allergies = [];
-    else if (allergies.length) allergyNone = false;
+    // 술을 마시지 않아도 '논알코올' 취향은 남깁니다(주류만 제외).
+    if (noAlcohol) drinks = drinks.filter(isNonAlcohol);
+    // 알레르기는 조용히 지우지 않습니다 — '없음'과 항목이 동시에 오면
+    // 저장 단계에서 server/validateCard 가 거부합니다(데이터 유실 방지).
 
     return {
       id: raw.id || '',
@@ -165,9 +173,27 @@
     return new TextDecoder().decode(bytes);
   }
 
+  /**
+   * 공유용 옵션 — 연락처·알레르기는 기본으로 빠집니다.
+   * opts.includeContact / opts.includeAllergies 를 true 로 줘야 들어갑니다.
+   */
+  function shareOptions(opts) {
+    opts = opts || {};
+    return { includeContact: !!opts.includeContact, includeAllergies: !!opts.includeAllergies };
+  }
+
+  /** 민감정보를 옵션에 따라 비운 사본을 만듭니다(원본은 그대로). */
+  function stripSensitive(card, opts) {
+    var o = shareOptions(opts);
+    var c = Object.assign({}, normCard(card));
+    if (!o.includeContact) c.contact = '';
+    if (!o.includeAllergies) { c.allergies = []; c.allergyNone = false; }
+    return c;
+  }
+
   /** v2 링크. v1 디코더는 아래 decodeCard 가 그대로 받아들입니다. */
-  function encodeCard(card) {
-    var c = normCard(card);
+  function encodeCard(card, opts) {
+    var c = stripSensitive(card, opts);
     var payload = {
       v: 2, ko: c.nameKo, en: c.nameEn,
       l: c.likes, x: c.avoids, n: c.notes, i: c.into, r: c.regions,
@@ -202,8 +228,8 @@
     return loc.origin + path;
   }
 
-  function cardUrl(card) {
-    return baseUrl() + '/#card=' + encodeCard(card);
+  function cardUrl(card, opts) {
+    return baseUrl() + '/#card=' + encodeCard(card, opts);
   }
 
   function gatheringUrl(g) {
@@ -360,8 +386,11 @@
   /** LIKES 아래 주류 취향 — 둘 다 없으면 생략 */
   function drinkLine(c) {
     if (c.noAlcohol) {
+      // '술을 마시지 않아요' + 무알코올 취향(선택) 을 함께 표기합니다.
+      var extras = c.drinkPrefs.filter(function (v) { return v !== NON_ALCOHOL_LABEL; });
+      var text = ['무알코올'].concat(extras).join(' · ');
       return '<div class="spec-extra"><span class="spec-icon-wrap">' + GLASS_SVG + '</span>' +
-        '<span class="extra-value is-quiet">무알코올</span></div>';
+        '<span class="extra-value is-quiet">' + esc(text) + '</span></div>';
     }
     if (!c.drinkPrefs.length) return '';
     return '<div class="spec-extra"><span class="spec-icon-wrap">' + GLASS_SVG + '</span>' +
@@ -370,13 +399,16 @@
 
   /** AVOID 아래 알레르기 — '알레르기 없음'과 미입력을 구분 */
   function allergyLine(c) {
+    // 'allergy (none)' 은 '없음'을 고르고 항목이 비어 있을 때만 표시합니다.
+    if (c.allergies.length) {
+      return '<div class="spec-extra is-alert"><span class="extra-tag">ALLERGY</span>' +
+        '<span class="extra-value">' + esc(c.allergies.join(' · ')) + '</span></div>';
+    }
     if (c.allergyNone) {
       // '알레르기 없음'은 라벨 없이 그대로 읽히게 — 미입력과 확실히 구분됩니다.
       return '<div class="spec-extra is-alert"><span class="extra-value is-none">allergy (none)</span></div>';
     }
-    if (!c.allergies.length) return '';
-    return '<div class="spec-extra is-alert"><span class="extra-tag">ALLERGY</span>' +
-      '<span class="extra-value">' + esc(c.allergies.join(' · ')) + '</span></div>';
+    return '';
   }
 
   function specBlock(label, list, kind, extra, wide) {
@@ -455,7 +487,7 @@
             '<div class="back-block">' +
               '<div class="spec-label">Allergy · 알레르기</div>' +
               '<div class="back-value' + ((c.allergies.length || c.allergyNone) ? '' : ' back-placeholder') + '">' +
-                esc(c.allergyNone ? 'allergy (none)' : (c.allergies.length ? c.allergies.join(' · ') : '미등록')) +
+                esc(c.allergies.length ? c.allergies.join(' · ') : (c.allergyNone ? 'allergy (none)' : '미등록')) +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -497,15 +529,25 @@
     var addOpen = false;
     var disabled = !!opts.disabled;
 
+    /** 이 값들은 지금 고를 수 없습니다(예: '술을 마시지 않아요' 상태의 주류). */
+    function lockedNow() {
+      if (typeof opts.lockedValues !== 'function') return [];
+      return opts.lockedValues() || [];
+    }
+
     function emit() {
       if (opts.onChange) opts.onChange(selected.slice());
     }
 
     function render() {
       var html = '';
+      var locked = lockedNow();
       opts.options.forEach(function (opt) {
         var on = selected.indexOf(opt) >= 0;
-        html += '<button type="button" class="chip' + (on ? ' is-on' : '') + '" data-value="' + escAttr(opt) + '" aria-pressed="' + on + '">' + esc(opt) + '</button>';
+        var lock = locked.indexOf(opt) >= 0;
+        html += '<button type="button" class="chip' + (on ? ' is-on' : '') + (lock ? ' is-locked' : '') +
+          '" data-value="' + escAttr(opt) + '" aria-pressed="' + on + '"' + (lock ? ' aria-disabled="true"' : '') + '>' +
+          esc(opt) + '</button>';
       });
       selected.forEach(function (v) {
         if (opts.options.indexOf(v) < 0) {
@@ -563,6 +605,10 @@
       var chip = target.closest('.chip[data-value]');
       if (!chip) return;
       var value = chip.getAttribute('data-value');
+      if (lockedNow().indexOf(value) >= 0) {
+        toast(opts.lockedHint || '지금은 고를 수 없는 항목이에요.');
+        return;
+      }
       var idx = selected.indexOf(value);
       if (idx >= 0) {
         selected.splice(idx, 1);
@@ -580,6 +626,7 @@
       get value() { return selected.slice(); },
       set: function (list) { selected = (list || []).slice(); render(); emit(); },
       count: function () { return selected.length; },
+      refresh: function () { render(); },
       setDisabled: function (flag, clear) {
         disabled = !!flag;
         if (disabled && clear) selected = [];
@@ -733,7 +780,7 @@
         '</div>' +
         '<p class="form-section-hint">좋아하는 술을 골라 주세요. 명함에는 LIKES 아래에 작게 표시됩니다.</p>' +
         '<div class="chips" data-chips="drinks"></div>' +
-        toggleRow('no_alcohol', '술을 마시지 않아요', '선택하면 주류 선택이 자동으로 해제됩니다.') +
+        toggleRow('no_alcohol', '술을 마시지 않아요', '선택하면 주류는 해제되고, 논알코올 취향만 남길 수 있습니다.') +
       '</div>';
   }
 
@@ -746,7 +793,7 @@
         '</div>' +
         '<p class="form-section-hint">직접 입력해 주세요(쉼표 또는 Enter). 기피 음식(Avoid)과 따로 표시됩니다.</p>' +
         '<div class="chips chips-tags" data-tags="allergies"></div>' +
-        toggleRow('allergy_none', '알레르기 없음', '입력하지 않은 것과 구분해 명함에 allergy (none) 으로 표시됩니다.') +
+        toggleRow('allergy_none', '알레르기 없음', '입력한 항목이 있으면 확인 후 지웁니다. 미입력과 구분해 allergy (none) 으로 표시됩니다.') +
       '</div>';
   }
 
@@ -821,7 +868,7 @@
             '<input type="checkbox" id="consentShare" data-consent>' +
             '<span class="consent-track" aria-hidden="true"></span>' +
             '<span class="consent-copy"><b>공개 범위에 동의합니다</b>' +
-              '<span>이 모임방에 참여한 사람은 내가 적은 이름 · 취향 · 알레르기 · (뒷면을 채운 경우) 연락처를 볼 수 있습니다. 모임 밖으로는 공개되지 않습니다.</span>' +
+              '<span>이 모임방에 참여한 사람은 내가 적은 이름 · 취향 · 알레르기 · (뒷면을 채운 경우) 연락처를 볼 수 있습니다. 공유 링크나 명함 이미지를 받은 사람에게 다시 전달될 수 있으니 민감한 정보는 주의하세요. 동의는 언제든 철회할 수 있습니다.</span>' +
             '</span>' +
           '</label>' +
         '</div>'
@@ -880,7 +927,14 @@
         options: PRESETS[key],
         selected: key === 'drinks' ? initial.drinkPrefs : initial[key],
         max: MAX[key],
-        disabled: key === 'drinks' && initial.noAlcohol,
+        // '술을 마시지 않아요' 상태에서도 '논알코올' 은 고를 수 있습니다.
+        lockedValues: key === 'drinks'
+          ? function () {
+              if (!noAlcoholToggle || !noAlcoholToggle.checked) return [];
+              return PRESETS.drinks.filter(function (v) { return !isNonAlcohol(v); });
+            }
+          : null,
+        lockedHint: '‘술을 마시지 않아요’를 켜면 주류는 고를 수 없어요. 논알코올은 고를 수 있습니다.',
         onChange: emit
       });
     });
@@ -898,17 +952,44 @@
     if (noAlcoholToggle) {
       noAlcoholToggle.addEventListener('change', function () {
         var on = noAlcoholToggle.checked;
-        if (chips.drinks) chips.drinks.setDisabled(on, on);
+        if (on && chips.drinks) {
+          var kept = chips.drinks.value.filter(isNonAlcohol);
+          var dropped = chips.drinks.value.length - kept.length;
+          if (dropped > 0) {
+            chips.drinks.set(kept);
+            toast('술을 마시지 않아요로 바꿔 주류 선택을 해제했어요. 논알코올은 그대로 고를 수 있습니다.');
+          }
+        }
+        if (chips.drinks) chips.drinks.refresh();
         updateCounts();
         emit();
       });
     }
+
+    function applyAllergyNone(on, clear) {
+      if (!allergyNoneToggle) return;
+      allergyNoneToggle.checked = !!on;
+      if (chips.allergies) chips.allergies.setDisabled(!!on, !!clear);
+      updateCounts();
+      emit();
+    }
+
     if (allergyNoneToggle) {
       allergyNoneToggle.addEventListener('change', function () {
         var on = allergyNoneToggle.checked;
-        if (chips.allergies) chips.allergies.setDisabled(on, on);
-        updateCounts();
-        emit();
+        var items = (chips.allergies && chips.allergies.value) || [];
+        if (on && items.length) {
+          // 항목을 지우기 전에 반드시 확인을 받습니다(조용한 데이터 유실 방지).
+          allergyNoneToggle.checked = false;
+          openConfirm(
+            '알레르기 없음으로 바꿀까요?',
+            '입력한 알레르기 항목(' + items.join(', ') + ')이 사라집니다. 저장한 뒤에는 되돌릴 수 없어요.',
+            '항목 지우고 없음으로',
+            function () { applyAllergyNone(true, true); }
+          );
+          return;
+        }
+        applyAllergyNone(on, on);
       });
     }
 
@@ -927,7 +1008,13 @@
     if (form) {
       form.addEventListener('submit', function (e) {
         e.preventDefault();
-        if (opts.onSubmit) opts.onSubmit(api.getValues());
+        var values = api.getValues();
+        // 프론트에서도 모순을 막습니다(서버 RPC 22023 과 같은 규칙).
+        if (values.allergy_none && values.allergies.length) {
+          toast('알레르기 항목과 알레르기 없음이 동시에 지정될 수 없습니다.');
+          return;
+        }
+        if (opts.onSubmit) opts.onSubmit(values);
       });
     }
 
@@ -935,7 +1022,7 @@
       getValues: function () {
         var noAlcohol = !!(noAlcoholToggle && noAlcoholToggle.checked);
         var allergyNone = !!(allergyNoneToggle && allergyNoneToggle.checked);
-        var drinks = (chips.drinks && !noAlcohol) ? chips.drinks.value : [];
+        var drinks = chips.drinks ? chips.drinks.value : [];
         var allergies = (chips.allergies && !allergyNone) ? chips.allergies.value : [];
         return normCard({
           nameKo: nameInput ? nameInput.value : '',
@@ -970,8 +1057,8 @@
           else if (k === 'allergies') chips[k].set(c.allergies);
           else chips[k].set(c[k]);
         });
-        if (chips.drinks) chips.drinks.setDisabled(c.noAlcohol, c.noAlcohol);
-        if (chips.allergies) chips.allergies.setDisabled(c.allergyNone, c.allergyNone);
+        if (chips.drinks) chips.drinks.refresh();
+        if (chips.allergies) chips.allergies.setDisabled(c.allergyNone, false);
         updateCounts();
       }
     };
@@ -1228,6 +1315,24 @@
       toast('모임 이름을 입력해 주세요.');
       return;
     }
+    // 방장 카드가 모임에 저장되면 공유 동의가 필요합니다(자동 동의 없음).
+    var hostPreview = state.myCard;
+    var needsConsent = !!(hostPreview && (hostPreview.nameKo || hostPreview.likes.length));
+    var consentBox = $('#hostConsent');
+    if (needsConsent && (!consentBox || !consentBox.checked)) {
+      toast('내 카드를 모임방에 공유하는 데 동의해 주세요.');
+      if (consentBox) {
+        consentBox.focus();
+        var wrap = consentBox.closest('.consent-box');
+        if (wrap) wrap.classList.add('is-invalid');
+      }
+      return;
+    }
+    if (consentBox) {
+      var wrapEl = consentBox.closest('.consent-box');
+      if (wrapEl) wrapEl.classList.remove('is-invalid');
+    }
+
     var btn = $('#hostForm button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = '모임방을 여는 중…'; }
 
@@ -1239,7 +1344,7 @@
         }
         var chain = Promise.resolve();
         if (hostCard && (hostCard.nameKo || hostCard.likes.length)) {
-          chain = Store.saveCard(g.id, hostCard).catch(function (err) {
+          chain = Store.saveCard(g.id, hostCard, { consent: true }).catch(function (err) {
             toast('모임은 만들어졌지만 방장 카드는 저장하지 못했어요. 모임방에서 다시 입력할 수 있습니다.');
             if (global.console) console.warn(err);
           });
@@ -1405,7 +1510,8 @@
                 '<span class="host-label mono">HOST</span>' +
                 (closed
                   ? ''
-                  : '<button class="btn btn-sm btn-line" type="button" id="gClose">모임 종료</button>') +
+                  : '<button class="btn btn-sm btn-line" type="button" id="gRotate">초대 링크 재발급</button>' +
+                    '<button class="btn btn-sm btn-line" type="button" id="gClose">모임 종료</button>') +
                 '<button class="btn btn-sm btn-line btn-danger" type="button" id="gDelete">모임 삭제</button>' +
               '</div>'
             : '') +
@@ -1417,6 +1523,7 @@
           '</div>' +
         '</section>' +
         '<section class="join-panel" id="gJoin"></section>' +
+        (mine ? '<section class="members-panel" id="gMembers" hidden></section>' : '') +
         '<section class="dashboard" id="gDash"></section>' +
       '</div>';
 
@@ -1475,7 +1582,21 @@
       });
     }
 
+    var rotateBtn = $('#gRotate');
+    if (rotateBtn) {
+      rotateBtn.addEventListener('click', function () {
+        openConfirm('초대 링크 재발급', '지금 링크는 즉시 무효가 됩니다. 이미 참여한 사람은 그대로 남고, 새로 들어오려면 새 링크가 필요합니다.', '재발급', function () {
+          Store.rotateInviteToken(g.id).then(function (updated) {
+            state.gathering = Object.assign({}, g, updated || {});
+            toast('새 초대 링크를 만들었어요. 이전 링크는 더 이상 열리지 않습니다.');
+            paintGathering(state.gathering, state.gatheringCards);
+          }).catch(function (err) { toast(err.message || '초대 링크를 재발급하지 못했습니다.'); });
+        });
+      });
+    }
+
     paintJoinPanel(g, cards);
+    paintMembers(g);
     paintDashboard(g, cards);
 
     var dash = $('#gDash');
@@ -1505,7 +1626,9 @@
           var job = has ? Store.clearDemoCards(state.gathering.id) : Store.seedDemo(state.gathering.id);
           job.then(function () {
             toast(has ? '샘플 카드를 비웠어요.' : '샘플 참석자 6명을 추가했어요.');
-            return refreshCards(state.gathering, false);
+            return refreshCards(state.gathering, false).then(function () {
+              paintMembers(state.gathering);
+            });
           }).catch(function (err) {
             toast(err.message || '샘플 데이터를 처리하지 못했습니다.');
           }).then(function () { act.disabled = false; });
@@ -1536,6 +1659,8 @@
     }
 
     if (myCard && !state.editingJoin) {
+      var consented = !!myCard.consent_shared;
+      var host = isHost(g);
       panel.innerHTML = '' +
         '<div class="join-joined">' +
           '<div class="card-stage" id="joinedStage" data-side="front"></div>' +
@@ -1543,10 +1668,17 @@
             '<div class="mono muted">YOU\'RE IN</div>' +
             '<h2 class="joined-title">참여 완료 — ' + esc(myCard.nameKo) + '</h2>' +
             '<p class="joined-sub">카드가 모임방에 저장되었습니다. 익명 세션이 바뀌면(브라우저 데이터 삭제 등) 이 카드는 수정할 수 없으니, 필요하면 링크를 복사해 두세요.</p>' +
+            '<p class="joined-sub" data-consent-state="' + (consented ? 'on' : 'off') + '">공유 동의: <b>' +
+              (consented ? '동의함 — 참석자가 내 연락처·알레르기를 볼 수 있습니다' : '철회됨 — 연락처·알레르기는 참석자에게 빈 값으로 보입니다') +
+            '</b></p>' +
             '<div class="joined-actions">' +
               '<button class="btn btn-sm btn-solid" type="button" data-act="png">내 카드 PNG</button>' +
               '<button class="btn btn-sm btn-line" type="button" data-act="edit">수정</button>' +
               '<button class="btn btn-sm btn-line" type="button" data-act="backup">링크 복사</button>' +
+              (consented
+                ? '<button class="btn btn-sm btn-line" type="button" data-act="revoke">공유 동의 철회</button>'
+                : '<button class="btn btn-sm btn-line" type="button" data-act="consent">공유 동의</button>') +
+              (host ? '' : '<button class="btn btn-sm btn-line" type="button" data-act="leave">모임 나가기</button>') +
               '<button class="btn btn-sm btn-line btn-danger" type="button" data-act="delete">삭제</button>' +
             '</div>' +
           '</div>' +
@@ -1560,10 +1692,35 @@
           if (action === 'png') {
             downloadCardPNG(myCard);
           } else if (action === 'backup') {
-            copyAndToast(cardUrl(myCard), '내 카드 링크를 복사했어요. 이 링크는 다시 열어도 그대로 보입니다.');
+            openShareModal(myCard, 'link');
           } else if (action === 'edit') {
             state.editingJoin = true;
             paintJoinPanel(g, cards);
+          } else if (action === 'revoke') {
+            openConfirm('공유 동의 철회', '철회하면 참석자에게 내 연락처와 알레르기가 빈 값으로 보입니다. 내 카드 내용은 지워지지 않고, 다시 동의하면 그대로 보입니다.', '철회하기', function () {
+              Store.revokeConsent(g.id).then(function () {
+                toast('공유 동의를 철회했어요. 연락처·알레르기는 다른 참석자에게 보이지 않습니다.');
+                return refreshCards(g, false).then(function () {
+                  paintJoinPanel(g, state.gatheringCards);
+                  paintMembers(g);
+                });
+              }).catch(function (err) { toast(err.message || '동의를 철회하지 못했습니다.'); });
+            });
+          } else if (action === 'consent') {
+            Store.joinGathering(g.slug, g.invite_token, true).then(function () {
+              toast('공유에 다시 동의했어요.');
+              return refreshCards(g, false).then(function () {
+                paintJoinPanel(g, state.gatheringCards);
+                paintMembers(g);
+              });
+            }).catch(function (err) { toast(err.message || '동의를 저장하지 못했습니다.'); });
+          } else if (action === 'leave') {
+            openConfirm('모임 나가기', '이 모임방에서 나가면 내 카드도 함께 삭제됩니다. 다시 참여하려면 초대 링크가 필요합니다.', '나가기', function () {
+              Store.leaveGathering(g.id).then(function () {
+                toast('모임에서 나갔어요.');
+                navigate('#/');
+              }).catch(function (err) { toast(err.message || '모임에서 나가지 못했습니다.'); });
+            });
           } else if (action === 'delete') {
             openConfirm('카드 삭제', '모임방에 저장된 내 카드를 삭제할까요? 통계에서도 빠집니다.', '삭제', function () {
               Store.deleteCard(g.id, myCard.id).then(function (removed) {
@@ -1596,10 +1753,11 @@
       '<div class="join-form" id="joinFormHost"></div>';
 
     var initial = myCard ? myCard : (state.myCard ? state.myCard : (state.suggestedName ? normCard({ nameKo: state.suggestedName, theme: state.cardTheme }) : null));
+    var alreadyConsented = !!(myCard && myCard.consent_shared);
     var form = mountTasteForm($('#joinFormHost'), {
       initial: initial,
       compact: true,
-      withConsent: !myCard,
+      withConsent: !alreadyConsented,
       onChange: function () {},
       onSubmit: function (values) {
         if (!values.nameKo) {
@@ -1608,7 +1766,8 @@
           toast('이름을 입력해 주세요.');
           return;
         }
-        if (!myCard && !form.consentGiven()) {
+        var consentNow = alreadyConsented || form.consentGiven();
+        if (!consentNow) {
           toast('공개 범위 안내에 동의해 주세요.');
           var box = $('#joinFormHost [data-consent]');
           if (box) { box.focus(); box.closest('.consent-box').classList.add('is-invalid'); }
@@ -1617,9 +1776,9 @@
         var btn = $('#joinFormHost button[type="submit"]');
         if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
 
-        var job = myCard ? Promise.resolve() : Store.joinGathering(g.slug, g.invite_token, form.consentGiven());
+        var job = Store.joinGathering(g.slug, g.invite_token, form.consentGiven());
         job.then(function () {
-          return Store.saveCard(g.id, values);
+          return Store.saveCard(g.id, values, { consent: consentNow });
         }).then(function () {
           state.editingJoin = false;
           toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.');
@@ -1647,6 +1806,64 @@
       var actions = panel.querySelector('.form-actions');
       if (actions) actions.appendChild(cancel);
     }
+  }
+
+  /** 방장용 멤버 관리 — 참석자 목록과 내보내기. */
+  function paintMembers(g) {
+    var host = $('#gMembers');
+    if (!host) return;
+    if (!isHost(g)) { host.hidden = true; host.innerHTML = ''; return; }
+    host.innerHTML = '<div class="members-head"><div><div class="stat-label">MEMBERS</div>' +
+      '<h2 class="members-title">참석자 관리</h2></div>' +
+      '<span class="form-section-note" id="gMemberCount"></span></div>' +
+      '<div class="members-list" id="gMemberList"><p class="empty-note">불러오는 중…</p></div>';
+    host.hidden = false;
+
+    Store.listMembers(g.id).then(function (members) {
+      var listEl = $('#gMemberList');
+      var countEl = $('#gMemberCount');
+      if (countEl) countEl.textContent = members.length + '명';
+      if (!listEl) return;
+      if (!members.length) { listEl.innerHTML = '<p class="empty-note">참석자가 없습니다.</p>'; return; }
+      var byOwner = {};
+      (state.gatheringCards || []).forEach(function (c) {
+        if (c.owner_id) byOwner[c.owner_id] = c;
+      });
+      listEl.innerHTML = members.map(function (m) {
+        var card = byOwner[m.user_id];
+        var name = (card && (card.nameKo || card.nameEn)) || (m.role === 'host' ? '방장' : '이름 미등록');
+        var isHostRow = m.role === 'host';
+        return '<div class="member-row" data-user="' + escAttr(m.user_id) + '">' +
+          '<span class="member-name">' + esc(name) + (isHostRow ? ' <span class="member-role mono">HOST</span>' : '') + '</span>' +
+          '<span class="member-meta mono">' +
+            (m.consent_shared ? '동의함' : '미동의') +
+          '</span>' +
+          (isHostRow || g.status === 'closed'
+            ? ''
+            : '<button class="btn btn-sm btn-line btn-danger" type="button" data-kick="' + escAttr(m.user_id) + '">내보내기</button>') +
+        '</div>';
+      }).join('');
+
+      listEl.querySelectorAll('[data-kick]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var uid = btn.getAttribute('data-kick');
+          var row = btn.closest('.member-row');
+          var label = row ? (row.querySelector('.member-name') || {}).textContent : '이 참석자';
+          openConfirm('참석자 내보내기', (label || '이 참석자') + '를 모임에서 내보냅니다. 그 사람의 카드도 함께 삭제됩니다.', '내보내기', function () {
+            Store.kickMember(g.id, uid).then(function () {
+              toast('참석자를 내보냈어요.');
+              return refreshCards(g, false).then(function () {
+                paintMembers(g);
+                paintJoinPanel(g, state.gatheringCards);
+              });
+            }).catch(function (err) { toast(err.message || '참석자를 내보내지 못했습니다.'); });
+          });
+        });
+      });
+    }).catch(function (err) {
+      var listEl2 = $('#gMemberList');
+      if (listEl2) listEl2.innerHTML = '<p class="empty-note">' + esc(err.message || '참석자 목록을 불러오지 못했습니다.') + '</p>';
+    });
   }
 
   function paintGatheringMeta() {
@@ -1732,7 +1949,8 @@
       }
       if (card.allergies.length || card.allergyNone) {
         allergyBase += 1;
-        if (card.allergyNone) allergyNonePeople.push(card.nameKo || card.nameEn || '이름 없음');
+        // 항목이 있으면 '없음'으로 세지 않습니다(모순 데이터가 통계를 왜곡하지 않게).
+        if (!card.allergies.length && card.allergyNone) allergyNonePeople.push(card.nameKo || card.nameEn || '이름 없음');
       } else {
         allergyUnset += 1;
       }
@@ -1996,13 +2214,13 @@
     var png = $('#sharedPng');
     if (png) png.addEventListener('click', function () { downloadCardPNG(card); });
     var cl = $('#sharedCopyLink');
-    if (cl) cl.addEventListener('click', function () { copyAndToast(url, '카드 링크를 복사했어요.'); });
+    if (cl) cl.addEventListener('click', function () { openShareModal(card, 'link'); });
     var ct = $('#sharedCopyText');
-    if (ct) ct.addEventListener('click', function () { copyAndToast(cardText(card), '카드 내용을 복사했어요.'); });
+    if (ct) ct.addEventListener('click', function () { openShareModal(card, 'text'); });
   }
 
-  function cardText(card) {
-    var c = normCard(card);
+  function cardText(card, opts) {
+    var c = stripSensitive(card, opts);
     var lines = ['[TasteCard] ' + (c.nameKo || c.nameEn) + (c.nameEn ? ' (' + c.nameEn + ')' : '')];
     if (c.likes.length) lines.push('Likes · 좋아하는 음식: ' + c.likes.join(', '));
     if (c.avoids.length) lines.push('Avoid · 못 먹는 음식: ' + c.avoids.map(function (v) { return '✕ ' + v; }).join(', '));
@@ -2324,8 +2542,8 @@
     return heights;
   }
 
-  function makeCardImage(card, onlyFront) {
-    var c = normCard(card);
+  function makeCardImage(card, onlyFront, opts) {
+    var c = stripSensitive(card, opts);
     var sides = (!onlyFront && hasBack(c)) ? ['front', 'back'] : ['front'];
     var scale = 2;
     var gap = 28;
@@ -2352,17 +2570,17 @@
     return { canvas: canvas, count: sides.length, heights: heights };
   }
 
-  function downloadCardPNG(card, onlyFront) {
+  function downloadCardPNG(card, onlyFront, opts) {
     var c = normCard(card);
     if (!c.nameKo && !c.nameEn) { toast('이름을 먼저 입력해 주세요.'); return; }
 
-    if (onlyFront === undefined && hasBack(c)) {
+    if (onlyFront === undefined) {
       openDownloadChoiceModal(c);
       return;
     }
 
     ensureFonts().then(function () {
-      var out = makeCardImage(c, !!onlyFront);
+      var out = makeCardImage(c, !!onlyFront, opts);
       var canvas = out.canvas;
       var suffix = onlyFront ? '_front' : (out.count > 1 ? '_front-back' : '');
       var filename = 'TasteCard_' + safeName(c.nameEn || c.nameKo) + suffix + '.png';
@@ -2390,20 +2608,74 @@
     });
   }
 
+  function privacyOptionsHTML(card) {
+    var c = normCard(card);
+    var bits = [];
+    if (c.contact) bits.push('연락처');
+    if (c.allergies.length || c.allergyNone) bits.push('알레르기');
+    return '' +
+      '<div class="privacy-options">' +
+        '<div class="privacy-options-head">공유에 포함할 민감 정보 <span class="mono">기본 제외</span></div>' +
+        '<label class="privacy-check"><input type="checkbox" id="shareIncludeContact">' +
+          '<span>연락처 포함' + (c.contact ? '' : ' <i>(입력 없음)</i>') + '</span></label>' +
+        '<label class="privacy-check"><input type="checkbox" id="shareIncludeAllergies">' +
+          '<span>알레르기 포함' + ((c.allergies.length || c.allergyNone) ? '' : ' <i>(입력 없음)</i>') + '</span></label>' +
+        (bits.length ? '' : '<p class="field-help" style="margin-top:4px">지금 카드에는 연락처·알레르기가 입력되어 있지 않습니다.</p>') +
+      '</div>';
+  }
+
+  function readPrivacyCheckboxes() {
+    var contact = $('#shareIncludeContact');
+    var allergies = $('#shareIncludeAllergies');
+    return {
+      includeContact: !!(contact && contact.checked),
+      includeAllergies: !!(allergies && allergies.checked)
+    };
+  }
+
   function openDownloadChoiceModal(card) {
     var html = '<div class="download-choice-body">' +
-      '<p class="field-help" style="margin-bottom:18px">저장할 방식을 선택해 주세요.</p>' +
-      '<div style="display:flex; flex-direction:column; gap:10px;">' +
+      '<p class="field-help" style="margin-bottom:14px">저장할 방식을 선택해 주세요. 연락처와 알레르기는 기본으로 빠집니다 — 명함 이미지는 카톡으로 전달될 수 있습니다.</p>' +
+      privacyOptionsHTML(card) +
+      '<div style="display:flex; flex-direction:column; gap:10px; margin-top:16px;">' +
         '<button class="btn btn-solid btn-block" type="button" id="btnSaveFrontOnly">앞면만 저장 (취향 명함)</button>' +
-        '<button class="btn btn-line btn-block" type="button" id="btnSaveFrontBack">앞면 + 뒷면 함께 저장 (소속·연락처·알레르기 포함)</button>' +
+        '<button class="btn btn-line btn-block" type="button" id="btnSaveFrontBack">앞면 + 뒷면 함께 저장 (소속 정보)</button>' +
       '</div>' +
-      '<div class="modal-actions" style="margin-top:16px"><button class="btn btn-sm btn-line" type="button" data-close>취소</button></div>' +
+      '<p class="privacy-warn">‘공유받은 상대방에게 전달될 수 있으니’ 민감한 정보는 꼭 필요한 경우에만 포함하세요.</p>' +
+      '<div class="modal-actions" style="margin-top:12px"><button class="btn btn-sm btn-line" type="button" data-close>취소</button></div>' +
       '</div>';
     openModal('PNG 저장 선택', html);
     var frontBtn = $('#btnSaveFrontOnly');
     var bothBtn = $('#btnSaveFrontBack');
-    if (frontBtn) frontBtn.addEventListener('click', function () { closeModal(); downloadCardPNG(card, true); });
-    if (bothBtn) bothBtn.addEventListener('click', function () { closeModal(); downloadCardPNG(card, false); });
+    if (frontBtn) frontBtn.addEventListener('click', function () { var o = readPrivacyCheckboxes(); closeModal(); downloadCardPNG(card, true, o); });
+    if (bothBtn) bothBtn.addEventListener('click', function () { var o = readPrivacyCheckboxes(); closeModal(); downloadCardPNG(card, false, o); });
+  }
+
+  /** 링크/텍스트 공유 — 민감정보 포함 여부를 먼저 고르게 합니다. */
+  function openShareModal(card, kind) {
+    var isLink = kind === 'link';
+    var title = isLink ? 'SHARE LINK' : 'SHARE TEXT';
+    var intro = isLink
+      ? '공유 링크를 만듭니다. 링크 주소에 카드 내용이 담기며, 암호화가 아닙니다(Base64 인코딩).'
+      : '카드 내용을 텍스트로 복사합니다. 붙여넣은 곳에 그대로 남습니다.';
+    var label = isLink ? '링크 복사' : '텍스트 복사';
+    var html = '<p class="privacy-note">' + esc(intro) + '</p>' +
+      privacyOptionsHTML(card) +
+      '<p class="privacy-warn">공유 링크는 암호화가 아닙니다(Base64 인코딩). 링크를 받은 사람이나 그 링크를 다시 전달받은 사람은 내용을 볼 수 있으니 민감한 정보는 주의하세요.</p>' +
+      '<div class="modal-actions">' +
+        '<button class="btn btn-sm btn-solid" type="button" id="shareGo">' + esc(label) + '</button>' +
+        '<button class="btn btn-sm btn-line" type="button" data-close>취소</button>' +
+      '</div>';
+    openModal(title, html);
+    var go = $('#shareGo');
+    if (go) {
+      go.addEventListener('click', function () {
+        var o = readPrivacyCheckboxes();
+        closeModal();
+        if (isLink) copyAndToast(cardUrl(card, o), '카드 링크를 복사했어요.');
+        else copyAndToast(cardText(card, o), '카드 내용을 복사했어요.');
+      });
+    }
   }
 
   function openImageModal(dataUrl, filename) {
@@ -2503,7 +2775,7 @@
         var action = btn.getAttribute('data-act');
         if (action === 'png') downloadCardPNG(c);
         else if (action === 'flip') flipStage($('#modalStage'));
-        else if (action === 'link') copyAndToast(cardUrl(c), '카드 링크를 복사했어요.');
+        else if (action === 'link') openShareModal(c, 'link');
       });
     });
   }
@@ -2620,12 +2892,12 @@
     var meCopyLink = $('#meCopyLink');
     if (meCopyLink) meCopyLink.addEventListener('click', function () {
       if (!state.myCard) return;
-      copyAndToast(cardUrl(state.myCard), '내 카드 링크를 복사했어요.');
+      openShareModal(state.myCard, 'link');
     });
     var meCopyText = $('#meCopyText');
     if (meCopyText) meCopyText.addEventListener('click', function () {
       if (!state.myCard) return;
-      copyAndToast(cardText(state.myCard), '카드 내용을 복사했어요.');
+      openShareModal(state.myCard, 'text');
     });
     var meNew = $('#meNewCard');
     if (meNew) meNew.addEventListener('click', function () {
@@ -2715,6 +2987,9 @@
   /* Expose pure helpers for tests / console */
   global.TasteCardCore = {
     normCard: normCard,
+    stripSensitive: stripSensitive,
+    isNonAlcohol: isNonAlcohol,
+    consentVersion: CONSENT_VERSION,
     encodeCard: encodeCard,
     decodeCard: decodeCard,
     serialFor: serialFor,

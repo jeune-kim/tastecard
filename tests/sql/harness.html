@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head><meta charset="utf-8"><title>TasteCard SQL harness</title></head>
+<body>
+<pre id="log">booting</pre>
+<script type="module">
+import { PGlite } from 'https://cdn.jsdelivr.net/npm/@electric-sql/pglite/dist/index.js';
+
+const log = document.getElementById('log');
+window.__ready = false;
+window.__bootError = null;
+
+function plainErr(e) {
+  return {
+    message: String(e && e.message ? e.message : e),
+    code: e && e.code ? String(e.code) : '',
+    hint: e && e.hint ? String(e.hint) : '',
+    detail: e && e.detail ? String(e.detail) : ''
+  };
+}
+
+async function makeDb() {
+  const db = new PGlite();
+  // Supabase 환경 흉내 — auth 스키마 · 역할 · anon/authenticated
+  await db.exec(`
+    create schema if not exists auth;
+    create table if not exists auth.users (id uuid primary key, email text);
+    create or replace function auth.uid() returns uuid language sql stable as $$
+      select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
+    $$;
+    create or replace function auth.role() returns text language sql stable as $$
+      select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'role', 'anon')
+    $$;
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin noinherit; end if;
+      if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin noinherit; end if;
+      if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin noinherit bypassrls; end if;
+    end $$;
+    grant usage on schema public to anon, authenticated;
+    grant usage on schema auth to anon, authenticated;
+  `);
+  return db;
+}
+
+window.TC = {
+  db: null,
+
+  async boot() {
+    this.db = await makeDb();
+    const schema = await (await fetch('/supabase_schema.sql')).text();
+    try {
+      await this.db.exec(schema);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: plainErr(e) };
+    }
+  },
+
+  async bootV1() {
+    this.db = await makeDb();
+    // v1 스키마(요약): client_id 기반 · 공개 SELECT/INSERT
+    await this.db.exec(`
+      create table public.gatherings (
+        id uuid primary key default gen_random_uuid(),
+        slug text not null unique,
+        title text not null,
+        default_region text default '',
+        created_at timestamptz not null default now()
+      );
+      create table public.cards (
+        id uuid primary key default gen_random_uuid(),
+        gathering_id uuid not null references public.gatherings(id) on delete cascade,
+        client_id text,
+        name_ko text not null default '',
+        name_en text default '',
+        likes text[] not null default '{}',
+        avoids text[] not null default '{}',
+        notes text[] not null default '{}',
+        "into" text[] not null default '{}',
+        regions text[] not null default '{}',
+        role text default '', contact text default '',
+        theme text not null default 'ivory',
+        created_at timestamptz not null default now(),
+        constraint cards_gathering_client_key unique (gathering_id, client_id)
+      );
+      alter table public.gatherings enable row level security;
+      alter table public.cards enable row level security;
+      create policy "gatherings are public readable" on public.gatherings for select to anon, authenticated using (true);
+      create policy "cards are public readable" on public.cards for select to anon, authenticated using (true);
+      create policy "anyone can leave a card" on public.cards for insert to anon, authenticated with check (true);
+      grant select, insert on public.gatherings to anon, authenticated;
+      grant select, insert on public.cards to anon, authenticated;
+
+      -- v1 의 SECURITY DEFINER RPC (client_id 를 신뢰하던 함수들)
+      create or replace function public.tastecard_save_card(p_gathering uuid, p_client_id text, p_payload jsonb)
+      returns jsonb language plpgsql security definer as $$
+      declare r public.cards;
+      begin
+        insert into public.cards (gathering_id, client_id, name_ko, likes)
+        values (p_gathering, p_client_id, coalesce(p_payload->>'name_ko',''), '{}')
+        on conflict (gathering_id, client_id) do update set name_ko = excluded.name_ko
+        returning * into r;
+        return to_jsonb(r);
+      end; $$;
+
+      create or replace function public.tastecard_delete_card(p_id uuid, p_client_id text)
+      returns boolean language plpgsql security definer as $$
+      begin
+        delete from public.cards where id = p_id and client_id = p_client_id;
+        return true;
+      end; $$;
+
+      insert into public.gatherings (slug, title, default_region) values ('legacy01', 'v1 모임', '서초');
+      insert into public.cards (gathering_id, client_id, name_ko, likes, contact)
+        select id, 'cl_legacy', '옛날사람', array['고수'], 'legacy@example.com'
+          from public.gatherings where slug = 'legacy01';
+    `);
+    return { ok: true };
+  },
+
+  /** service_role 처럼 (DB 관리자) 권한으로 실행합니다. */
+  async asService() {
+    const r1 = await this.exec(`select set_config('request.jwt.claims', '', false);`);
+    const r2 = await this.exec(`reset role; set role service_role;`);
+    return { ok: r1.ok && r2.ok, error: r1.error || r2.error };
+  },
+
+  /** 함수 본문(pg_proc.prosrc) — 트랜잭션 잠금 적용 여부를 정적으로 확인할 때 씁니다. */
+  async source(name, args) {
+    const res = await this.query(
+      `select prosrc from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public' and p.proname = $1
+          and pg_get_function_identity_arguments(p.oid) = $2`,
+      [name, args]
+    );
+    return res.ok ? (res.rows[0] ? res.rows[0].prosrc : null) : null;
+  },
+
+  /** 함수의 실제 시그니처 목록 (시그니처 중복/제거 확인용) */
+  async signatures(name) {
+    const res = await this.query(
+      `select pg_get_function_identity_arguments(p.oid) as args
+         from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname='public' and p.proname = $1 order by 1`,
+      [name]
+    );
+    return res.ok ? res.rows.map(r => r.args) : [];
+  },
+
+  async runSchema() {
+    const schema = await (await fetch('/supabase_schema.sql')).text();
+    try { await this.db.exec(schema); return { ok: true }; }
+    catch (e) { return { ok: false, error: plainErr(e) }; }
+  },
+
+  async exec(sql) {
+    try {
+      const res = await this.db.exec(sql);
+      return { ok: true, results: res ? res.map(r => ({ rows: r.rows, affected: r.affectedRows })) : [] };
+    } catch (e) {
+      return { ok: false, error: plainErr(e) };
+    }
+  },
+
+  async query(sql, params) {
+    try {
+      const res = await this.db.query(sql, params || []);
+      return { ok: true, rows: res.rows };
+    } catch (e) {
+      return { ok: false, error: plainErr(e) };
+    }
+  },
+
+  /** Supabase 요청처럼 역할/ JWT 를 바꿉니다. uid=null 이면 anon */
+  async asUser(uid) {
+    if (!uid) {
+      return this.exec(`reset role; select set_config('request.jwt.claims', '', false); begin; set local role anon; commit;`);
+    }
+    const r1 = await this.exec(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: uid, role: 'authenticated' })}', false);`);
+    const r2 = await this.exec(`set role authenticated;`);
+    return { ok: r1.ok && r2.ok, error: r1.error || r2.error };
+  },
+
+  async resetRole() {
+    return this.exec(`reset role; select set_config('request.jwt.claims', '', false);`);
+  },
+
+  async callRpc(name, args) {
+    // PostgREST 처럼 명명 인자로 호출
+    const keys = Object.keys(args || {});
+    const params = keys.map((k, i) => `${k} => $${i + 1}`).join(', ');
+    const values = keys.map(k => args[k]);
+    const sql = `select public.${name}(${params}) as result`;
+    return this.query(sql, values);
+  }
+};
+
+try {
+  const r = await window.TC.boot();
+  window.__boot = r;
+  window.__ready = true;
+  log.textContent = r.ok ? 'schema ok' : ('schema error: ' + JSON.stringify(r.error));
+} catch (e) {
+  window.__bootError = String(e);
+  window.__ready = true;
+  log.textContent = 'boot error ' + String(e);
+}
+</script>
+</body>
+</html>

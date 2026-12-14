@@ -27,7 +27,14 @@
   var STORAGE_KEY = 'tastecard.demo.v3';
   var LEGACY_KEYS = ['tastecard.demo.v2', 'tastecard.demo.v1'];
   var AUTH_UID_KEY = 'tastecard.auth.uid';
-  var SDK_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
+  // SDK 버전을 고정합니다 — 최신 배포가 예고 없이 바뀌어 인증이 깨지는 것을 막습니다.
+  var SDK_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.48.1/dist/umd/supabase.js';
+  // 개인정보 공유 동의 문구 버전. 서버(supabase_schema.sql)의 값과 같아야 합니다.
+  var CONSENT_VERSION = '2026-12-v2.1';
+  // 여러 탭이 동시에 익명 로그인을 시도하지 않도록 localStorage 잠금을 씁니다.
+  var AUTH_LOCK_KEY = 'tastecard.auth.lock';
+  var AUTH_LOCK_TTL = 15000;
+  var TAB_ID = 'tab_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
   var ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789';
 
   var LIMITS = {
@@ -46,6 +53,7 @@
 
   var client = null;
   var sdkPromise = null;
+  var sessionPromise = null;
   var memoryDB = null;
   var useMemory = false;
   var bc = null;
@@ -124,6 +132,15 @@
     return out;
   }
 
+  /** '논알코올' 계열만 남깁니다 — 서버 RPC(tastecard_only_non_alcohol)와 같은 규칙. */
+  function nonAlcoholOnly(list) {
+    return (list || []).filter(function (v) {
+      var s = String(v || '').trim();
+      var lower = s.toLowerCase();
+      return s === '논알코올' || s.indexOf('무알코올') === 0 || lower.indexOf('non-alcohol') === 0 || lower.indexOf('nonalcohol') === 0;
+    });
+  }
+
   function normalizeCard(card) {
     card = card || {};
     var noAlcohol = !!(card.noAlcohol || card.no_alcohol || card.na);
@@ -131,11 +148,10 @@
     var drinks = dedupe(asArray(card.drinkPrefs || card.drinkPreferences || card.drink_preferences || card.dp), LIMITS.items);
     var allergies = dedupe(asArray(card.allergies || card.al), LIMITS.items);
 
-    // 모순 방지 (서버 RPC 와 동일 규칙)
-    if (noAlcohol) drinks = [];
-    else if (drinks.length) noAlcohol = false;
-    if (allergyNone) allergies = [];
-    else if (allergies.length) allergyNone = false;
+    // 술을 마시지 않아도 '논알코올' 계열 취향은 남깁니다(주류만 제거).
+    if (noAlcohol) drinks = nonAlcoholOnly(drinks);
+    // 알레르기는 조용히 지우지 않습니다 — '없음' 과 항목이 동시에 오면
+    // validateCard 가 사용자 문구로 거부합니다(데이터 유실 방지).
 
     return {
       name_ko: sanitizeText(card.nameKo || card.name_ko || ''),
@@ -180,6 +196,8 @@
       theme: row.theme === 'obsidian' ? 'obsidian' : 'ivory',
       created_at: row.created_at,
       updated_at: row.updated_at || row.created_at,
+      consent_shared: row.consent_shared !== undefined ? !!row.consent_shared : true,
+      redacted: !!row.redacted,
       is_sample: !!row.is_sample
     };
   }
@@ -205,6 +223,9 @@
   /** 검증 — 서버와 같은 규칙을 미리 확인해 조용히 실패하지 않게 합니다. */
   function validateCard(payload) {
     if (!payload || !payload.name_ko) return '이름을 입력해 주세요.';
+    if (payload.allergy_none && payload.allergies && payload.allergies.length) {
+      return '알레르기 항목과 알레르기 없음이 동시에 지정될 수 없습니다.';
+    }
     if (payload.name_ko.length > LIMITS.name) return '이름은 ' + LIMITS.name + '자까지 입력할 수 있습니다.';
     if (payload.name_en.length > LIMITS.nameEn) return '영문 이름이 너무 깁니다.';
     if (payload.role.length > LIMITS.role) return '소속·직함이 너무 깁니다.';
@@ -347,6 +368,34 @@
     return !!(g && Array.isArray(g.members) && g.members.indexOf(id) >= 0);
   }
 
+  function demoConsented(g, id) {
+    return !!(g && g.consent && g.consent[id] === true);
+  }
+
+  function markConsent(g, id, on) {
+    g.consent = g.consent || {};
+    g.consentAt = g.consentAt || {};
+    g.consentVersion = g.consentVersion || {};
+    g.consent[id] = !!on;
+    if (on) {
+      g.consentAt[id] = nowIso();
+      g.consentVersion[id] = CONSENT_VERSION;
+    } else {
+      delete g.consentAt[id];
+      delete g.consentVersion[id];
+    }
+  }
+
+  /** 모임방을 id 로 찾습니다(데모). */
+  function demoFindById(db, gatheringId) {
+    var found = null;
+    Object.keys(db.gatherings).some(function (slug) {
+      if (db.gatherings[slug].id === gatheringId) { found = db.gatherings[slug]; return true; }
+      return false;
+    });
+    return found;
+  }
+
   function demoRateCheck(db, subject, action, limit, windowMs) {
     var now = Date.now();
     db.events = (db.events || []).filter(function (e) { return now - e.at < 2 * 864e5; });
@@ -408,6 +457,60 @@
     try { global.localStorage.setItem(AUTH_UID_KEY, id || ''); } catch (e) { /* ignore */ }
   }
 
+  /* ---------- 익명 세션 잠금(멀티 탭) ----------
+     두 탭이 동시에 열리면 signInAnonymously() 가 두 번 불려
+     서로 다른 익명 사용자가 생길 수 있습니다(한쪽 카드가 고아가 됨).
+     → localStorage 잠금으로 한 탭만 로그인하고, 다른 탭은 그 세션을 기다립니다. */
+  function readAuthLock() {
+    try {
+      var raw = global.localStorage.getItem(AUTH_LOCK_KEY);
+      if (!raw) return null;
+      var v = JSON.parse(raw);
+      return (v && typeof v.until === 'number') ? v : null;
+    } catch (e) { return null; }
+  }
+
+  function acquireAuthLock() {
+    try {
+      var now = Date.now();
+      var cur = readAuthLock();
+      if (cur && cur.until > now && cur.owner !== TAB_ID) return false;
+      global.localStorage.setItem(AUTH_LOCK_KEY, JSON.stringify({ owner: TAB_ID, until: now + AUTH_LOCK_TTL }));
+      return true;
+    } catch (e) {
+      return true; /* localStorage 를 못 쓰면 잠금 없이 진행 */
+    }
+  }
+
+  function releaseAuthLock() {
+    try {
+      var cur = readAuthLock();
+      if (!cur || cur.owner === TAB_ID) global.localStorage.removeItem(AUTH_LOCK_KEY);
+    } catch (e) { /* ignore */ }
+  }
+
+  function signInNew(sb) {
+    return sb.auth.signInAnonymously().then(function (r) {
+      if (r.error) throw r.error;
+      var ns = r.data && r.data.session;
+      if (!ns || !ns.user) throw new Error('익명 세션을 만들지 못했습니다.');
+      return { session: ns, created: true };
+    });
+  }
+
+  /** 다른 탭이 로그인하는 동안 세션이 생기기를 기다립니다. */
+  function waitForOtherTabSession(sb, tries) {
+    return new Promise(function (resolve) { setTimeout(resolve, 250); }).then(function () {
+      return sb.auth.getSession();
+    }).then(function (res) {
+      var s = res && res.data && res.data.session;
+      if (s && s.user && s.user.id) return { session: s, created: false };
+      if (tries < 24) return waitForOtherTabSession(sb, tries + 1);
+      // 오래 걸리면 화면이 멈추지 않도록 마지막에는 그냥 시도합니다.
+      return signInNew(sb);
+    });
+  }
+
   /** 익명 로그인 — 화면 없이 백그라운드에서 한 번만. */
   function ensureSession() {
     if (MODE === 'demo') {
@@ -415,15 +518,26 @@
       session.userId = demoIdentity();
       return Promise.resolve(session);
     }
-    return ensureSupabase().then(function (sb) {
+    if (sessionPromise) return sessionPromise;
+
+    sessionPromise = ensureSupabase().then(function (sb) {
+      // 1) 이미 저장된(유효한) 세션이 있으면 그것을 그대로 씁니다.
       return sb.auth.getSession().then(function (res) {
         var s = res && res.data && res.data.session;
         if (s && s.user && s.user.id) return { session: s, created: false };
-        return sb.auth.signInAnonymously().then(function (r) {
-          if (r.error) throw r.error;
-          var ns = r.data && r.data.session;
-          if (!ns || !ns.user) throw new Error('익명 세션을 만들지 못했습니다.');
-          return { session: ns, created: true };
+        // 2) 잠금을 잡은 탭만 새로 로그인합니다.
+        if (!acquireAuthLock()) return waitForOtherTabSession(sb, 0);
+        // 3) 잠금을 잡은 뒤 한 번 더 확인합니다(그 사이 다른 탭이 만들었을 수 있음).
+        return sb.auth.getSession().then(function (again) {
+          var s2 = again && again.data && again.data.session;
+          if (s2 && s2.user && s2.user.id) return { session: s2, created: false };
+          return signInNew(sb);
+        }).then(function (out) {
+          releaseAuthLock();
+          return out;
+        }, function (err) {
+          releaseAuthLock();
+          throw err;
         });
       }).then(function (out) {
         var id = out.session.user.id;
@@ -438,11 +552,14 @@
         return session;
       });
     }).catch(function (err) {
+      sessionPromise = null;   // 다음 시도에서 다시 로그인할 수 있게
       session.ready = true;
       session.error = err && err.message ? err.message : String(err);
       session.userId = null;
       return session;
     });
+
+    return sessionPromise;
   }
 
   function mapError(err) {
@@ -463,11 +580,19 @@
       not_found: '모임방을 찾을 수 없습니다.',
       no_session: '익명 세션이 필요합니다. 페이지를 새로고침해 주세요.',
       title_required: '모임 이름을 입력해 주세요.',
-      name_required: '이름을 입력해 주세요.'
+      name_required: '이름을 입력해 주세요.',
+      consent_required: '개인정보 모임방 내 공유 동의가 필요합니다. 안내를 확인하고 동의해 주세요.',
+      allergy_conflict: '알레르기 항목과 알레르기 없음이 동시에 지정될 수 없습니다.',
+      cannot_kick_host: '방장은 내보낼 수 없습니다. 모임을 종료하거나 삭제해 주세요.',
+      host_cannot_leave: '방장은 모임을 나갈 수 없습니다. 모임을 종료하거나 삭제해 주세요.',
+      target_not_member: '모임방에 없는 참석자입니다.'
     };
     if (hint && map[hint]) return makeError(map[hint], hint, { hint: hint });
     if (/relation .* does not exist/i.test(msg)) {
       return makeError('Supabase 테이블이 없습니다. supabase_schema.sql 을 먼저 실행해 주세요.', 'schema');
+    }
+    if (/permission denied for function/i.test(msg)) {
+      return makeError('이 작업은 서버 관리자만 실행할 수 있습니다.', 'denied');
     }
     if (/permission denied|row-level security/i.test(msg)) {
       return makeError('권한이 없습니다. 스키마(v2)를 최신 버전으로 실행했는지 확인해 주세요.', 'denied');
@@ -497,6 +622,8 @@
     isDemo: MODE === 'demo',
     uid: uid,
     limits: LIMITS,
+    consentVersion: CONSENT_VERSION,
+    sdkUrl: SDK_URL,
     normalizeCard: normalizeCard,
     validateCard: validateCard,
     sanitizeText: sanitizeText,
@@ -550,7 +677,10 @@
           expires_at: new Date(Date.now() + 30 * 864e5).toISOString(),
           created_at: nowIso(),
           members: [me],
-          consent: {}
+          consent: {},          // v2.1: 방장도 첫 카드 저장 때 명시적으로 동의합니다.
+          consentAt: {},
+          consentVersion: {},
+          roles: {}
         };
         db.gatherings[slug] = g;
         writeDB(db);
@@ -615,12 +745,27 @@
           try { demoRateCheck(db, me, 'join_gathering', 20, 3600e3); }
           catch (err) { return Promise.reject(err); }
           g.members = (g.members || []).concat([me]);
-          g.consent = g.consent || {};
-          g.consent[me] = !!consent;
+          g.roles = g.roles || {};
+          g.roles[me] = 'guest';
+          markConsent(g, me, !!consent);
+          db.gatherings[s] = g;
+          writeDB(db);
+        } else if (consent && !demoConsented(g, me)) {
+          // 이미 멤버인 사람이 이 화면에서 동의를 다시 주는 경우.
+          markConsent(g, me, true);
+          (db.cards[g.id] || []).forEach(function (c) {
+            if ((c.owner_id || c.client_id) === me) {
+              c.consent_shared = true;
+              c.consent_version = CONSENT_VERSION;
+              c.updated_at = nowIso();
+            }
+          });
           db.gatherings[s] = g;
           writeDB(db);
         }
-        return Promise.resolve(toGathering(Object.assign({ role: 'guest' }, g)));
+        var role = (g.roles && g.roles[me]) || (g.owner_id === me ? 'host' : 'guest');
+        var out = Object.assign({ role: role }, g, { consent_shared: demoConsented(g, me) });
+        return Promise.resolve(toGathering(out));
       }
 
       return ensureSupabase().then(function (sb) {
@@ -645,10 +790,24 @@
         if (!gid || !demoMember(gid, demoIdentity())) return Promise.resolve([]);
         var rows = (db.cards[gatheringId] || []).slice();
         rows.sort(function (a, b) { return String(a.created_at).localeCompare(String(b.created_at)); });
-        return Promise.resolve(rows.map(toCard));
+        var viewer = demoIdentity();
+        return Promise.resolve(rows.map(function (row) {
+          // 상대방이 동의를 철회했거나 아직 동의하지 않았다면 연락처·알레르기는 빈 값.
+          var owner = row.owner_id || row.client_id;
+          var visible = owner === viewer || demoConsented(gid, owner);
+          var copy = Object.assign({}, row);
+          if (!visible) {
+            copy.contact = '';
+            copy.allergies = [];
+            copy.allergy_none = false;
+            copy.redacted = true;
+          }
+          return toCard(copy);
+        }));
       }
       return ensureSupabase().then(function (sb) {
-        return sb.from('cards').select('*').eq('gathering_id', gatheringId)
+        // cards_view = cards + (동의한 범위의) 민감정보. RLS 가 그대로 적용됩니다.
+        return sb.from('cards_view').select('*').eq('gathering_id', gatheringId)
           .order('created_at', { ascending: true })
           .then(function (res) {
             if (res.error) throw mapError(res.error);
@@ -657,8 +816,12 @@
       });
     },
 
-    /** 내 카드 저장 — 같은 사용자의 카드는 새로 만들지 않고 갱신(UPSERT)합니다. */
-    saveCard: function (gatheringId, card) {
+    /**
+     * 내 카드 저장 — 같은 사용자의 카드는 새로 만들지 않고 갱신(UPSERT)합니다.
+     * opts.consent = true 일 때만 개인정보(연락처·알레르기) 공유 동의로 기록됩니다.
+     */
+    saveCard: function (gatheringId, card, opts) {
+      var consent = !!(opts && opts.consent);
       var norm = normalizeCard(card);
       var invalid = validateCard(norm);
       if (invalid) return Promise.reject(makeError(invalid, 'invalid'));
@@ -680,6 +843,13 @@
         }
         if (g.expires_at && new Date(g.expires_at).getTime() <= Date.now()) {
           return Promise.reject(makeError('만료된 모임방입니다.', 'gathering_expired', { hint: 'gathering_expired' }));
+        }
+        // 개인정보 공유 동의 — 서버 RPC 와 같은 규칙(동의 없이는 저장 불가)
+        if (!demoConsented(g, me)) {
+          if (!consent) {
+            return Promise.reject(makeError('개인정보 모임방 내 공유 동의가 필요합니다', 'consent_required', { hint: 'consent_required' }));
+          }
+          markConsent(g, me, true);
         }
         try { demoRateCheck(db, me, 'save_card', LIMITS.cardsPerMinute, 60e3); }
         catch (err) { return Promise.reject(err); }
@@ -707,6 +877,8 @@
           });
           list.push(row);
         }
+        row.consent_shared = true;
+        row.consent_version = CONSENT_VERSION;
         db.cards[gatheringId] = list;
         writeDB(db);
         return Promise.resolve(toCard(row));
@@ -731,7 +903,11 @@
             contact: norm.contact,
             theme: norm.theme
           };
-          return rpc(sb, 'tastecard_save_card', { p_gathering: gatheringId, p_payload: payload });
+          return rpc(sb, 'tastecard_save_card', {
+            p_gathering: gatheringId,
+            p_payload: payload,
+            p_consent: consent
+          });
         }).then(function (data) { return toCard(data); });
       });
     },
@@ -756,6 +932,170 @@
           if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
           return rpc(sb, 'tastecard_delete_card', { p_id: cardId });
         }).then(function (ok) { return !!ok; });
+      });
+    },
+
+    /** 개인정보 공유 동의 철회 — 데이터는 지우지 않고 상대방에게만 가립니다. */
+    revokeConsent: function (gatheringId) {
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        if (!demoMember(g, me)) {
+          return Promise.reject(makeError('모임방에 참여한 사람만 동의를 관리할 수 있습니다.', 'not_member', { hint: 'not_member' }));
+        }
+        markConsent(g, me, false);
+        (db.cards[gatheringId] || []).forEach(function (c) {
+          if ((c.owner_id || c.client_id) === me) {
+            c.consent_shared = false;
+            c.updated_at = nowIso();
+          }
+        });
+        writeDB(db);
+        return Promise.resolve({ gathering_id: gatheringId, consent_shared: false, revoked_at: nowIso() });
+      }
+      return ensureSupabase().then(function (sb) {
+        return ensureSession().then(function (sess) {
+          if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
+          return rpc(sb, 'tastecard_revoke_consent', { p_gathering: gatheringId });
+        });
+      });
+    },
+
+    /** 방장: 초대 토큰 재발급 (기존 링크 무효화) */
+    rotateInviteToken: function (gatheringId) {
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        if (g.owner_id !== me) {
+          return Promise.reject(makeError('방장만 초대 링크를 재발급할 수 있습니다.', 'not_host', { hint: 'not_host' }));
+        }
+        g.invite_token = token();
+        g.updated_at = nowIso();
+        writeDB(db);
+        return Promise.resolve(toGathering(Object.assign({ role: 'host' }, g)));
+      }
+      return ensureSupabase().then(function (sb) {
+        return ensureSession().then(function (sess) {
+          if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
+          return rpc(sb, 'tastecard_rotate_invite_token', { p_gathering: gatheringId });
+        }).then(function (data) { return toGathering(data); });
+      });
+    },
+
+    /** 방장: 참석자 내보내기 (그 사람의 카드도 함께 삭제) */
+    kickMember: function (gatheringId, targetUserId) {
+      if (!targetUserId) return Promise.reject(makeError('내보낼 참석자를 찾지 못했습니다.', 'invalid'));
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        if (g.owner_id !== me) {
+          return Promise.reject(makeError('방장만 참석자를 내보낼 수 있습니다.', 'not_host', { hint: 'not_host' }));
+        }
+        if (targetUserId === me) {
+          return Promise.reject(makeError('방장은 내보낼 수 없습니다. 모임을 종료하거나 삭제해 주세요.', 'cannot_kick_host', { hint: 'cannot_kick_host' }));
+        }
+        if ((g.members || []).indexOf(targetUserId) < 0) {
+          return Promise.reject(makeError('모임방에 없는 참석자입니다.', 'target_not_member', { hint: 'target_not_member' }));
+        }
+        g.members = (g.members || []).filter(function (id) { return id !== targetUserId; });
+        if (g.consent) delete g.consent[targetUserId];
+        if (g.consentAt) delete g.consentAt[targetUserId];
+        if (g.consentVersion) delete g.consentVersion[targetUserId];
+        if (g.roles) delete g.roles[targetUserId];
+        var removed = 0;
+        db.cards[gatheringId] = (db.cards[gatheringId] || []).filter(function (c) {
+          if ((c.owner_id || c.client_id) === targetUserId) { removed += 1; return false; }
+          return true;
+        });
+        g.updated_at = nowIso();
+        writeDB(db);
+        return Promise.resolve({ gathering_id: gatheringId, removed_user: targetUserId, cards_deleted: removed });
+      }
+      return ensureSupabase().then(function (sb) {
+        return ensureSession().then(function (sess) {
+          if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
+          return rpc(sb, 'tastecard_kick_member', { p_gathering: gatheringId, p_target_user: targetUserId });
+        });
+      });
+    },
+
+    /** 본인: 모임 탈퇴 (내 카드도 삭제) */
+    leaveGathering: function (gatheringId) {
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        if (g.owner_id === me) {
+          return Promise.reject(makeError('방장은 모임을 나갈 수 없습니다. 모임을 종료하거나 삭제해 주세요.', 'host_cannot_leave', { hint: 'host_cannot_leave' }));
+        }
+        if (!demoMember(g, me)) {
+          return Promise.reject(makeError('모임방에 참여한 사람만 나갈 수 있습니다.', 'not_member', { hint: 'not_member' }));
+        }
+        g.members = (g.members || []).filter(function (id) { return id !== me; });
+        if (g.consent) delete g.consent[me];
+        if (g.consentAt) delete g.consentAt[me];
+        if (g.consentVersion) delete g.consentVersion[me];
+        if (g.roles) delete g.roles[me];
+        var removed = 0;
+        db.cards[gatheringId] = (db.cards[gatheringId] || []).filter(function (c) {
+          if ((c.owner_id || c.client_id) === me) { removed += 1; return false; }
+          return true;
+        });
+        writeDB(db);
+        return Promise.resolve({ gathering_id: gatheringId, left: true, cards_deleted: removed });
+      }
+      return ensureSupabase().then(function (sb) {
+        return ensureSession().then(function (sess) {
+          if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
+          return rpc(sb, 'tastecard_leave_gathering', { p_gathering: gatheringId });
+        });
+      });
+    },
+
+    /** 멤버 목록 — 방장은 전원, 게스트는 본인 행만 서버가 돌려줍니다. */
+    listMembers: function (gatheringId) {
+      if (!gatheringId) return Promise.resolve([]);
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g || !demoMember(g, me)) return Promise.resolve([]);
+        var host = g.owner_id === me;
+        var ids = host ? (g.members || []).slice() : [me];
+        return Promise.resolve(ids.map(function (id) {
+          var role = (g.roles && g.roles[id]) || (g.owner_id === id ? 'host' : 'guest');
+          return {
+            user_id: id,
+            role: role,
+            consent_shared: demoConsented(g, id),
+            consented_at: (g.consentAt || {})[id] || null,
+            joined_at: null,
+            is_me: id === me
+          };
+        }));
+      }
+      return ensureSupabase().then(function (sb) {
+        return sb.from('gathering_members').select('*').eq('gathering_id', gatheringId)
+          .then(function (res) {
+            if (res.error) throw mapError(res.error);
+            return (res.data || []).map(function (row) {
+              return {
+                user_id: row.user_id,
+                role: row.role,
+                consent_shared: !!row.consent_shared,
+                consented_at: row.consented_at || null,
+                joined_at: row.joined_at || null,
+                is_me: row.user_id === (session.userId || '')
+              };
+            });
+          });
       });
     },
 
@@ -827,12 +1167,8 @@
         if (removed) writeDB(db);
         return Promise.resolve(removed);
       }
-      return ensureSupabase().then(function (sb) {
-        return ensureSession().then(function (sess) {
-          if (!sess.userId) throw makeError('익명 세션이 필요합니다.', 'session');
-          return rpc(sb, 'tastecard_cleanup_expired', {});
-        }).then(function (n) { return Number(n) || 0; });
-      });
+      // 서버(v2.1)에서는 service_role 만 실행할 수 있습니다. 브라우저에서 부르지 않습니다.
+      return Promise.reject(makeError('만료 정리는 서버 관리자(service_role 또는 pg_cron)만 실행할 수 있습니다.', 'server_only'));
     },
 
     /** 변경 알림. 데모는 storage/BroadcastChannel/폴링, Supabase는 Realtime. */
@@ -899,6 +1235,7 @@
     seedDemo: function (gatheringId) {
       if (MODE !== 'demo') return Promise.resolve([]);
       var db = readDB();
+      var g = demoFindById(db, gatheringId);
       var list = (db.cards[gatheringId] || []).slice();
       var seeds = demoPeople();
       var base = Date.now() - seeds.length * 60000;
@@ -913,6 +1250,17 @@
         }));
       });
       db.cards[gatheringId] = list;
+      // 샘플 참석자도 멤버 목록에 넣어 데모 화면이 실제 모임처럼 보이게 합니다.
+      if (g) {
+        g.members = g.members || [];
+        seeds.forEach(function (p, i) {
+          var id = 'seed_' + i;
+          if (g.members.indexOf(id) < 0) g.members.push(id);
+          g.roles = g.roles || {};
+          g.roles[id] = 'guest';
+          markConsent(g, id, true);
+        });
+      }
       writeDB(db);
       return Promise.resolve(list.map(toCard));
     },
@@ -920,7 +1268,13 @@
     clearDemoCards: function (gatheringId) {
       if (MODE !== 'demo') return Promise.resolve();
       var db = readDB();
+      var g = demoFindById(db, gatheringId);
       db.cards[gatheringId] = (db.cards[gatheringId] || []).filter(function (c) { return !c.is_sample; });
+      if (g) {
+        g.members = (g.members || []).filter(function (id) { return String(id).indexOf('seed_') !== 0; });
+        if (g.consent) Object.keys(g.consent).forEach(function (id) { if (String(id).indexOf('seed_') === 0) delete g.consent[id]; });
+        if (g.roles) Object.keys(g.roles).forEach(function (id) { if (String(id).indexOf('seed_') === 0) delete g.roles[id]; });
+      }
       writeDB(db);
       return Promise.resolve();
     },

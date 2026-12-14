@@ -234,6 +234,7 @@
           <div class="card-link-preview">
             <div class="mono muted">CARD LINK</div>
             <p class="card-link-url" id="meShareUrl">—</p>
+            <p class="field-help">연락처와 알레르기는 기본으로 링크에 담기지 않습니다(공유할 때 선택). 링크는 암호화가 아닌 Base64 인코딩이므로, 받은 사람이 다시 전달할 수 있습니다.</p>
           </div>
         </aside>
       </div>
@@ -265,7 +266,17 @@
         <div class="field">
           <label class="field-label" for="hostName">방장 이름 <span class="opt">선택</span></label>
           <input class="input" id="hostName" name="hostName" type="text" maxlength="16" placeholder="예: 류선재" autocomplete="name">
-          <p class="field-help" id="hostNameHelp">내 카드가 있으면 방장 카드가 자동으로 모임에 들어갑니다.</p>
+          <p class="field-help" id="hostNameHelp">내 카드가 있으면 방장 카드도 모임에 저장됩니다. 아래 공유 동의가 필요합니다.</p>
+        </div>
+
+        <div class="consent-box">
+          <label class="consent-check">
+            <input type="checkbox" id="hostConsent">
+            <span class="consent-track" aria-hidden="true"></span>
+            <span class="consent-copy"><b>내 카드를 모임방에 공유하는 데 동의합니다</b>
+              <span>모임방에 참여한 사람은 내 이름 · 취향 · 알레르기 · (뒷면을 채운 경우) 연락처를 볼 수 있습니다. 공유 링크나 명함 이미지를 받은 사람에게 다시 전달될 수 있으니 민감한 정보는 주의하세요. 방장도 자동 동의되지 않으며, 동의는 언제든 철회할 수 있습니다.</span>
+            </span>
+          </label>
         </div>
 
         <div class="form-actions">
