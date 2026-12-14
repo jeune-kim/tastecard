@@ -220,7 +220,7 @@ def main():
         res = db.q("""
             select tablename, cmd, count(*)::int as n
               from pg_policies
-             where schemaname='public' and tablename in ('cards','gatherings','gathering_members','card_private')
+             where schemaname='public' and tablename in ('cards','gatherings','gathering_members','card_private','gathering_bans')
              group by 1,2 order by 1,2
         """)
         pol = {(x["tablename"], x["cmd"]): x["n"] for x in rows(res)}
@@ -229,6 +229,9 @@ def main():
         r.check("gatherings 정책도 SELECT 1개뿐", pol.get(("gatherings", "SELECT")) == 1 and ("gatherings", "INSERT") not in pol, str(pol))
         r.check("gathering_members 는 SELECT 1개", pol.get(("gathering_members", "SELECT")) == 1 and ("gathering_members", "INSERT") not in pol, str(pol))
         r.check("card_private 는 SELECT 1개(쓰기 정책 없음)", pol.get(("card_private", "SELECT")) == 1 and ("card_private", "INSERT") not in pol, str(pol))
+        r.check("gathering_bans 는 SELECT/DELETE 만",
+                pol.get(("gathering_bans", "SELECT")) == 1 and pol.get(("gathering_bans", "DELETE")) == 1
+                and ("gathering_bans", "INSERT") not in pol and ("gathering_bans", "UPDATE") not in pol, str(pol))
 
         res = db.q("""select count(*)::int n from pg_proc p join pg_namespace n2 on n2.oid = p.pronamespace
                        where n2.nspname='public' and has_function_privilege('anon', p.oid, 'EXECUTE')""")
@@ -495,6 +498,223 @@ def main():
                             (select count(*) from public.cards where gathering_id=$1 and owner_id=$2)::int c""", [G1, U5])
         rr = one(res)
         r.check("탈퇴 시 멤버십과 내 카드가 삭제된다", rr["m"] == 0 and rr["c"] == 0, json.dumps(rr))
+
+        # ──────────────────────────────────────────────
+        r.section("강제 퇴장 → 재입장 영구 차단 (gathering_bans)")
+        db.as_user(U4)
+        res = db.rpc("tastecard_create_gathering", {"p_title": "차단 정책 모임", "p_max_members": 10})
+        r.check("차단 테스트용 모임을 만든다", res["ok"], json.dumps(res, ensure_ascii=False)[:200])
+        gb = one(res, "result")
+        GB, GB_TOK, GB_SLUG = gb["id"], gb["invite_token"], gb["slug"]
+
+        db.reset_role()
+        res = db.q("""select column_name, is_nullable from information_schema.columns
+                       where table_schema='public' and table_name='gathering_bans' order by ordinal_position""")
+        bcols = {x["column_name"]: x["is_nullable"] for x in rows(res)}
+        r.check("gathering_bans 에 네 컬럼(gathering_id·user_id·banned_at·banned_by)이 있다",
+                set(bcols) == {"gathering_id", "user_id", "banned_at", "banned_by"}, str(bcols))
+        r.check("banned_at 은 NOT NULL(기본값 now())", bcols.get("banned_at") == "NO", str(bcols))
+        res = db.q("""select a.attname from pg_constraint c
+                       join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
+                      where c.conrelid = 'public.gathering_bans'::regclass and c.contype = 'p' order by 1""")
+        r.check("기본키는 (gathering_id, user_id)", [x["attname"] for x in rows(res)] == ["gathering_id", "user_id"], json.dumps(rows(res)))
+        res = db.q("""select confdeltype from pg_constraint
+                      where conrelid='public.gathering_bans'::regclass and contype='f'""")
+        r.check("gatherings 를 참조하고 삭제 시 cascade", [x["confdeltype"] for x in rows(res)] == ["c"], json.dumps(rows(res)))
+        res = db.q("select relrowsecurity from pg_class where oid='public.gathering_bans'::regclass")
+        r.check("gathering_bans RLS 가 켜져 있다", one(res, "relrowsecurity") is True, json.dumps(rows(res)))
+        res = db.q("""select has_table_privilege('authenticated','public.gathering_bans','SELECT') s,
+                            has_table_privilege('authenticated','public.gathering_bans','DELETE') d,
+                            has_table_privilege('authenticated','public.gathering_bans','INSERT') i,
+                            has_table_privilege('anon','public.gathering_bans','SELECT') a""")
+        row = one(res)
+        r.check("차단 목록 권한: authenticated SELECT/DELETE 만, INSERT·anon 없음",
+                row["s"] is True and row["d"] is True and row["i"] is False and row["a"] is False, json.dumps(row))
+        res = db.q("""select has_function_privilege('authenticated','public.tastecard_unban_member(uuid,uuid)','EXECUTE') a,
+                            has_function_privilege('anon','public.tastecard_unban_member(uuid,uuid)','EXECUTE') b""")
+        row = one(res)
+        r.check("unban RPC 는 authenticated 만 실행 가능", row["a"] is True and row["b"] is False, json.dumps(row))
+
+        # 참석자 입장 + 카드
+        db.as_user(U5)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": GB_TOK, "p_consent": True})
+        r.check("참석자가 차단 테스트 모임에 입장", res["ok"], json.dumps(res, ensure_ascii=False)[:200])
+        res = db.rpc("tastecard_save_card", {"p_gathering": GB, "p_payload": payload(name_ko="차단될사람"), "p_consent": True})
+        r.check("참석자가 카드를 남긴다", res["ok"], json.dumps(res, ensure_ascii=False)[:200])
+
+        # 일반 참석자·비멤버는 차단 목록에 접근할 수 없다
+        res = db.q("select count(*)::int n from public.gathering_bans")
+        r.check("일반 참석자는 차단 목록을 볼 수 없다(RLS 0행)", one(res, "n") == 0, json.dumps(res))
+        db.as_user(U7)
+        res = db.q("select count(*)::int n from public.gathering_bans")
+        r.check("비멤버도 차단 목록 0행", one(res, "n") == 0, json.dumps(res))
+
+        # 내보내기 → 차단 등록 + 카드·민감정보·멤버십 삭제
+        db.as_user(U4)
+        res = db.rpc("tastecard_kick_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("내보내기 응답에 banned=true 가 포함된다", res["ok"] and one(res, "result").get("banned") is True,
+                json.dumps(res, ensure_ascii=False)[:250])
+        db.reset_role()
+        res = db.q("select user_id, banned_by, banned_at from public.gathering_bans where gathering_id=$1", [GB])
+        br = one(res)
+        r.check("차단 행에 대상·방장·시각이 기록된다",
+                br is not None and br["user_id"] == U5 and br["banned_by"] == U4 and br["banned_at"] is not None,
+                json.dumps(br, default=str, ensure_ascii=False))
+        res = db.q("""
+            select (select count(*) from public.cards where gathering_id=$1 and owner_id=$2)::int c,
+                   (select count(*) from public.card_private where gathering_id=$1 and owner_id=$2)::int p,
+                   (select count(*) from public.gathering_members where gathering_id=$1 and user_id=$2)::int m
+        """, [GB, U5])
+        rr = one(res)
+        r.check("같은 트랜잭션에서 카드·card_private·멤버십이 모두 지워진다",
+                rr["c"] == 0 and rr["p"] == 0 and rr["m"] == 0, json.dumps(rr))
+
+        # 재입장 거부 — 같은 토큰
+        db.as_user(U5)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": GB_TOK, "p_consent": True})
+        r.check("내보낸 사람은 같은 초대 토큰으로 재입장할 수 없다",
+                not res["ok"] and err_hint(res) == "member_banned", json.dumps(res, ensure_ascii=False)[:250])
+        r.check("차단 오류는 42501 + '내보내진 사용자는 재입장할 수 없습니다'",
+                err_code(res) == "42501" and "내보내진 사용자는 재입장할 수 없습니다" in err_msg(res),
+                f"{err_code(res)} / {err_msg(res)}")
+        res = db.q("select count(*)::int n from public.gatherings where id=$1", [GB])
+        r.check("차단된 사용자는 모임방을 볼 수 없다", one(res, "n") == 0, json.dumps(res))
+        res = db.q("select count(*)::int n from public.gathering_bans")
+        r.check("차단된 사용자도 차단 목록은 볼 수 없다", one(res, "n") == 0, json.dumps(res))
+
+        # RLS 기능 검증: 직접 테이블 조작으로 차단을 풀거나 걸 수 없다
+        di = db.exec("delete from public.gathering_bans where gathering_id = '%s'::uuid" % GB)
+        r.check("차단된 사용자가 직접 DELETE 해도 지워지지 않는다(RLS 0행)",
+                di.get("ok") is True and all((x.get("affected") or 0) == 0 for x in (di.get("results") or [])),
+                json.dumps(di, ensure_ascii=False)[:200])
+        ins = db.exec("insert into public.gathering_bans (gathering_id, user_id, banned_by) values ('%s'::uuid,'%s'::uuid,'%s'::uuid)" % (GB, U7, U7))
+        r.check("일반 사용자는 차단을 직접 INSERT 할 수 없다(권한 없음)",
+                ins.get("ok") is False and "permission denied" in json.dumps(ins, ensure_ascii=False).lower(),
+                json.dumps(ins, ensure_ascii=False)[:200])
+        db.as_user(U4)
+        res = db.q("select count(*)::int n from public.gathering_bans where gathering_id=$1", [GB])
+        r.check("RLS 로 막힌 조작 후에도 차단 기록은 그대로다", one(res, "n") == 1, json.dumps(res))
+
+        # 토큰을 재발급해도 차단 유지
+        db.as_user(U4)
+        res = db.rpc("tastecard_rotate_invite_token", {"p_gathering": GB})
+        NEWGB = one(res, "result")["invite_token"]
+        r.check("차단된 사람이 있어도 방장은 초대 토큰을 재발급할 수 있다", res["ok"] and NEWGB != GB_TOK,
+                json.dumps(res, ensure_ascii=False)[:200])
+        res = db.q("select count(*)::int n from public.gathering_bans where gathering_id=$1", [GB])
+        r.check("방장은 차단 목록을 읽을 수 있다", one(res, "n") == 1, json.dumps(res))
+        db.as_user(U5)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": NEWGB, "p_consent": True})
+        r.check("초대 토큰이 재발급되어도 차단은 유지된다",
+                not res["ok"] and err_hint(res) == "member_banned", json.dumps(res, ensure_ascii=False)[:250])
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": "0" * 32, "p_consent": True})
+        r.check("차단은 토큰 검사보다 먼저 확인된다(틀린 토큰도 member_banned)",
+                not res["ok"] and err_hint(res) == "member_banned", json.dumps(res, ensure_ascii=False)[:250])
+
+        # 자발적 탈퇴는 차단되지 않는다
+        db.as_user(U7)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": NEWGB, "p_consent": True})
+        r.check("새 참석자는 새 토큰으로 입장한다", res["ok"], json.dumps(res, ensure_ascii=False)[:200])
+        res = db.rpc("tastecard_leave_gathering", {"p_gathering": GB})
+        r.check("참석자가 스스로 탈퇴한다", res["ok"] and one(res, "result")["left"] is True, json.dumps(res, ensure_ascii=False)[:200])
+        db.reset_role()
+        res = db.q("select count(*)::int n from public.gathering_bans where gathering_id=$1 and user_id=$2", [GB, U7])
+        r.check("자발적 탈퇴는 차단 기록을 만들지 않는다", one(res, "n") == 0, json.dumps(res))
+        db.as_user(U7)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": NEWGB, "p_consent": True})
+        r.check("탈퇴한 사람은 같은 초대 링크로 다시 입장할 수 있다",
+                res["ok"] and one(res, "result")["role"] == "guest", json.dumps(res, ensure_ascii=False)[:250])
+
+        # 차단 해제
+        res = db.rpc("tastecard_unban_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("게스트는 차단을 해제할 수 없다", not res["ok"] and err_hint(res) == "not_host", json.dumps(res, ensure_ascii=False)[:200])
+        db.as_user(U5)
+        res = db.rpc("tastecard_unban_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("차단된 본인도 스스로 해제할 수 없다", not res["ok"] and err_hint(res) == "not_host", json.dumps(res, ensure_ascii=False)[:200])
+        db.as_user(U4)
+        res = db.rpc("tastecard_unban_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("방장이 차단을 해제한다", res["ok"] and one(res, "result")["unbanned"] is True, json.dumps(res, ensure_ascii=False)[:200])
+        r.check("해제 응답에 대상과 시각이 담긴다",
+                one(res, "result")["unbanned_user"] == U5 and one(res, "result")["unbanned_at"] is not None, json.dumps(res, ensure_ascii=False)[:250])
+        res = db.rpc("tastecard_unban_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("이미 해제된 사람을 다시 해제해도 오류 없음(unbanned=false)",
+                res["ok"] and one(res, "result")["unbanned"] is False, json.dumps(res, ensure_ascii=False)[:200])
+        db.as_user(U5)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": NEWGB, "p_consent": True})
+        r.check("차단 해제 후 초대 링크로 다시 입장할 수 있다",
+                res["ok"] and one(res, "result")["role"] == "guest", json.dumps(res, ensure_ascii=False)[:250])
+        res = db.rpc("tastecard_save_card", {"p_gathering": GB, "p_payload": payload(name_ko="돌아온사람"), "p_consent": True})
+        r.check("해제 후에는 카드도 다시 남길 수 있다", res["ok"], json.dumps(res, ensure_ascii=False)[:200])
+
+        # 다시 내보내기 → 차단 재등록 (중복은 무시)
+        db.as_user(U4)
+        res = db.rpc("tastecard_kick_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("다시 내보내면 차단이 다시 등록된다", res["ok"] and one(res, "result")["banned"] is True, json.dumps(res, ensure_ascii=False)[:200])
+        db.reset_role()
+        res = db.q("select extract(epoch from banned_at)::float8 e from public.gathering_bans where gathering_id=$1 and user_id=$2", [GB, U5])
+        e1 = one(res, "e")
+        # 차단 직후 동시 요청이 멤버십을 남긴 상황을 재현합니다
+        db.q("""insert into public.gathering_members (gathering_id, user_id, role)
+                values ($1, $2, 'guest') on conflict (gathering_id, user_id) do nothing""", [GB, U5])
+        db.as_user(U4)
+        res = db.rpc("tastecard_kick_member", {"p_gathering": GB, "p_target_user": U5})
+        r.check("이미 차단된 참석자를 다시 내보내도 오류 없이 무시(ON CONFLICT DO NOTHING)", res["ok"], json.dumps(res, ensure_ascii=False)[:200])
+        r.check("중복 내보내기는 카드를 지우지 않는다(cards_deleted 0)", one(res, "result")["cards_deleted"] == 0, json.dumps(res, ensure_ascii=False)[:200])
+        db.reset_role()
+        res = db.q("""select count(*)::int n, extract(epoch from min(banned_at))::float8 e
+                       from public.gathering_bans where gathering_id=$1 and user_id=$2""", [GB, U5])
+        rr = one(res)
+        r.check("차단 기록은 1건이고 최초 차단 시각이 유지된다",
+                rr["n"] == 1 and e1 is not None and abs(rr["e"] - e1) < 0.001, f"n={rr['n']} e={rr['e']} first={e1}")
+        db.as_user(U5)
+        res = db.rpc("tastecard_join_gathering", {"p_slug": GB_SLUG, "p_invite_token": NEWGB, "p_consent": True})
+        r.check("동시 요청으로 멤버십이 끼어들어도 재입장은 거부된다(차단 우회 불가)",
+                not res["ok"] and err_hint(res) == "member_banned", json.dumps(res, ensure_ascii=False)[:250])
+
+        # 실패한 내보내기는 차단을 남기지 않는다 (원자성)
+        db.as_user(U7)
+        res = db.rpc("tastecard_kick_member", {"p_gathering": GB, "p_target_user": U4})
+        r.check("게스트의 내보내기 시도는 not_host", not res["ok"] and err_hint(res) == "not_host", json.dumps(res, ensure_ascii=False)[:200])
+        db.reset_role()
+        res = db.q("select count(*)::int n from public.gathering_bans where gathering_id=$1 and user_id=$2", [GB, U4])
+        r.check("거부된 내보내기는 차단 기록을 남기지 않는다", one(res, "n") == 0, json.dumps(res))
+        db.as_user(U4)
+        res = db.rpc("tastecard_kick_member", {"p_gathering": GB, "p_target_user": U2})
+        r.check("모임에 없는 사람을 내보내면 target_not_member", not res["ok"] and err_hint(res) == "target_not_member", json.dumps(res, ensure_ascii=False)[:200])
+        db.reset_role()
+        res = db.q("select count(*)::int n from public.gathering_bans where gathering_id=$1 and user_id=$2", [GB, U2])
+        r.check("없는 참석자 내보내기도 차단을 남기지 않는다", one(res, "n") == 0, json.dumps(res))
+        db.as_user(U4)
+        res = db.rpc("tastecard_kick_member", {"p_gathering": GB, "p_target_user": U4})
+        r.check("방장은 자신을 강제 퇴장(차단)할 수 없다", not res["ok"] and err_hint(res) == "cannot_kick_host", json.dumps(res, ensure_ascii=False)[:200])
+
+        # 동시성 — 잠금과 검사 순서 (PGlite 는 단일 연결이라 본문으로 확인)
+        r.section("동시성 — 차단 우회 방지 (잠금 · 검사 순서)")
+        srck = db.source("tastecard_kick_member", "p_gathering uuid, p_target_user uuid")
+        r.check("kick 이 gatherings 행을 FOR UPDATE 로 잠근다(join 과 직렬화)",
+                srck and "where id = p_gathering for update" in srck.lower(), (srck or "")[:300])
+        r.check("차단 등록이 카드·멤버 삭제보다 먼저 실행된다",
+                srck and 0 <= srck.find("insert into public.gathering_bans") < srck.find("delete from public.gathering_members"),
+                (srck or "")[:400])
+        r.check("kick 은 ON CONFLICT DO NOTHING 으로 중복 차단을 무시한다",
+                srck and "on conflict (gathering_id, user_id) do nothing" in srck.lower(), (srck or "")[:400])
+        r.check("kick 은 카드와 card_private 를 모두 지운다",
+                srck and "delete from public.cards" in srck and "delete from public.card_private" in srck, (srck or "")[:400])
+        srcj = db.source("tastecard_join_gathering", "p_slug text, p_invite_token text, p_consent boolean")
+        r.check("join 은 차단을 토큰 검사보다 먼저 확인한다",
+                srcj and 0 <= srcj.find("from public.gathering_bans") < srcj.find("<> g.invite_token"), (srcj or "")[:400])
+        r.check("join 은 차단을 정원 검사보다 먼저 확인한다",
+                srcj and 0 <= srcj.find("from public.gathering_bans") < srcj.find("v_members >= g.max_members"), (srcj or "")[:400])
+        r.check("join 은 차단 확인 전에 모임방 행을 잠근다",
+                srcj and 0 <= srcj.find("for update") < srcj.find("from public.gathering_bans"), (srcj or "")[:400])
+
+        # 모임 삭제 → 차단 기록 cascade
+        db.as_user(U4)
+        res = db.rpc("tastecard_delete_gathering", {"p_gathering": GB})
+        r.check("모임을 삭제한다", res["ok"] and one(res, "result") is True, json.dumps(res, ensure_ascii=False)[:200])
+        db.reset_role()
+        res = db.q("select count(*)::int n from public.gathering_bans where gathering_id=$1", [GB])
+        r.check("모임 삭제 시 차단 기록도 cascade 로 사라진다", one(res, "n") == 0, json.dumps(res))
 
         # ──────────────────────────────────────────────
         r.section("카드 저장 Rate Limit (분당 10회)")

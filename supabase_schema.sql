@@ -1,8 +1,20 @@
 -- ============================================================
---  TasteCard — Supabase schema  ·  v2.1 (PRIVATE PALATE)
+--  TasteCard — Supabase schema  ·  v2.2 (PRIVATE PALATE)
 --  ------------------------------------------------------------
 --  Supabase Dashboard → SQL Editor 에 이 파일 전체를 붙여넣고 실행하세요.
 --  여러 번 다시 실행해도 안전하도록 작성했습니다(idempotent).
+--
+--  v2.2 정책 (v2.1 → v2.2 에서 달라진 점)
+--   · 강제 퇴장(참석자 내보내기)은 "영구 차단"입니다. public.gathering_bans 에
+--     (gathering_id, user_id) 를 남기고, 차단된 사용자는 초대 토큰이 재발급되어도
+--     다시 입장할 수 없습니다(42501 / member_banned).
+--   · 차단 등록은 tastecard_kick_member 안에서 카드·민감정보 삭제, 멤버 제거와
+--     같은 트랜잭션으로 처리합니다(일부만 반영되는 상태가 없음).
+--   · 입장 RPC 는 토큰·정원 검사보다 먼저 차단을 확인합니다.
+--   · 자발적 탈퇴(tastecard_leave_gathering)는 차단을 만들지 않습니다.
+--   · 방장은 tastecard_unban_member 로 차단을 해제할 수 있습니다(해제하면 다시 입장 가능).
+--   · 모임 삭제 시 차단 기록도 cascade 로 함께 사라집니다.
+--   · 차단 목록은 방장만 읽고 지울 수 있습니다(tastecard_is_host).
 --
 --  v2.1 보안 모델 (v2 → v2.1 에서 달라진 점)
 --   · v1 의 SECURITY DEFINER RPC(tastecard_save_card(uuid,text,jsonb) 등)와
@@ -114,6 +126,18 @@ create table if not exists public.gathering_members (
   consent_version text,
   consented_at   timestamptz,
   joined_at      timestamptz not null default now(),
+  primary key (gathering_id, user_id)
+);
+
+-- v2.2: 강제 퇴장(내보내기)된 사용자 — 이 모임방 재입장을 영구 차단합니다.
+--   · 방장이 해제(unban)하거나 모임이 삭제되면(cascade) 함께 사라집니다.
+--   · 자발적 탈퇴는 여기에 기록하지 않습니다(초대 링크로 다시 들어올 수 있음).
+--   · 쓰기는 RPC 만 합니다(INSERT/UPDATE 정책 없음).
+create table if not exists public.gathering_bans (
+  gathering_id uuid not null references public.gatherings(id) on delete cascade,
+  user_id      uuid not null,
+  banned_at    timestamptz not null default now(),
+  banned_by    uuid not null,
   primary key (gathering_id, user_id)
 );
 
@@ -277,6 +301,7 @@ create index if not exists gatherings_slug_idx on public.gatherings (slug);
 create index if not exists gatherings_owner_idx on public.gatherings (owner_id, created_at desc);
 create index if not exists gatherings_expires_idx on public.gatherings (expires_at);
 create index if not exists gathering_members_user_idx on public.gathering_members (user_id);
+create index if not exists gathering_bans_user_idx on public.gathering_bans (user_id);
 create index if not exists card_private_gathering_idx on public.card_private (gathering_id);
 create index if not exists card_private_owner_idx on public.card_private (gathering_id, owner_id);
 create index if not exists tastecard_events_user_idx on public.tastecard_events (user_id, action, at desc);
@@ -498,6 +523,7 @@ alter table public.gatherings         enable row level security;
 alter table public.cards              enable row level security;
 alter table public.card_private       enable row level security;
 alter table public.gathering_members  enable row level security;
+alter table public.gathering_bans     enable row level security;
 alter table public.tastecard_events   enable row level security;
 
 -- v1 공개 정책 제거
@@ -544,11 +570,25 @@ create policy "members and hosts can read membership"
     or public.tastecard_is_host(gathering_members.gathering_id)
   );
 
+-- 차단 목록 — 방장만 읽고 지웁니다. 일반 참석자(멤버)도 볼 수 없습니다.
+drop policy if exists "hosts can read bans" on public.gathering_bans;
+create policy "hosts can read bans"
+  on public.gathering_bans for select
+  to authenticated
+  using (public.tastecard_is_host(gathering_bans.gathering_id));
+
+drop policy if exists "hosts can delete bans" on public.gathering_bans;
+create policy "hosts can delete bans"
+  on public.gathering_bans for delete
+  to authenticated
+  using (public.tastecard_is_host(gathering_bans.gathering_id));
+
 -- 권한: 읽기만 부여. anon 에게는 아무 권한도 주지 않습니다.
 revoke all on public.gatherings        from anon, authenticated;
 revoke all on public.cards             from anon, authenticated;
 revoke all on public.card_private      from anon, authenticated;
 revoke all on public.gathering_members from anon, authenticated;
+revoke all on public.gathering_bans    from anon, authenticated;
 revoke all on public.tastecard_events  from anon, authenticated;
 revoke all on sequence public.tastecard_events_id_seq from anon, authenticated;
 
@@ -557,6 +597,7 @@ grant select on public.gatherings        to authenticated;
 grant select on public.cards             to authenticated;
 grant select on public.card_private      to authenticated;
 grant select on public.gathering_members to authenticated;
+grant select, delete on public.gathering_bans to authenticated;
 
 -- 조회용 뷰 — cards + (동의한 범위의) 민감정보.
 -- security_invoker 이므로 아래 테이블의 RLS 가 그대로 적용됩니다.
@@ -667,6 +708,8 @@ grant execute on function public.tastecard_create_gathering(text, text, int) to 
 -- 6. RPC — 초대 토큰으로 입장 (멤버 등록)
 --    v2.1: 정원 검사 전에 gatherings 행을 FOR UPDATE 로 잠가
 --          동시 입장(레이스 컨디션)으로 정원을 넘기지 못하게 합니다.
+--    v2.2: 토큰·정원 검사 전에 gathering_bans 를 확인합니다.
+--          차단된 사용자는 새 토큰이 발급되어도 들어올 수 없습니다.
 -- ------------------------------------------------------------
 create or replace function public.tastecard_join_gathering(
   p_slug text,
@@ -707,6 +750,17 @@ begin
     end if;
     if g.expires_at <= now() then
       raise exception '만료된 모임방입니다.' using errcode = 'P0001', hint = 'gathering_expired';
+    end if;
+
+    -- v2.2: 강제 퇴장된 사용자. 토큰이 재발급되어도, 토큰이 틀려도 차단이 먼저입니다.
+    -- (이 모임방 행은 위에서 FOR UPDATE 로 잠겨 있으므로, kick 과 동시에 들어온
+    --  입장 요청도 차단 등록 전/후 중 하나로 직렬화됩니다.)
+    if exists (
+      select 1 from public.gathering_bans b
+       where b.gathering_id = g.id and b.user_id = v_uid
+    ) then
+      raise exception '해당 모임방에서 내보내진 사용자는 재입장할 수 없습니다'
+        using errcode = '42501', hint = 'member_banned';
     end if;
 
     if p_invite_token is null or btrim(p_invite_token) = '' or btrim(p_invite_token) <> g.invite_token then
@@ -1025,7 +1079,9 @@ begin
 end;
 $$;
 
--- 방장: 참석자 내보내기 (그 사람의 카드도 함께 삭제)
+-- 방장: 참석자 내보내기 = 영구 차단 (v2.2)
+--   카드·민감정보 삭제, 멤버 제거, 차단 등록을 한 트랜잭션 안에서 처리합니다.
+--   차단된 사용자는 초대 토큰이 재발급되어도 재입장할 수 없습니다.
 create or replace function public.tastecard_kick_member(p_gathering uuid, p_target_user uuid)
 returns jsonb
 language plpgsql
@@ -1037,7 +1093,10 @@ declare
   g public.gatherings;
   v_count int := 0;
 begin
-  select * into g from public.gatherings where id = p_gathering;
+  -- 입장 RPC 와 같은 행을 먼저 잠급니다.
+  -- 이 잠금이 없으면 "차단 확인 → (다른 세션의 kick) 차단 등록 → 멤버 등록" 순서로
+  -- 빠져나가는 우회가 가능합니다. kick 과 join 은 이 행에서 직렬화됩니다.
+  select * into g from public.gatherings where id = p_gathering for update;
   if not found then
     raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
   end if;
@@ -1054,19 +1113,64 @@ begin
     raise exception '모임방에 없는 참석자입니다.' using errcode = 'P0002', hint = 'target_not_member';
   end if;
 
+  -- 1) 차단 등록 (이미 차단된 사람을 다시 내보내도 무시)
+  insert into public.gathering_bans (gathering_id, user_id, banned_at, banned_by)
+  values (g.id, p_target_user, now(), v_uid)
+  on conflict (gathering_id, user_id) do nothing;
+
+  -- 2) 그 사람의 카드와 민감정보(card_private) 삭제
   delete from public.cards where gathering_id = g.id and owner_id = p_target_user;
   get diagnostics v_count = row_count;
+  delete from public.card_private where gathering_id = g.id and owner_id = p_target_user;
+
+  -- 3) 멤버에서 제거
   delete from public.gathering_members where gathering_id = g.id and user_id = p_target_user;
 
   return jsonb_build_object(
     'gathering_id', g.id,
     'removed_user', p_target_user,
-    'cards_deleted', v_count
+    'cards_deleted', v_count,
+    'banned', true
+  );
+end;
+$$;
+
+-- 방장: 차단 해제 (v2.2) — 해제하면 초대 링크로 다시 입장할 수 있습니다.
+create or replace function public.tastecard_unban_member(p_gathering uuid, p_target_user uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  g public.gatherings;
+  v_count int := 0;
+begin
+  select * into g from public.gatherings where id = p_gathering for update;
+  if not found then
+    raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
+  end if;
+  if g.owner_id <> v_uid then
+    raise exception '방장만 차단을 해제할 수 있습니다.' using errcode = '42501', hint = 'not_host';
+  end if;
+
+  delete from public.gathering_bans
+   where gathering_id = g.id and user_id = p_target_user;
+  get diagnostics v_count = row_count;
+
+  return jsonb_build_object(
+    'gathering_id', g.id,
+    'unbanned_user', p_target_user,
+    'unbanned', v_count > 0,
+    'unbanned_at', now()
   );
 end;
 $$;
 
 -- 본인: 모임 탈퇴 (내 카드도 삭제). 방장은 탈퇴 대신 종료/삭제.
+-- v2.2: 자발적 탈퇴는 차단(gathering_bans)을 만들지 않습니다.
+--       같은 초대 링크로 다시 입장할 수 있습니다.
 create or replace function public.tastecard_leave_gathering(p_gathering uuid)
 returns jsonb
 language plpgsql
@@ -1102,9 +1206,11 @@ $$;
 
 revoke all on function public.tastecard_rotate_invite_token(uuid) from public;
 revoke all on function public.tastecard_kick_member(uuid, uuid) from public;
+revoke all on function public.tastecard_unban_member(uuid, uuid) from public;
 revoke all on function public.tastecard_leave_gathering(uuid) from public;
 grant execute on function public.tastecard_rotate_invite_token(uuid) to authenticated;
 grant execute on function public.tastecard_kick_member(uuid, uuid) to authenticated;
+grant execute on function public.tastecard_unban_member(uuid, uuid) to authenticated;
 grant execute on function public.tastecard_leave_gathering(uuid) to authenticated;
 
 -- ------------------------------------------------------------

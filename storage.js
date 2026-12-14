@@ -15,6 +15,12 @@
      · 모임방/카드는 초대 토큰으로 입장한 "멤버"에게만 보입니다.
      · 익명 세션이 유실되면(브라우저 데이터 삭제 등) 기존 카드는 수정할 수
        없으므로 sessionLost 로 알리고, 앱이 안내 문구를 띄웁니다.
+
+   v2.2 에서 달라진 점
+     · 강제 퇴장(참석자 내보내기)은 영구 차단입니다. 서버는 gathering_bans 에
+       기록하고, 차단된 사람은 초대 토큰이 재발급되어도 다시 들어올 수 없습니다
+       (member_banned). 데모 모드도 같은 규칙을 흉내 냅니다.
+     · 방장 전용 차단 해제(unbanMember)와 차단 목록(listBans)이 추가됐습니다.
    ============================================================ */
 (function (global) {
   'use strict';
@@ -368,6 +374,11 @@
     return !!(g && Array.isArray(g.members) && g.members.indexOf(id) >= 0);
   }
 
+  /** v2.2: 이 모임방에서 강제 퇴장(차단)된 사람인가? */
+  function demoBanned(g, id) {
+    return !!(g && g.bans && g.bans[id]);
+  }
+
   function demoConsented(g, id) {
     return !!(g && g.consent && g.consent[id] === true);
   }
@@ -585,7 +596,8 @@
       allergy_conflict: '알레르기 항목과 알레르기 없음이 동시에 지정될 수 없습니다.',
       cannot_kick_host: '방장은 내보낼 수 없습니다. 모임을 종료하거나 삭제해 주세요.',
       host_cannot_leave: '방장은 모임을 나갈 수 없습니다. 모임을 종료하거나 삭제해 주세요.',
-      target_not_member: '모임방에 없는 참석자입니다.'
+      target_not_member: '모임방에 없는 참석자입니다.',
+      member_banned: '해당 모임방에서 내보내진 사용자는 재입장할 수 없습니다.'
     };
     if (hint && map[hint]) return makeError(map[hint], hint, { hint: hint });
     if (/relation .* does not exist/i.test(msg)) {
@@ -680,7 +692,8 @@
           consent: {},          // v2.1: 방장도 첫 카드 저장 때 명시적으로 동의합니다.
           consentAt: {},
           consentVersion: {},
-          roles: {}
+          roles: {},
+          bans: {}              // v2.2: 내보낸 참석자 — 재입장 차단
         };
         db.gatherings[slug] = g;
         writeDB(db);
@@ -730,14 +743,19 @@
         if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
 
         if (!demoMember(g, me)) {
-          if (!t || t !== g.invite_token) {
-            return Promise.reject(makeError('초대 코드가 올바르지 않습니다. 링크를 다시 확인해 주세요.', 'invalid_token', { hint: 'invalid_token' }));
-          }
+          // v2.1: 닫힌 모임은 토큰보다 먼저 안내합니다.
           if (g.status !== 'active') {
             return Promise.reject(makeError('종료된 모임방입니다.', 'gathering_closed', { hint: 'gathering_closed' }));
           }
           if (g.expires_at && new Date(g.expires_at).getTime() <= Date.now()) {
             return Promise.reject(makeError('만료된 모임방입니다.', 'gathering_expired', { hint: 'gathering_expired' }));
+          }
+          // v2.2: 내보낸(차단된) 사람은 토큰이 재발급되어도 재입장할 수 없습니다.
+          if (demoBanned(g, me)) {
+            return Promise.reject(makeError('해당 모임방에서 내보내진 사용자는 재입장할 수 없습니다.', 'member_banned', { hint: 'member_banned' }));
+          }
+          if (!t || t !== g.invite_token) {
+            return Promise.reject(makeError('초대 코드가 올바르지 않습니다. 링크를 다시 확인해 주세요.', 'invalid_token', { hint: 'invalid_token' }));
           }
           if ((g.members || []).length >= (g.max_members || 30)) {
             return Promise.reject(makeError('모임방 정원이 가득 찼습니다.', 'gathering_full', { hint: 'gathering_full' }));
@@ -1008,6 +1026,9 @@
         if (g.consentAt) delete g.consentAt[targetUserId];
         if (g.consentVersion) delete g.consentVersion[targetUserId];
         if (g.roles) delete g.roles[targetUserId];
+        // v2.2: 내보낸 사람은 차단 목록에 남아 다시 들어올 수 없습니다.
+        g.bans = g.bans || {};
+        if (!g.bans[targetUserId]) g.bans[targetUserId] = { banned_at: nowIso(), banned_by: me };
         var removed = 0;
         db.cards[gatheringId] = (db.cards[gatheringId] || []).filter(function (c) {
           if ((c.owner_id || c.client_id) === targetUserId) { removed += 1; return false; }
@@ -1015,12 +1036,71 @@
         });
         g.updated_at = nowIso();
         writeDB(db);
-        return Promise.resolve({ gathering_id: gatheringId, removed_user: targetUserId, cards_deleted: removed });
+        return Promise.resolve({ gathering_id: gatheringId, removed_user: targetUserId, cards_deleted: removed, banned: true });
       }
       return ensureSupabase().then(function (sb) {
         return ensureSession().then(function (sess) {
           if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
           return rpc(sb, 'tastecard_kick_member', { p_gathering: gatheringId, p_target_user: targetUserId });
+        });
+      });
+    },
+
+    /** 방장: 차단된 참석자 목록 (v2.2). 방장이 아니면 빈 배열. */
+    listBans: function (gatheringId) {
+      if (!gatheringId) return Promise.resolve([]);
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g || g.owner_id !== me) return Promise.resolve([]);
+        return Promise.resolve(Object.keys(g.bans || {}).map(function (id) {
+          var row = (g.bans || {})[id] || {};
+          return {
+            user_id: id,
+            banned_at: row.banned_at || null,
+            banned_by: row.banned_by || g.owner_id
+          };
+        }).sort(function (a, b) {
+          return String(b.banned_at || '').localeCompare(String(a.banned_at || ''));
+        }));
+      }
+      return ensureSupabase().then(function (sb) {
+        return sb.from('gathering_bans').select('*').eq('gathering_id', gatheringId)
+          .then(function (res) {
+            if (res.error) throw mapError(res.error);
+            return (res.data || []).map(function (row) {
+              return {
+                user_id: row.user_id,
+                banned_at: row.banned_at || null,
+                banned_by: row.banned_by || null
+              };
+            });
+          });
+      });
+    },
+
+    /** 방장: 차단 해제 (v2.2) — 해제하면 초대 링크로 다시 입장할 수 있습니다. */
+    unbanMember: function (gatheringId, targetUserId) {
+      if (!targetUserId) return Promise.reject(makeError('해제할 참석자를 찾지 못했습니다.', 'invalid'));
+      if (MODE === 'demo') {
+        var me = demoIdentity();
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        if (g.owner_id !== me) {
+          return Promise.reject(makeError('방장만 차단을 해제할 수 있습니다.', 'not_host', { hint: 'not_host' }));
+        }
+        var was = !!(g.bans && g.bans[targetUserId]);
+        if (g.bans) delete g.bans[targetUserId];
+        g.updated_at = nowIso();
+        writeDB(db);
+        return Promise.resolve({ gathering_id: gatheringId, unbanned_user: targetUserId, unbanned: was, unbanned_at: nowIso() });
+      }
+      return ensureSupabase().then(function (sb) {
+        return ensureSession().then(function (sess) {
+          if (!sess.userId) throw makeError(sess.error || '익명 세션이 필요합니다.', 'session');
+          return rpc(sb, 'tastecard_unban_member', { p_gathering: gatheringId, p_target_user: targetUserId });
         });
       });
     },

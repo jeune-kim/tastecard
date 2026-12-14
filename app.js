@@ -290,6 +290,20 @@
     return days + '일 남음';
   }
 
+  /** 차단 시각처럼 날짜+시각이 필요한 곳에 씁니다. */
+  function fmtStamp(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return fmtDate(iso) + ' ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+
+  /** 익명 사용자 id 를 사람이 읽을 수 있는 짧은 형태로. */
+  function shortId(id) {
+    var s = String(id || '');
+    return s ? s.slice(0, 8) : '--------';
+  }
+
   function toast(message) {
     var el = $('#toast');
     if (!el) return;
@@ -1409,34 +1423,41 @@
         paintTokenGate(slug, err.message);
         return;
       }
+      if (hint === 'member_banned') {
+        paintTokenGate(slug, err.message, 'banned');
+        return;
+      }
       showMissing('모임방을 불러오지 못했어요.', err && err.message ? err.message : '잠시 후 다시 시도해 주세요.');
     });
   }
 
-  function paintTokenGate(slug, message) {
+  function paintTokenGate(slug, message, reason) {
     var root = $('#gatheringRoot');
     if (!root) return;
+    var banned = reason === 'banned';
     root.innerHTML = '' +
       '<div class="g-head">' +
         '<a class="back-link" href="#/">← 처음으로</a>' +
-        '<div class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>INVITE ONLY</div>' +
-        '<h1 class="g-title">초대 코드가 필요합니다.</h1>' +
-        '<p class="page-sub">이 모임방은 초대받은 사람만 볼 수 있습니다. 카톡으로 받은 링크 전체를 붙여넣어 주세요.</p>' +
+        '<div class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>' + (banned ? 'ACCESS BLOCKED' : 'INVITE ONLY') + '</div>' +
+        '<h1 class="g-title">' + (banned ? '재입장할 수 없습니다.' : '초대 코드가 필요합니다.') + '</h1>' +
+        '<p class="page-sub">' + (banned
+          ? '이 모임방에서 내보내진 사용자는 다시 입장할 수 없습니다. 방장에게 차단 해제를 요청해 주세요.'
+          : '이 모임방은 초대받은 사람만 볼 수 있습니다. 카톡으로 받은 링크 전체를 붙여넣어 주세요.') + '</p>' +
       '</div>' +
       '<div class="g-body">' +
         '<section class="join-panel">' +
           '<form class="modal-form" id="gateForm" novalidate>' +
             (message ? '<p class="field-error" id="gateError">' + esc(message) + '</p>' : '') +
-            '<div class="field">' +
+            (banned ? '' : '<div class="field">' +
               '<label class="field-label" for="gateInput">초대 링크 또는 코드</label>' +
               '<input class="input" id="gateInput" type="text" autocomplete="off" placeholder="예: …/#g/' + escAttr(slug) + '?t=abc123">' +
               '<p class="field-help">링크가 없으면 모임을 연 사람에게 다시 받아 주세요.</p>' +
             '</div>' +
-            '<button class="btn btn-solid btn-block" type="submit">입장하기</button>' +
+            '<button class="btn btn-solid btn-block" type="submit">입장하기</button>') +
           '</form>' +
         '</section>' +
       '</div>';
-    var form = $('#gateForm');
+    var form = banned ? null : $('#gateForm');
     if (form) {
       form.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -1808,7 +1829,7 @@
     }
   }
 
-  /** 방장용 멤버 관리 — 참석자 목록과 내보내기. */
+  /** 방장용 멤버 관리 — 참석자 목록·내보내기, 그리고 차단된 참석자 목록(v2.2). */
   function paintMembers(g) {
     var host = $('#gMembers');
     if (!host) return;
@@ -1816,7 +1837,8 @@
     host.innerHTML = '<div class="members-head"><div><div class="stat-label">MEMBERS</div>' +
       '<h2 class="members-title">참석자 관리</h2></div>' +
       '<span class="form-section-note" id="gMemberCount"></span></div>' +
-      '<div class="members-list" id="gMemberList"><p class="empty-note">불러오는 중…</p></div>';
+      '<div class="members-list" id="gMemberList"><p class="empty-note">불러오는 중…</p></div>' +
+      '<div class="bans-block" id="gBans" hidden></div>';
     host.hidden = false;
 
     Store.listMembers(g.id).then(function (members) {
@@ -1849,9 +1871,9 @@
           var uid = btn.getAttribute('data-kick');
           var row = btn.closest('.member-row');
           var label = row ? (row.querySelector('.member-name') || {}).textContent : '이 참석자';
-          openConfirm('참석자 내보내기', (label || '이 참석자') + '를 모임에서 내보냅니다. 그 사람의 카드도 함께 삭제됩니다.', '내보내기', function () {
+          openConfirm('참석자 내보내기', (label || '이 참석자') + '를 모임에서 내보냅니다. 그 사람의 카드도 함께 삭제되고, 초대 링크가 다시 발급되어도 재입장할 수 없습니다.', '내보내기', function () {
             Store.kickMember(g.id, uid).then(function () {
-              toast('참석자를 내보냈어요.');
+              toast('참석자를 내보냈어요. 차단 목록에서 해제하기 전까지 재입장할 수 없습니다.');
               return refreshCards(g, false).then(function () {
                 paintMembers(g);
                 paintJoinPanel(g, state.gatheringCards);
@@ -1860,9 +1882,62 @@
           });
         });
       });
+
+      paintBans(g);
     }).catch(function (err) {
       var listEl2 = $('#gMemberList');
       if (listEl2) listEl2.innerHTML = '<p class="empty-note">' + esc(err.message || '참석자 목록을 불러오지 못했습니다.') + '</p>';
+    });
+  }
+
+  /** 차단된 참석자 목록(v2.2) — 방장만. 차단된 사람이 없으면 섹션을 감춥니다. */
+  function paintBans(g) {
+    var wrap = $('#gBans');
+    if (!wrap) return;
+    if (!isHost(g)) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+    Store.listBans(g.id).then(function (bans) {
+      var el = $('#gBans');
+      if (!el) return;
+      if (!bans || !bans.length) { el.hidden = true; el.innerHTML = ''; return; }
+      var byOwner = {};
+      (state.gatheringCards || []).forEach(function (c) {
+        if (c.owner_id) byOwner[c.owner_id] = c;
+      });
+      el.hidden = false;
+      el.innerHTML = '<div class="members-head"><div><div class="stat-label">BLOCKED</div>' +
+          '<h2 class="members-title bans-title">차단된 참석자</h2></div>' +
+          '<span class="form-section-note" id="gBanCount">' + bans.length + '명</span></div>' +
+        '<p class="bans-note">내보낸 사람은 초대 링크가 재발급되어도 다시 들어올 수 없습니다. 해제하면 다시 입장할 수 있습니다.</p>' +
+        '<div class="members-list" id="gBanList">' + bans.map(function (b) {
+          var card = byOwner[b.user_id];
+          var name = (card && (card.nameKo || card.nameEn)) || ('참석자 #' + shortId(b.user_id));
+          return '<div class="member-row ban-row" data-ban-user="' + escAttr(b.user_id) + '">' +
+            '<span class="member-name">' + esc(name) + ' <span class="member-role mono">차단</span></span>' +
+            '<span class="member-meta mono" data-banned-at="' + escAttr(b.banned_at || '') + '">' +
+              (b.banned_at ? esc(fmtStamp(b.banned_at)) + ' 차단' : '차단 시각 미상') +
+            '</span>' +
+            (g.status === 'closed'
+              ? ''
+              : '<button class="btn btn-sm btn-line" type="button" data-unban="' + escAttr(b.user_id) + '">차단 해제</button>') +
+          '</div>';
+        }).join('') + '</div>';
+
+      el.querySelectorAll('[data-unban]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var uid = btn.getAttribute('data-unban');
+          var row = btn.closest('.member-row');
+          var label = row ? (row.querySelector('.member-name') || {}).textContent : '이 참석자';
+          openConfirm('차단 해제', (label || '이 참석자') + '의 차단을 해제합니다. 초대 링크가 있으면 다시 입장할 수 있게 됩니다.', '차단 해제', function () {
+            Store.unbanMember(g.id, uid).then(function () {
+              toast('차단을 해제했어요. 초대 링크로 다시 입장할 수 있습니다.');
+              paintMembers(g);
+            }).catch(function (err) { toast(err.message || '차단을 해제하지 못했습니다.'); });
+          });
+        });
+      });
+    }).catch(function () {
+      var el2 = $('#gBans');
+      if (el2) { el2.hidden = true; el2.innerHTML = ''; }
     });
   }
 

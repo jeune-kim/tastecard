@@ -978,6 +978,16 @@ details.back-details .details-body{ padding-top:18px; }
   .member-row .btn{ margin-left:0; flex:1 1 100%; }
 }
 
+/* v2.2: 차단된 참석자 목록 */
+.bans-block{
+  border-top:1px solid var(--line-strong); padding-top:16px; margin-top:2px;
+  display:flex; flex-direction:column; gap:10px;
+}
+.bans-title{ font-size:17px; }
+.bans-note{ font-size:11px; line-height:1.65; color:var(--ink-3); }
+.ban-row .member-name{ color:var(--ink-2); }
+.ban-row .member-role{ color:var(--ink-3); }
+
 /* 모달이 열려 있을 때 토스트가 시트 하단 버튼을 가리지 않도록 위로 올립니다. */
 body.is-locked .toast{ bottom:auto; top:18px; transform:translate(-50%,-10px); }
 body.is-locked .toast.is-on{ transform:translate(-50%,0); }

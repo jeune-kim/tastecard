@@ -601,9 +601,11 @@ def main():
         guest.wait_for_timeout(600)
         kicked_text = guest.inner_text("#gatheringRoot")
         r.check("내보내진 사람은 모임방을 볼 수 없다",
-                ("찾을 수 없" in kicked_text or "초대 코드가 필요" in kicked_text or "올바르지 않습니다" in kicked_text)
+                ("내보내진 사용자" in kicked_text or "찾을 수 없" in kicked_text or "초대 코드가 필요" in kicked_text or "올바르지 않습니다" in kicked_text)
                 and guest.locator("#gDash").count() == 0 and "참여 완료" not in kicked_text,
                 kicked_text[:200])
+        r.check("내보내진 사람에게는 재입장 불가 안내가 나온다",
+                "재입장할 수 없습니다" in kicked_text and "차단" in kicked_text, kicked_text[:200])
 
         # 본인 탈퇴
         p_left, _ = open_page(ctx4, "#g/" + slug + "?t=" + new_token)
@@ -625,6 +627,128 @@ def main():
         r.check("방장은 모임을 나갈 수 없다", "방장은" in res, res)
         res = host.evaluate("async (gid) => { const me = 'x'; try { await TasteCardStore.kickMember(gid, me); return 'kicked'; } catch(e){ return e.message; } }", gid)
         r.check("없는 참석자를 내보내면 안내", "없는 참석자" in res, res)
+
+        # ── v2.2 강제 퇴장 → 영구 차단 · 차단 해제
+        r.section("9c. 강제 퇴장 → 영구 차단 · 차단 해제 (데모)")
+        cban = browser.new_context(viewport={"width": 1440, "height": 1100})
+        hb, hberrs = open_page(cban, "#/new")
+        fill_card(hb, "차단방장")
+        hb.click('button[type="submit"]')
+        hb.wait_for_timeout(300)
+        sban, tban, _ub = make_host(hb, "차단 정책 모임", "", with_card=False)
+        hb.wait_for_timeout(500)
+        r.check("차단된 참석자가 없으면 차단 섹션을 감춘다", hb.locator("#gBans").is_hidden(), hb.inner_text("#gMembers")[:200])
+
+        gb, gberrs = open_page(cban, "#g/" + sban + "?t=" + tban)
+        gb.wait_for_selector("#joinFormHost", timeout=8000)
+        gb.click("#joinFormHost .consent-check")
+        gb.fill('[data-field="nameKo"]', "차단될사람")
+        gb.click('#joinFormHost button[type="submit"]')
+        gb.wait_for_timeout(900)
+        r.check("게스트가 참여한다", "참여 완료" in gb.inner_text("#gJoin"), gb.inner_text("#gJoin")[:200])
+        guest_id2 = gb.evaluate("() => sessionStorage.getItem('tastecard.client')")
+        r.check("일반 참석자 화면에는 차단 UI 가 생기지 않는다",
+                gb.locator("#gBans").count() == 0 and gb.locator("#gMembers").count() == 0
+                and "차단된 참석자" not in gb.inner_text("#gatheringRoot"))
+
+        hb.reload(wait_until="networkidle")
+        hb.wait_for_timeout(800)
+        kick2 = hb.locator(f'[data-kick="{guest_id2}"]')
+        r.check("참석자 관리에 내보내기 버튼이 있다", kick2.count() == 1)
+        kick2.click()
+        hb.wait_for_timeout(300)
+        r.check("내보내기 확인 모달이 재입장 차단을 안내한다",
+                "재입장" in hb.inner_text("#modalContent"), hb.inner_text("#modalContent")[:200])
+        hb.click("#confirmYes")
+        hb.wait_for_timeout(1000)
+
+        bandb = hb.evaluate("(s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); return {bans: g.bans||{}}; }", sban)
+        r.check("내보내면 차단 목록에 등록된다", guest_id2 in bandb["bans"], json.dumps(bandb, ensure_ascii=False)[:200])
+        r.check("방장 화면에 차단된 참석자 섹션이 나타난다",
+                hb.locator("#gBans").is_visible() and "차단된 참석자" in hb.inner_text("#gBans"), hb.inner_text("#gBans")[:200])
+        r.check("차단 항목에 ID 축약과 차단 시각이 보인다",
+                guest_id2[:8] in hb.inner_text("#gBanList") and "차단" in hb.inner_text("#gBanList"),
+                hb.inner_text("#gBanList")[:200])
+        r.check("차단 항목에 [차단 해제] 버튼이 있다", hb.locator(f'[data-unban="{guest_id2}"]').count() == 1)
+
+        # 같은 초대 링크로 재입장 시도
+        gb.goto(BASE + "#g/" + sban + "?t=" + tban, wait_until="networkidle")
+        gb.reload(wait_until="networkidle")
+        gb.wait_for_timeout(800)
+        t1 = gb.inner_text("#gatheringRoot")
+        r.check("같은 초대 링크로 재입장할 수 없다",
+                "재입장할 수 없습니다" in t1 and "내보내진 사용자는 재입장할 수 없습니다" in t1, t1[:220])
+        r.check("차단된 사람에게는 입장 폼·대시보드를 주지 않는다",
+                gb.locator("#gateInput").count() == 0 and gb.locator("#gDash").count() == 0)
+
+        # 초대 토큰을 재발급해도 차단 유지
+        hb.reload(wait_until="networkidle")
+        hb.wait_for_timeout(700)
+        hb.click("#gRotate")
+        hb.wait_for_timeout(300)
+        hb.click("#confirmYes")
+        hb.wait_for_timeout(900)
+        tban2 = gathering_by_slug(hb, sban)["invite_token"]
+        r.check("초대 토큰이 재발급된다", bool(tban2) and tban2 != tban, tban2)
+        gb.goto(BASE + "#g/" + sban + "?t=" + tban2, wait_until="networkidle")
+        gb.reload(wait_until="networkidle")
+        gb.wait_for_timeout(800)
+        r.check("새 토큰으로도 재입장할 수 없다",
+                "재입장할 수 없습니다" in gb.inner_text("#gatheringRoot"), gb.inner_text("#gatheringRoot")[:220])
+        api_ban = gb.evaluate("async (s) => { try { await TasteCardStore.joinGathering(s, 'x', true); return 'joined'; } catch(e) { return {msg: e.message, hint: e.hint}; } }", sban)
+        r.check("Store.joinGathering 이 member_banned 로 거부한다",
+                isinstance(api_ban, dict) and api_ban.get("hint") == "member_banned" and "내보내진" in api_ban.get("msg", ""),
+                json.dumps(api_ban, ensure_ascii=False))
+
+        # 자발적 탈퇴는 차단되지 않는다
+        lv, lverrs = open_page(cban, "#g/" + sban + "?t=" + tban2)
+        lv.wait_for_selector("#joinFormHost", timeout=8000)
+        lv.click("#joinFormHost .consent-check")
+        lv.fill('[data-field="nameKo"]', "나가는사람")
+        lv.click('#joinFormHost button[type="submit"]')
+        lv.wait_for_timeout(900)
+        left_id = lv.evaluate("() => sessionStorage.getItem('tastecard.client')")
+        r.check("새 참석자가 새 토큰으로 입장한다", "참여 완료" in lv.inner_text("#gJoin"), lv.inner_text("#gJoin")[:160])
+        lv.click('[data-act="leave"]')
+        lv.wait_for_timeout(300)
+        lv.click("#confirmYes")
+        lv.wait_for_timeout(900)
+        lvdb = hb.evaluate("(s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); return {bans: g.bans||{}, tok: g.invite_token}; }", sban)
+        r.check("자발적 탈퇴는 차단 목록에 남지 않는다", left_id not in lvdb["bans"], json.dumps(list(lvdb["bans"].keys()))[:160])
+        lv.goto(BASE + "#g/" + sban + "?t=" + lvdb["tok"], wait_until="networkidle")
+        lv.reload(wait_until="networkidle")
+        lv.wait_for_selector("#joinFormHost", timeout=8000)
+        r.check("탈퇴한 사람은 초대 링크로 다시 들어올 수 있다", lv.locator("#joinFormHost").count() == 1)
+        lv.close()
+
+        # 게스트/차단된 본인은 해제 불가
+        un_guest = gb.evaluate("async ([s, u]) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); try { await TasteCardStore.unbanMember(g.id, u); return 'ok'; } catch(e) { return e.message; } }", [sban, guest_id2])
+        r.check("게스트(차단된 본인)는 차단을 해제할 수 없다", "방장만" in str(un_guest), str(un_guest))
+
+        # 방장이 화면에서 차단 해제
+        hb.reload(wait_until="networkidle")
+        hb.wait_for_timeout(800)
+        hb.click(f'[data-unban="{guest_id2}"]')
+        hb.wait_for_timeout(300)
+        r.check("차단 해제 확인 모달이 뜨다", "차단을 해제" in hb.inner_text("#modalContent"), hb.inner_text("#modalContent")[:200])
+        hb.click("#confirmYes")
+        hb.wait_for_timeout(1000)
+        r.check("해제하면 목록에서 사라지고 섹션이 감춰진다",
+                hb.locator("#gBans").is_hidden() and hb.locator(f'[data-ban-user="{guest_id2}"]').count() == 0)
+        r.check("해제 토스트가 뜨다", "차단을 해제" in toast_text(hb), toast_text(hb))
+
+        # 해제하면 다시 입장할 수 있다
+        gb.goto(BASE + "#g/" + sban + "?t=" + tban2, wait_until="networkidle")
+        gb.reload(wait_until="networkidle")
+        gb.wait_for_selector("#joinFormHost", timeout=8000)
+        gb.click("#joinFormHost .consent-check")
+        gb.fill('[data-field="nameKo"]', "돌아온사람")
+        gb.click('#joinFormHost button[type="submit"]')
+        gb.wait_for_timeout(900)
+        r.check("차단 해제 후에는 다시 입장할 수 있다", "참여 완료" in gb.inner_text("#gJoin"), gb.inner_text("#gJoin")[:200])
+        r.check("다시 입장한 뒤에도 참석자 화면에는 차단 UI 가 없다", gb.locator("#gBans").count() == 0)
+        r.check("9c 구간 브라우저 오류 없음", len(hberrs + gberrs + lverrs) == 0, json.dumps((hberrs + gberrs + lverrs)[:4], ensure_ascii=False))
+        cban.close()
 
         # ── 방장 종료 → 읽기 전용
         r.section("10. 모임 종료 · 삭제 (방장)")
@@ -949,6 +1073,37 @@ def main():
                 res == ["tastecard_close_gathering", "tastecard_delete_gathering", "tastecard_delete_card",
                         "tastecard_revoke_consent", "tastecard_rotate_invite_token", "tastecard_kick_member",
                         "tastecard_leave_gathering"], str(res))
+
+        # (6b) v2.2 차단 — 해제 RPC 이름·인자, 목록 조회, 오류 매핑
+        res = p8.evaluate("""async () => {
+            window.__calls.length = 0;
+            window.__cfg.rpc = { tastecard_unban_member: {data:{gathering_id:'g1', unbanned_user:'u2', unbanned:true}} };
+            const r = await TasteCardStore.unbanMember('g1','u2');
+            return {r, calls: window.__calls.filter(c=>c[0]==='rpc')};
+        }""")
+        r.check("차단 해제는 tastecard_unban_member(p_gathering,p_target_user) RPC 로 나간다",
+                len(res["calls"]) == 1 and res["calls"][0][1] == "tastecard_unban_member"
+                and res["calls"][0][2] == {"p_gathering": "g1", "p_target_user": "u2"}, json.dumps(res, ensure_ascii=False)[:300])
+        res = p8.evaluate("""async () => {
+            window.__calls.length = 0;
+            window.__cfg.select = { gathering_bans: { data: [{gathering_id:'g1', user_id:'u2', banned_at:'2026-12-14T06:02:00Z', banned_by:'u1'}], error:null } };
+            const bans = await TasteCardStore.listBans('g1');
+            return {bans, froms: window.__calls.filter(c=>c[0]==='from').map(c=>c[1]), eqs: window.__calls.filter(c=>c[0]==='eq').map(c=>c[1])};
+        }""")
+        r.check("차단 목록은 gathering_bans 테이블에서 gathering_id 로 조회한다",
+                res["froms"] == ["gathering_bans"] and res["eqs"] == ["gathering_id"] and res["bans"][0]["user_id"] == "u2",
+                json.dumps(res, ensure_ascii=False)[:300])
+        r.check("차단 행의 시각이 그대로 전달된다", res["bans"][0]["banned_at"] == "2026-12-14T06:02:00Z", json.dumps(res["bans"], ensure_ascii=False)[:200])
+        res = p8.evaluate("""async () => {
+            window.__cfg.rpc = { tastecard_join_gathering: { error: { message:'banned', code:'42501', hint:'member_banned' } } };
+            try { await TasteCardStore.joinGathering('abc12345','tok',true); return 'ok'; } catch(e){ return e.message; }
+        }""")
+        r.check("member_banned 오류가 한국어 문구로 매핑", "내보내진 사용자는 재입장할 수 없습니다" in res, res)
+        res = p8.evaluate("""async () => {
+            window.__cfg.rpc = { tastecard_kick_member: { error: { message:'nope', code:'42501', hint:'not_host' } } };
+            try { await TasteCardStore.kickMember('g1','u2'); return 'ok'; } catch(e){ return e.message; }
+        }""")
+        r.check("강제 퇴장의 not_host 오류가 사용자 문구로 매핑", "방장만" in res, res)
 
         # (7) 만료 정리는 브라우저에서 호출하지 않는다
         res = p8.evaluate("""async () => { try { await TasteCardStore.cleanupExpired(); return 'ok'; } catch(e){ return e.message; } }""")
