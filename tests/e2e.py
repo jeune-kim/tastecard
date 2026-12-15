@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""TasteCard v2.1 — 브라우저 E2E 검증 (데모 모드 · 실제 Chromium).
+"""TasteCard v2.3 — 브라우저 E2E 검증 (데모 모드 · 실제 Chromium).
 
 실행:
     python3 tests/e2e.py          # 8811 포트에 정적 서버가 떠 있어야 함
 
-v2.1 에서 추가로 확인하는 것
+v2.3 에서 확인하는 것
   · 알레르기 모순('없음' + 항목)은 확인 후에만 지우고, 저장은 서버가 거부
   · '술을 마시지 않아요' 상태에서도 '논알코올' 칩은 선택 가능
   · 공유 링크 / 텍스트 / PNG 는 연락처·알레르기를 기본 제외, 선택 포함
@@ -85,11 +85,11 @@ def fill_card(pg, name="김지현", extra=True):
 
 
 def demo_db(pg):
-    return pg.evaluate("() => JSON.parse(localStorage.getItem('tastecard.demo.v3') || 'null')")
+    return pg.evaluate("() => JSON.parse(localStorage.getItem('tastecard.demo.v4') || 'null')")
 
 
 def gathering_by_slug(pg, slug):
-    return pg.evaluate("(slug) => { const db = JSON.parse(localStorage.getItem('tastecard.demo.v3')||'{}'); return Object.values(db.gatherings||{}).find(g => g.slug === slug) || null; }", slug)
+    return pg.evaluate("(slug) => { const db = JSON.parse(localStorage.getItem('tastecard.demo.v4')||'{}'); return Object.values(db.gatherings||{}).find(g => g.slug === slug) || null; }", slug)
 
 
 def make_host(pg, title="연말 와인 모임", region="서초 · 강남", with_card=True):
@@ -103,12 +103,17 @@ def make_host(pg, title="연말 와인 모임", region="서초 · 강남", with_
     if region:
         pg.fill("#hostRegion", region)
     pg.click("#hostForm .consent-check")
+    if pg.locator("#hostContactConsent").count():
+        pg.check("#hostContactConsent", force=True)
+    if pg.locator("#hostAllergyConsent").count():
+        pg.check("#hostAllergyConsent", force=True)
     pg.click('#hostForm button[type="submit"]')
     pg.wait_for_selector(".g-title", timeout=8000)
     pg.wait_for_timeout(600)
     url = pg.url
     slug = url.split("#g/")[1].split("?")[0]
-    token = url.split("?t=")[-1] if "?t=" in url else ""
+    g = gathering_by_slug(pg, slug)
+    token = ((g or {}).get("invite") or {}).get("token", "")
     return slug, token, url
 
 
@@ -372,7 +377,8 @@ def main():
         r.check("공유 카드 화면의 링크 복사도 개인정보 기본 제외인 모달을 쓴다",
                 pg5.click("#sharedCopyLink") is None)
         pg5.wait_for_timeout(200)
-        r.check("공유 카드 링크 복사 모달 기본값", pg5.is_checked("#shareIncludeAllergies") is False)
+        r.check("타인 카드 링크 모달에는 민감정보 옵션이 없다",
+                pg5.locator("#shareIncludeAllergies").count() == 0 and "타인" in pg5.inner_text("#modalContent"), pg5.inner_text("#modalContent")[:200])
         ctx3.close()
 
         # ─────────────────────────────────────────────
@@ -397,17 +403,19 @@ def main():
         r.check("방장 폼에 공유 동의 체크박스가 있다", host.locator("#hostConsent").count() == 1)
 
         host.click("#hostForm .consent-check")
+        host.check("#hostContactConsent", force=True)
+        host.check("#hostAllergyConsent", force=True)
         host.click('#hostForm button[type="submit"]')
         host.wait_for_selector(".g-title", timeout=8000)
         host.wait_for_timeout(600)
 
         url = host.url
-        r.check("모임방으로 이동하며 URL 에 초대 토큰이 붙는다", "#g/" in url and "?t=" in url, url)
+        r.check("모임방으로 이동하며 URL 에 초대 토큰을 남기지 않는다", "#g/" in url and "?t=" not in url, url)
         invite = host.inner_text("#gInviteUrl")
-        r.check("초대 링크에 토큰 포함", "?t=" in invite and len(invite.split("?t=")[-1]) == 32, invite)
+        r.check("방장 화면의 초대 링크에는 토큰이 포함된다", "?t=" in invite and len(invite.split("?t=")[-1]) == 32, invite)
         slug = url.split("#g/")[1].split("?")[0]
-        token = url.split("?t=")[-1]
         g = gathering_by_slug(host, slug)
+        token = (g.get("invite") or {}).get("token", "")
         r.check("방장의 카드가 모임에 저장됨", len(g and (demo_db(host)["cards"].get(g["id"]) or [])) == 1)
         r.check("방장 화면에 HOST 관리 버튼(종료/삭제/재발급)이 보인다",
                 host.locator("#gClose").count() == 1 and host.locator("#gDelete").count() == 1 and host.locator("#gRotate").count() == 1)
@@ -419,7 +427,7 @@ def main():
         guest.wait_for_timeout(500)
         gate = guest.inner_text("#gatheringRoot")
         r.check("토큰 없이 모임방 주소로 들어오면 초대 코드 요구", "초대 코드가 필요합니다" in gate, gate[:160])
-        r.check("미참여자는 모임 데이터를 볼 수 없다", guest.evaluate("async (s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); const gs=await TasteCardStore.getGathering(s); const cs=await TasteCardStore.listCards(g.id); return {gs, cs}; }", slug) == {"gs": None, "cs": []})
+        r.check("미참여자는 모임 데이터를 볼 수 없다", guest.evaluate("async (s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v4')); const g=Object.values(db.gatherings).find(x=>x.slug===s); const gs=await TasteCardStore.getGathering(s); const cs=await TasteCardStore.listCards(g.id); return {gs, cs}; }", slug) == {"gs": None, "cs": []})
 
         guest.goto(BASE + "#g/" + slug + "?t=" + "0" * 32, wait_until="networkidle")
         guest.wait_for_timeout(400)
@@ -431,7 +439,8 @@ def main():
         r.check("게스트에게는 방장 관리 버튼이 보이지 않는다",
                 guest.locator("#gClose").count() == 0 and guest.locator("#gDelete").count() == 0 and guest.locator("#gRotate").count() == 0)
         r.check("올바른 토큰으로 입장하면 참여 폼이 열린다", guest.locator("#joinFormHost").count() == 1)
-        r.check("공개 범위 동의 체크박스가 있다", guest.locator("[data-consent]").count() == 1)
+        r.check("초대 링크를 연 것만으로는 멤버가 되지 않는다", len(gathering_by_slug(guest, slug).get("members") or []) == 1)
+        r.check("초대·공유 동의 체크박스가 3개(기본·연락처·알레르기) 있다", guest.locator("[data-consent]").count() == 3)
         consent_copy = guest.inner_text("#joinFormHost")
         r.check("동의 문구에 공개 범위가 설명된다", "모임방에 참여한 사람" in consent_copy)
         r.check("동의 문구가 '모임 밖으로는 공개되지 않습니다' 라고 단정하지 않는다", "모임 밖으로는 공개되지" not in consent_copy, consent_copy[:300])
@@ -446,6 +455,7 @@ def main():
 
         # 동의 체크 후 참여
         guest.click("#joinFormHost .consent-check")
+        guest.check("#consentAllergy", force=True)
         guest.wait_for_timeout(120)
         guest.click('[data-chips="likes"] .chip[data-value="사시미·일식"]')
         guest.click('[data-chips="drinks"] .chip[data-value="하이볼"]')
@@ -456,7 +466,7 @@ def main():
         guest.click('#joinFormHost button[type="submit"]')
         guest.wait_for_timeout(900)
         r.check("동의 후 참여 완료", "참여 완료" in guest.inner_text("#gJoin"), guest.inner_text("#gJoin")[:200])
-        r.check("참여 후 공유 동의 상태가 보인다", "동의함" in guest.inner_text("#gJoin"), guest.inner_text("#gJoin")[:300])
+        r.check("참여 후 공유 동의 상태가 보인다", "참석자에게 공유 중" in guest.inner_text("#gJoin"), guest.inner_text("#gJoin")[:300])
 
         host.reload(wait_until="networkidle")
         host.wait_for_timeout(700)
@@ -470,13 +480,13 @@ def main():
         # ── 타인 카드 수정 차단
         r.section("7. 소유권 · 접근 제어 (데모)")
         gid = gathering_by_slug(guest, slug)["id"]
-        host_card_id = host.evaluate("(gid) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); return (db.cards[gid]||[])[0].id; }", gid)
+        host_card_id = host.evaluate("(gid) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v4')); return (db.cards[gid]||[])[0].id; }", gid)
         res = guest.evaluate("""async ([gid, cid]) => {
             const out = {};
             try { await TasteCardStore.deleteCard(gid, cid); out.deleted = true; }
             catch (e) { out.deleteError = e.message; }
             const mine = await TasteCardStore.saveCard(gid, {nameKo:'게스트2', likes:['한식']}, {consent:true});
-            const db = JSON.parse(localStorage.getItem('tastecard.demo.v3'));
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4'));
             out.cards = (db.cards[gid]||[]).map(c => c.name_ko);
             out.mineOwner = mine.owner_id;
             out.hostOwned = (db.cards[gid]||[]).filter(c => c.id === cid)[0];
@@ -519,9 +529,9 @@ def main():
 
         res = guest.evaluate("""async (gid) => {
             const me = sessionStorage.getItem('tastecard.client');
-            const db = JSON.parse(localStorage.getItem('tastecard.demo.v3'));
-            db.events = (db.events || []).filter(e => e.subject !== me);
-            localStorage.setItem('tastecard.demo.v3', JSON.stringify(db));
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4'));
+            db.events = (db.events || []).filter(e => e.subject !== ('user:' + me));
+            localStorage.setItem('tastecard.demo.v4', JSON.stringify(db));
             let ok = 0, lastErr = '';
             for (let i=0;i<12;i++) {
                 try { await TasteCardStore.saveCard(gid, {nameKo:'레이트'+i}, {consent:true}); ok++; } catch(e){ lastErr = e.message; }
@@ -538,37 +548,37 @@ def main():
         r.section("9. 개인정보 공유 동의 · 철회 (데모)")
         host.reload(wait_until="networkidle")
         host.wait_for_timeout(600)
-        r.check("방장 카드에도 공유 동의 상태가 표시된다", "공유 동의" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
+        r.check("방장 카드에도 공유 동의 상태가 표시된다", "참석자에게 공유 중" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
 
         before = guest.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '김지현'); return h ? {contact: h.contact, allergies: h.allergies, redacted: h.redacted} : null; }", gid)
         r.check("동의한 방장의 연락처·알레르기가 게스트에게 보인다", before and before["contact"] == "host@example.com" and "갑각류" in before["allergies"], json.dumps(before, ensure_ascii=False))
 
-        host.click('[data-act="revoke"]')
+        host.click('[data-act="card-off"]')
         host.wait_for_timeout(250)
-        r.check("동의 철회는 확인 모달을 띄운다", host.locator("#confirmYes").count() == 1)
+        r.check("기본 공유 철회는 확인 모달을 띄운다", host.locator("#confirmYes").count() == 1)
         host.click("#confirmYes")
         host.wait_for_timeout(900)
-        r.check("철회 후 상태 문구가 바뀐다", "철회됨" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
+        r.check("철회 후 상태 문구가 바뀐다", "공유 철회됨" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
         after = guest.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '김지현'); return h ? {contact: h.contact, allergies: h.allergies, redacted: h.redacted} : null; }", gid)
-        r.check("철회하면 게스트에게 연락처·알레르기가 빈 값", after and after["contact"] == "" and after["allergies"] == [], json.dumps(after, ensure_ascii=False))
+        r.check("기본 공유를 철회하면 게스트에게 카드 자체가 사라진다", after is None, json.dumps(after, ensure_ascii=False))
         own = host.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '김지현'); return {contact: h.contact, allergies: h.allergies}; }", gid)
         r.check("철회해도 내 카드 내용은 지워지지 않는다", own["contact"] == "host@example.com" and "갑각류" in own["allergies"], json.dumps(own, ensure_ascii=False))
 
         rev = host.evaluate("async (gid) => { try { await TasteCardStore.saveCard(gid, {nameKo:'김지현'}, {}); return 'ok'; } catch(e){ return e.message; } }", gid)
         r.check("동의를 철회한 뒤에는 동의 없이 카드를 저장할 수 없다", "동의" in rev, rev)
 
-        host.click('[data-act="consent"]')
+        host.click('[data-act="card-on"]')
         host.wait_for_timeout(900)
-        r.check("다시 동의할 수 있다", "동의함" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
+        r.check("다시 동의할 수 있다", "참석자에게 공유 중" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
 
         # ── 초대 링크 재발급 · 참석자 내보내기 · 탈퇴
         r.section("9b. 초대 링크 재발급 · 참석자 내보내기 · 탈퇴 (데모)")
-        old_token = gathering_by_slug(host, slug)["invite_token"]
+        old_token = gathering_by_slug(host, slug)["invite"]["token"]
         host.click("#gRotate")
         host.wait_for_timeout(250)
         host.click("#confirmYes")
         host.wait_for_timeout(900)
-        new_token = gathering_by_slug(host, slug)["invite_token"]
+        new_token = gathering_by_slug(host, slug)["invite"]["token"]
         r.check("초대 토큰이 재발급된다", new_token and new_token != old_token, new_token)
         r.check("화면의 초대 링크도 새 토큰으로 바뀐다", new_token in host.inner_text("#gInviteUrl"), host.inner_text("#gInviteUrl"))
 
@@ -597,6 +607,8 @@ def main():
         r.check("내보낸 참석자는 멤버에서 빠진다", guest_id not in (g_now.get("members") or []), json.dumps(g_now.get("members")))
         cards_now = db["cards"].get(g_now["id"]) or []
         r.check("내보낸 참석자의 카드도 삭제된다", not any(c.get("owner_id") == guest_id for c in cards_now), json.dumps([c.get("name_ko") for c in cards_now], ensure_ascii=False))
+        guest.wait_for_timeout(1300)
+        r.check("강제 퇴장이 열려 있던 화면에도 즉시 반영된다", "볼 수 없습니다" in guest.inner_text("#gatheringRoot"), guest.inner_text("#gatheringRoot")[:200])
         guest.reload(wait_until="networkidle")
         guest.wait_for_timeout(600)
         kicked_text = guest.inner_text("#gatheringRoot")
@@ -607,7 +619,8 @@ def main():
         r.check("내보내진 사람에게는 재입장 불가 안내가 나온다",
                 "재입장할 수 없습니다" in kicked_text and "차단" in kicked_text, kicked_text[:200])
 
-        # 본인 탈퇴
+        # 본인 탈퇴 (강제 퇴장 때 토큰도 재발급되므로 현재 토큰을 다시 읽습니다)
+        new_token = gathering_by_slug(host, slug)["invite"]["token"]
         p_left, _ = open_page(ctx4, "#g/" + slug + "?t=" + new_token)
         p_left.wait_for_selector("#joinFormHost", timeout=8000)
         p_left.click("#joinFormHost .consent-check")
@@ -662,7 +675,7 @@ def main():
         hb.click("#confirmYes")
         hb.wait_for_timeout(1000)
 
-        bandb = hb.evaluate("(s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); return {bans: g.bans||{}}; }", sban)
+        bandb = hb.evaluate("(s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v4')); const g=Object.values(db.gatherings).find(x=>x.slug===s); return {bans: g.bans||{}}; }", sban)
         r.check("내보내면 차단 목록에 등록된다", guest_id2 in bandb["bans"], json.dumps(bandb, ensure_ascii=False)[:200])
         r.check("방장 화면에 차단된 참석자 섹션이 나타난다",
                 hb.locator("#gBans").is_visible() and "차단된 참석자" in hb.inner_text("#gBans"), hb.inner_text("#gBans")[:200])
@@ -688,7 +701,7 @@ def main():
         hb.wait_for_timeout(300)
         hb.click("#confirmYes")
         hb.wait_for_timeout(900)
-        tban2 = gathering_by_slug(hb, sban)["invite_token"]
+        tban2 = gathering_by_slug(hb, sban)["invite"]["token"]
         r.check("초대 토큰이 재발급된다", bool(tban2) and tban2 != tban, tban2)
         gb.goto(BASE + "#g/" + sban + "?t=" + tban2, wait_until="networkidle")
         gb.reload(wait_until="networkidle")
@@ -713,7 +726,7 @@ def main():
         lv.wait_for_timeout(300)
         lv.click("#confirmYes")
         lv.wait_for_timeout(900)
-        lvdb = hb.evaluate("(s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); return {bans: g.bans||{}, tok: g.invite_token}; }", sban)
+        lvdb = hb.evaluate("(s) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v4')); const g=Object.values(db.gatherings).find(x=>x.slug===s); return {bans: g.bans||{}, tok: (g.invite||{}).token}; }", sban)
         r.check("자발적 탈퇴는 차단 목록에 남지 않는다", left_id not in lvdb["bans"], json.dumps(list(lvdb["bans"].keys()))[:160])
         lv.goto(BASE + "#g/" + sban + "?t=" + lvdb["tok"], wait_until="networkidle")
         lv.reload(wait_until="networkidle")
@@ -722,7 +735,7 @@ def main():
         lv.close()
 
         # 게스트/차단된 본인은 해제 불가
-        un_guest = gb.evaluate("async ([s, u]) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v3')); const g=Object.values(db.gatherings).find(x=>x.slug===s); try { await TasteCardStore.unbanMember(g.id, u); return 'ok'; } catch(e) { return e.message; } }", [sban, guest_id2])
+        un_guest = gb.evaluate("async ([s, u]) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v4')); const g=Object.values(db.gatherings).find(x=>x.slug===s); try { await TasteCardStore.unbanMember(g.id, u); return 'ok'; } catch(e) { return e.message; } }", [sban, guest_id2])
         r.check("게스트(차단된 본인)는 차단을 해제할 수 없다", "방장만" in str(un_guest), str(un_guest))
 
         # 방장이 화면에서 차단 해제
@@ -957,37 +970,55 @@ def main():
         def boot_stub(p_, tag):
             p_.goto(BASE + "?supabase=" + tag, wait_until="domcontentloaded")
             p_.evaluate("""() => {
-                window.TASTECARD_CONFIG = Object.assign({}, window.TASTECARD_CONFIG, {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon-key'});
+                window.TASTECARD_CONFIG = Object.assign({}, window.TASTECARD_CONFIG, {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon-key', SUPABASE_SDK_INTEGRITY:''});
                 document.querySelectorAll('script[src="storage.js"], script[src="app.js"]').forEach(s => s.remove());
             }""")
             p_.add_script_tag(url=BASE.replace("index.html", "storage.js"))
             p_.wait_for_timeout(300)
 
-        # (1) 세션 없음 → signInAnonymously
+        # (1) 지연 인증 — init 만으로는 계정을 만들지 않는다
         p8, e8 = stub_page()
         boot_stub(p8, "stub")
         res = p8.evaluate("async () => { const r = await TasteCardStore.init(); return {r, sess: TasteCardStore.session(), calls: window.__calls}; }")
-        r.check("supabase 모드에서 익명 로그인이 백그라운드로 실행된다",
-                ["auth.signInAnonymously"] in res["calls"] and res["r"]["userId"] == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", json.dumps(res, ensure_ascii=False)[:300])
-        r.check("로그인 화면 없이 init 만으로 세션이 준비된다", res["r"]["ok"] is True and res["sess"]["anonymous"] is True)
+        r.check("supabase 모드에서 init 만으로는 익명 로그인하지 않는다(지연 인증)",
+                ["auth.signInAnonymously"] not in res["calls"] and res["sess"]["userId"] is None, json.dumps(res, ensure_ascii=False)[:300])
+        r.check("랜딩·내 카드 열람은 세션 없이도 동작한다", res["r"]["ok"] is True and res["r"]["lazy"] is True)
         r.check("세션 유지를 위한 옵션이 켜져 있다", p8.evaluate("() => window.__opts && window.__opts.auth.persistSession === true && window.__opts.auth.autoRefreshToken === true"))
         r.check("SDK 버전이 고정되어 있다", p8.evaluate("() => TasteCardStore.sdkUrl") == "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.48.1/dist/umd/supabase.js",
                 p8.evaluate("() => TasteCardStore.sdkUrl"))
 
+        # (1b) 초대 미리보기 — 계정을 만들지 않고 모임 정보만
+        res = p8.evaluate("""async () => {
+            window.__calls.length = 0;
+            window.__cfg.rpc = { tastecard_preview_gathering: { data: { id:'g1', slug:'abc12345', title:'모임', status:'active', max_members:30, member_count:2, needs_join:true } } };
+            const g = await TasteCardStore.previewGathering('abc12345', 'tok');
+            return {g, calls: window.__calls, sess: TasteCardStore.session()};
+        }""")
+        r.check("초대 미리보기는 익명 로그인 없이 RPC 로 모임 정보만 읽는다",
+                ["auth.signInAnonymously"] not in res["calls"] and any(c[0]=="rpc" and c[1]=="tastecard_preview_gathering" for c in res["calls"]),
+                json.dumps(res, ensure_ascii=False)[:300])
+        r.check("미리보기 응답은 참여 전 상태로 표시된다", res["g"]["needs_join"] is True and res["g"]["member_count"] == 2 and res["sess"]["userId"] is None,
+                json.dumps(res, ensure_ascii=False)[:300])
+
         # (2) 카드 저장은 RPC 로만 + p_consent
         res = p8.evaluate("""async () => {
+            window.__calls.length = 0;
             window.__cfg.rpc = { tastecard_save_card: { data: { id:'c1', gathering_id:'g1', owner_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name_ko:'김지현', likes:['한식'], drink_preferences:['와인'], allergies:['땅콩'], schema_version:2, theme:'ivory' } } };
             const saved = await TasteCardStore.saveCard('g1', {nameKo:'김지현', likes:['한식'], drinkPrefs:['와인'], allergies:['땅콩']}, {consent:true});
             const calls = window.__calls.filter(c => c[0] !== 'auth.getSession');
-            return {saved, calls};
+            return {saved, calls, sess: TasteCardStore.session()};
         }""")
+        r.check("인증이 필요한 저장 시점에 익명 로그인이 실행된다",
+                any(x[0] == "auth.signInAnonymously" for x in res["calls"]) and res["sess"]["userId"] == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", json.dumps(res["calls"], ensure_ascii=False)[:300])
         rpc_calls = [x for x in res["calls"] if x[0] == "rpc"]
         from_calls = [x for x in res["calls"] if x[0] == "from"]
         r.check("카드 저장이 tastecard_save_card RPC 로 나간다",
                 len(rpc_calls) == 1 and rpc_calls[0][1] == "tastecard_save_card", json.dumps(rpc_calls, ensure_ascii=False)[:300])
         args = rpc_calls[0][2]
-        r.check("RPC 인자는 p_gathering/p_payload/p_consent", set(args.keys()) == {"p_gathering", "p_payload", "p_consent"}, json.dumps(list(args.keys())))
+        r.check("RPC 인자는 기본·연락처·알레르기 동의를 모두 전달한다",
+                set(args.keys()) == {"p_gathering", "p_payload", "p_consent", "p_contact_consent", "p_allergy_consent"}, json.dumps(list(args.keys())))
         r.check("동의값이 p_consent=true 로 전달된다", args["p_consent"] is True)
+        r.check("연락처·알레르기 동의 기본값은 null(기존 값 유지)", args["p_contact_consent"] is None and args["p_allergy_consent"] is None, json.dumps(args, ensure_ascii=False)[:300])
         r.check("payload 에 drink_preferences/allergy 필드 포함",
                 args["p_payload"]["drink_preferences"] == ["와인"] and args["p_payload"]["allergies"] == ["땅콩"] and args["p_payload"]["no_alcohol"] is False and args["p_payload"]["allergy_none"] is False,
                 json.dumps(args["p_payload"], ensure_ascii=False)[:300])
@@ -1004,31 +1035,42 @@ def main():
         r.check("동의 없이 저장하면 p_consent=false 로 보내고 서버 거부를 안내",
                 res.get("args", {}).get("p_consent") is False and "동의" in res.get("msg", ""), json.dumps(res, ensure_ascii=False)[:300])
 
-        # (3) 초대 토큰 입장 RPC
+        # (3) 초대 토큰 입장 RPC — 시도 기록 → 입장 2단계
         res = p8.evaluate("""async () => {
             window.__calls.length = 0;
-            window.__cfg.rpc = { tastecard_join_gathering: { data: { id:'g1', slug:'abc12345', title:'모임', invite_token:'tok', status:'active', role:'guest', max_members:30, consent_shared:true } } };
-            const g = await TasteCardStore.joinGathering('abc12345', 'tok', true);
+            window.__cfg.rpc = {
+              tastecard_begin_join_attempt: { data: { attempt_id:'11111111-1111-4111-8111-111111111111', expires_at:'2026-12-15T00:05:00Z' } },
+              tastecard_join_gathering: { data: { id:'g1', slug:'abc12345', title:'모임', status:'active', role:'guest', max_members:30, consent_shared:true, consent_contact:true } }
+            };
+            const g = await TasteCardStore.joinGathering('abc12345', 'tok', {shared:true, contact:true, allergy:false});
             return {g, calls: window.__calls};
         }""")
-        jc = [x for x in res["calls"] if x[0] == "rpc"][0]
-        r.check("입장은 tastecard_join_gathering(p_slug,p_invite_token,p_consent) RPC",
-                jc[1] == "tastecard_join_gathering" and jc[2]["p_slug"] == "abc12345" and jc[2]["p_invite_token"] == "tok" and jc[2]["p_consent"] is True,
-                json.dumps(jc, ensure_ascii=False)[:200])
+        rpc_all = [x for x in res["calls"] if x[0] == "rpc"]
+        jc = [x for x in rpc_all if x[1] == "tastecard_join_gathering"][0]
+        r.check("입장 전에 tastecard_begin_join_attempt 로 시도를 기록한다",
+                rpc_all[0][1] == "tastecard_begin_join_attempt" and rpc_all[0][2] == {"p_slug": "abc12345"}, json.dumps(rpc_all, ensure_ascii=False)[:300])
+        r.check("입장은 tastecard_join_gathering 에 시도 ID와 동의를 전달한다",
+                jc[2]["p_slug"] == "abc12345" and jc[2]["p_invite_token"] == "tok" and jc[2]["p_consent"] is True
+                and jc[2]["p_contact_consent"] is True and jc[2]["p_allergy_consent"] is False
+                and jc[2]["p_attempt_id"] == "11111111-1111-4111-8111-111111111111",
+                json.dumps(jc, ensure_ascii=False)[:300])
 
         # (4) 목록은 cards_view 에서
         res = p8.evaluate("""async () => {
             window.__calls.length = 0;
-            window.__cfg.select = { cards_view: { data: [{id:'c1', gathering_id:'g1', owner_id:'aaaa', name_ko:'김지현', contact:'', allergies:[], allergy_none:false, likes:['한식'], consent_shared:false}], error:null } };
+            window.__cfg.select = { cards_view: { data: [{id:'c1', gathering_id:'g1', owner_id:'aaaa', name_ko:'김지현', contact:'', allergies:[], allergy_none:false, allergy_state:'private', contact_shared:false, allergy_shared:false, owner_consent_shared:false, owner_consent_contact:false, owner_consent_allergy:false, likes:['한식']}], error:null } };
             const cards = await TasteCardStore.listCards('g1');
             return {cards, froms: window.__calls.filter(c=>c[0]==='from').map(c=>c[1])};
         }""")
         r.check("카드 목록은 cards_view(동의 범위가 적용된 뷰)에서 읽는다", res["froms"] == ["cards_view"], str(res["froms"]))
-        r.check("뷰 응답이 카드 객체로 매핑된다", res["cards"][0]["nameKo"] == "김지현" and res["cards"][0]["consent_shared"] is False)
+        r.check("뷰 응답이 카드 객체로 매핑된다", res["cards"][0]["nameKo"] == "김지현" and res["cards"][0]["ownerConsentShared"] is False and res["cards"][0]["allergyState"] == "private")
 
         # (5) 오류 매핑
         res = p8.evaluate("""async () => {
-            window.__cfg.rpc = { tastecard_join_gathering: { error: { message:'nope', code:'42501', hint:'invalid_token' } } };
+            window.__cfg.rpc = {
+              tastecard_begin_join_attempt: { error: { message:'nope', code:'42501', hint:'invalid_token' } },
+              tastecard_join_gathering: { error: { message:'nope', code:'42501', hint:'invalid_token' } }
+            };
             try { await TasteCardStore.joinGathering('abc12345','bad',true); return 'ok'; } catch(e){ return e.message; }
         }""")
         r.check("서버 hint(invalid_token)가 한국어 안내로 매핑", "초대 코드가 올바르지 않습니다" in res, res)
@@ -1105,6 +1147,17 @@ def main():
         }""")
         r.check("강제 퇴장의 not_host 오류가 사용자 문구로 매핑", "방장만" in res, res)
 
+        # (6c) 오류 문구 숨김 · Realtime/폴링 동기화
+        res = p8.evaluate("""async () => {
+            window.__cfg.rpc = { tastecard_save_card: { error: { message:'duplicate key value violates unique constraint "cards_gathering_owner_key"', code:'23505', hint:'' } } };
+            try { await TasteCardStore.saveCard('g1',{nameKo:'x'},{consent:true}); return 'ok'; }
+            catch(e){ return e.message; }
+        }""")
+        r.check("내부 DB 오류 문구는 사용자에게 노출되지 않는다", "duplicate key" not in res and "처리하지 못했습니다" in res, res)
+        sub = p8.evaluate("() => TasteCardStore.subscribe.toString()")
+        r.check("Realtime 은 cards 변경만 구독한다(민감정보 테이블 미구독)", "table: 'cards'" in sub and "card_private" not in sub and "card_contact" not in sub, sub[:300])
+        r.check("탭 복귀·온라인·주기 재조회로 서버 상태를 다시 읽는다", "visibilitychange" in sub and "online" in sub and "20000" in sub, sub[:300])
+
         # (7) 만료 정리는 브라우저에서 호출하지 않는다
         res = p8.evaluate("""async () => { try { await TasteCardStore.cleanupExpired(); return 'ok'; } catch(e){ return e.message; } }""")
         r.check("만료 정리는 브라우저에서 실행되지 않는다(service_role 전용)", "서버" in res, res)
@@ -1117,13 +1170,18 @@ def main():
             localStorage.removeItem('tastecard.auth.lock');
             localStorage.setItem('__sb_signin_count', '0');
             localStorage.setItem('tastecard.auth.uid', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
-            window.TASTECARD_CONFIG = Object.assign({}, window.TASTECARD_CONFIG, {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon-key'});
+            window.TASTECARD_CONFIG = Object.assign({}, window.TASTECARD_CONFIG, {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon-key', SUPABASE_SDK_INTEGRITY:''});
             document.querySelectorAll('script[src="storage.js"], script[src="app.js"]').forEach(s => s.remove());
         }""")
         p9.add_script_tag(url=BASE.replace("index.html", "storage.js"))
         p9.wait_for_timeout(250)
-        res = p9.evaluate("async () => { const r = await TasteCardStore.init(); return r; }")
-        r.check("익명 세션이 바뀌면 sessionLost 로 표시", res.get("lost") is True, json.dumps(res, ensure_ascii=False))
+        res = p9.evaluate("""async () => {
+            const r = await TasteCardStore.init();
+            window.__cfg.rpc = { tastecard_save_card: { data: { id:'c1', gathering_id:'g1', owner_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name_ko:'x' } } };
+            await TasteCardStore.saveCard('g1', {nameKo:'x'}, {consent:true});
+            return {r, sess: TasteCardStore.session()};
+        }""")
+        r.check("익명 세션이 바뀌면 sessionLost 로 표시", res.get("sess", {}).get("lost") is True, json.dumps(res, ensure_ascii=False)[:300])
 
         res = p9.evaluate("""async () => {
             window.__calls.length = 0;
@@ -1144,12 +1202,12 @@ def main():
         boot_stub(pA, "tabs")
         pA.evaluate("() => { localStorage.removeItem('__sb_session'); localStorage.removeItem('tastecard.auth.lock'); localStorage.setItem('__sb_signin_count','0'); localStorage.removeItem('tastecard.auth.uid'); }")
         boot_stub(pB, "tabs")
-        pA.evaluate("() => { window.__p = TasteCardStore.init(); }")
-        pB.evaluate("() => { window.__p = TasteCardStore.init(); }")
-        rA = pA.evaluate("async () => await window.__p")
-        rB = pB.evaluate("async () => await window.__p")
+        pA.evaluate("() => { window.__p = TasteCardStore.init().then(() => { window.__cfg.rpc = { tastecard_begin_join_attempt: { data: { attempt_id:'11111111-1111-4111-8111-111111111111' } } }; return TasteCardStore.beginJoinAttempt('tabs'); }); }")
+        pB.evaluate("() => { window.__p = TasteCardStore.init().then(() => { window.__cfg.rpc = { tastecard_begin_join_attempt: { data: { attempt_id:'11111111-1111-4111-8111-111111111111' } } }; return TasteCardStore.beginJoinAttempt('tabs'); }); }")
+        rA = pA.evaluate("async () => { await window.__p; return TasteCardStore.session(); }")
+        rB = pB.evaluate("async () => { await window.__p; return TasteCardStore.session(); }")
         count = pA.evaluate("() => Number(localStorage.getItem('__sb_signin_count') || 0)")
-        r.check("두 탭이 동시에 켜져도 익명 로그인은 한 번만 실행된다", count == 1, f"signin={count} A={rA} B={rB}")
+        r.check("두 탭이 동시에 인증이 필요해져도 익명 로그인은 한 번만 실행된다", count == 1, f"signin={count} A={rA} B={rB}")
         r.check("두 탭이 같은 익명 사용자로 이어진다", rA.get("userId") == rB.get("userId") and rA.get("userId") == "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", json.dumps([rA, rB], ensure_ascii=False)[:300])
         c_multi.close()
 
@@ -1162,17 +1220,171 @@ def main():
         p10.route("**/supabase.js", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
         p10.route("**/jsdelivr.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
         p10.route("**/config.js", lambda route: route.fulfill(status=200, content_type="application/javascript",
-            body="window.TASTECARD_CONFIG = {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon', CITY:'SEOUL', SAMPLE_CARD:{nameKo:'류선재', likes:['프렌치'], drinkPrefs:['와인'], allergyNone:true}};"))
+            body="window.TASTECARD_CONFIG = {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon', SUPABASE_SDK_INTEGRITY:'', CITY:'SEOUL', SAMPLE_CARD:{nameKo:'류선재', likes:['프렌치'], drinkPrefs:['와인'], allergyNone:true}};"))
         p10.goto(BASE, wait_until="networkidle")
         p10.wait_for_timeout(1200)
         notice = p10.inner_text("#sessionNotice") if p10.locator("#sessionNotice").count() else ""
-        r.check("익명 세션이 유실되면 안내 배너가 뜬다", "익명 세션이 새로 시작" in notice, notice[:160])
+        r.check("익명 세션이 유실되면 안내 배너가 뜬다", "익명 세션" in notice and "초기화" in notice, notice[:160])
         r.check("세션 유실 안내에 '수정 불가·링크 복사 백업' 문구가 있다", "수정" in notice and "링크 복사" in notice, notice[:200])
         p10.screenshot(path=os.path.join(SHOTS, "session-lost-banner.png"))
         p10.click(".notice-close")
         p10.wait_for_timeout(200)
         r.check("안내 배너를 닫을 수 있다", p10.locator("#sessionNotice").is_hidden())
         c3.close()
+
+        # ──────────────────────────────────────────────
+        r.section("14. v2.3 개인정보 고도화 — 분리 동의·외부 재공유·안내")
+        ctx9 = browser.new_context(viewport={"width": 1440, "height": 1000})
+        h9, e9b = open_page(ctx9, "#/new")
+        fill_card(h9, "호스트9")
+        h9.click(".back-details > summary")
+        h9.wait_for_timeout(150)
+        h9.fill('[data-field="contact"]', "host9@example.com")
+        h9.click('button[type="submit"]')
+        h9.wait_for_timeout(300)
+        h9.goto(BASE + "#/host", wait_until="networkidle")
+        h9.fill("#hostTitle", "v2.3 개인정보 모임")
+        h9.check("#hostConsent", force=True)
+        h9.check("#hostContactConsent", force=True)
+        h9.check("#hostAllergyConsent", force=True)
+        h9.click('#hostForm button[type="submit"]')
+        h9.wait_for_selector(".g-title", timeout=8000)
+        h9.wait_for_timeout(500)
+        slug9 = h9.url.split("#g/")[1].split("?")[0]
+        g9 = gathering_by_slug(h9, slug9)
+        gid9, tok9 = g9["id"], g9["invite"]["token"]
+        host_card_json = h9.evaluate("() => localStorage.getItem('tastecard.mycard.v1')")
+        h9.evaluate("() => localStorage.removeItem('tastecard.mycard.v1')")
+
+        g9p = ctx9.new_page()
+        g9p.on("pageerror", lambda e: e9b.append(str(e)[:160]))
+        g9p.goto(BASE + "#g/" + slug9 + "?t=" + tok9, wait_until="networkidle")
+        g9p.wait_for_selector("#joinFormHost", timeout=8000)
+        g9p.wait_for_timeout(800)
+        g9p.fill('[data-field="nameKo"]', "게스트9")
+        g9p.locator("#joinFormHost").get_by_text("더 채우기", exact=False).click()
+        g9p.wait_for_timeout(200)
+        g9p.locator("#joinFormHost").get_by_text("뒷면 정보 추가", exact=False).click()
+        g9p.wait_for_timeout(250)
+        g9p.fill('[data-field="contact"]', "guest9@example.com")
+        box9 = g9p.locator('[data-tags="allergies"] [data-tag-input]')
+        box9.click(); box9.type("새우"); box9.press("Enter")
+        g9p.check("#consentShare", force=True)
+        g9p.check("#consentContact", force=True)   # 연락처만 동의, 알레르기는 비공개
+        g9p.click('#joinFormHost button[type="submit"]')
+        g9p.wait_for_timeout(900)
+        r.check("게스트 참여 후 주소창에서 초대 토큰이 사라진다", "?t=" not in g9p.url, g9p.url)
+        r.check("게스트 화면에는 초대 링크 패널이 없다", g9p.locator(".invite-panel").count() == 0)
+        r.check("참여 후 연락처·알레르기 동의 상태를 따로 관리할 수 있다", g9p.locator(".consent-row").count() == 3)
+        h9.evaluate("(v) => localStorage.setItem('tastecard.mycard.v1', v)", host_card_json)
+        h9.reload(wait_until="networkidle")
+        h9.wait_for_timeout(900)
+
+        member_txt = h9.inner_text("#gMemberList")
+        r.check("방장 화면에 연락처 공유·알레르기 비공개가 구분되어 보인다", "연락처 공유" in member_txt and "알레르기 비공개" in member_txt, member_txt[:300])
+        seen9 = h9.evaluate("""async (gid) => {
+            const cs = await TasteCardStore.listCards(gid);
+            const g = cs.find(c => c.nameKo === '게스트9');
+            const h = cs.find(c => c.nameKo === '호스트9');
+            return {guest: g ? {contact:g.contact, allergies:g.allergies, state:g.allergyState} : null,
+                    host: h ? {contact:h.contact, allergies:h.allergies} : null};
+        }""", gid9)
+        r.check("연락처에 동의한 게스트의 연락처는 방장에게 보인다", seen9["guest"] and seen9["guest"]["contact"] == "guest9@example.com", json.dumps(seen9, ensure_ascii=False)[:300])
+        r.check("알레르기에 동의하지 않은 게스트의 알레르기는 비공개", seen9["guest"] and seen9["guest"]["allergies"] == [] and seen9["guest"]["state"] == "private", json.dumps(seen9, ensure_ascii=False)[:300])
+        dash9 = h9.inner_text("#gDash")
+        r.check("비공개 알레르기는 통계에 넣지 않고 ‘비공개’로 센다", "비공개" in dash9 and "새우" not in dash9, dash9[:400])
+
+        g9p.click('[data-act="allergy-on"]')
+        g9p.wait_for_timeout(800)
+        h9.reload(wait_until="networkidle")
+        h9.wait_for_timeout(900)
+        seen9b = h9.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const g = cs.find(c => c.nameKo === '게스트9'); return g ? {allergies:g.allergies, state:g.allergyState} : null; }", gid9)
+        r.check("알레르기 공유로 바꾸면 방장에게 즉시 보인다", seen9b and seen9b["allergies"] == ["새우"] and seen9b["state"] == "listed", json.dumps(seen9b, ensure_ascii=False))
+        r.check("알레르기 동의 후 통계에 포함된다", "새우" in h9.inner_text("#gDash"), h9.inner_text("#gDash")[:300])
+
+        g9p.click('[data-act="allergy-off"]')
+        g9p.wait_for_timeout(700)
+        h9.reload(wait_until="networkidle")
+        h9.wait_for_timeout(900)
+        seen9c = h9.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const g = cs.find(c => c.nameKo === '게스트9'); return g ? {contact:g.contact, allergies:g.allergies} : null; }", gid9)
+        r.check("알레르기만 철회해도 연락처 공유는 유지된다", seen9c and seen9c["contact"] == "guest9@example.com" and seen9c["allergies"] == [], json.dumps(seen9c, ensure_ascii=False))
+
+        h9.locator('.mini-card[aria-label*="게스트9"]').first.click()
+        h9.wait_for_timeout(250)
+        modal9 = h9.inner_text("#modalContent")
+        r.check("타인 카드 모달에는 PNG·링크 내보내기가 없다", "PNG 저장" not in modal9 and "카드 링크 복사" not in modal9, modal9[:250])
+        r.check("타인 카드는 보기만 가능하다고 안내한다", "내보낼 수 없습니다" in modal9, modal9[:250])
+        h9.click("#modal .modal-close")
+        h9.wait_for_timeout(150)
+
+        summary9 = h9.evaluate("""async (gid) => {
+            const cs = await TasteCardStore.listCards(gid);
+            const txt = TasteCardCore.summaryText({title:'v2.3 개인정보 모임'}, cs);
+            const allergy = TasteCardCore.allergyNoticeText({title:'v2.3 개인정보 모임'}, cs);
+            return {txt, allergy};
+        }""", gid9)
+        r.check("모임 요약에 참석자 이름+알레르기 조합이 없다", "게스트9" not in summary9["txt"] and "호스트9" not in summary9["txt"], summary9["txt"][:300])
+        r.check("모임 요약에 초대 링크가 기본 포함되지 않는다", "http" not in summary9["txt"] and tok9 not in summary9["txt"], summary9["txt"][:300])
+        r.check("알레르기 안내 문구에도 개인 이름이 없다", "게스트9" not in summary9["allergy"] and "호스트9" not in summary9["allergy"], summary9["allergy"][:300])
+        h9.click('[data-act="allergySummary"]')
+        h9.wait_for_timeout(200)
+        r.check("알레르기 외부 공유는 별도 확인을 받는다", "외부" in h9.inner_text("#modalContent") and h9.locator("#confirmYes").count() == 1, h9.inner_text("#modalContent")[:250])
+        h9.click("#modal .modal-close")
+
+        h9.click("#privacyLink")
+        h9.wait_for_timeout(200)
+        privacy9 = h9.inner_text("#modalContent")
+        r.check("개인정보 안내에 보관기간·삭제 방법·문의처 구조가 있다", "30일" in privacy9 and "삭제" in privacy9 and "문의" in privacy9, privacy9[:400])
+        r.check("개인정보 안내에 정책 버전이 표시된다", "2026-12-v2.3" in privacy9, privacy9[:300])
+        h9.click("#modal .modal-close")
+
+        h9.goto(BASE + "#/new", wait_until="networkidle")
+        h9.wait_for_timeout(250)
+        h9.click(".back-details > summary")
+        h9.fill('[data-field="contact"]', "draft@example.com")
+        boxd = h9.locator('[data-tags="allergies"] [data-tag-input]')
+        boxd.click(); boxd.type("초안알레르기"); boxd.press("Enter")
+        h9.wait_for_timeout(400)
+        draft = h9.evaluate("() => JSON.parse(localStorage.getItem('tastecard.draft.v1') || '{}')")
+        r.check("자동 저장 초안에는 연락처가 남지 않는다", not draft.get("contact"), json.dumps(draft, ensure_ascii=False)[:200])
+        r.check("자동 저장 초안에는 알레르기가 남지 않는다", not draft.get("allergies") and not draft.get("allergy_none"), json.dumps(draft, ensure_ascii=False)[:200])
+
+        dec = h9.evaluate("""() => {
+            const C = window.TasteCardCore;
+            const badType = C.decodeCard(btoa(unescape(encodeURIComponent(JSON.stringify({ko:123, l:['x']})))));
+            const badArray = C.decodeCard(btoa(unescape(encodeURIComponent(JSON.stringify({ko:'x', l:{a:1}})))));
+            const tooLong = C.decodeCard('A'.repeat(20000));
+            const ok = C.decodeCard(btoa(unescape(encodeURIComponent(JSON.stringify({ko:'정상', l:['한식']})))));
+            return {badType, badArray, tooLong, ok: ok && ok.nameKo};
+        }""")
+        r.check("공유 링크의 잘못된 자료형은 거부한다", dec["badType"] is None and dec["badArray"] is None, json.dumps(dec, ensure_ascii=False))
+        r.check("비정상적으로 긴 공유 링크는 거부한다", dec["tooLong"] is None)
+        r.check("정상 공유 링크는 그대로 읽는다", dec["ok"] == "정상")
+
+        meta = h9.evaluate("""() => ({
+            csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content || '',
+            ref: document.querySelector('meta[name="referrer-policy"]')?.content || '',
+            sri: (window.TASTECARD_CONFIG || {}).SUPABASE_SDK_INTEGRITY || ''
+        })""")
+        r.check("CSP 메타가 적용되어 있다", "default-src 'self'" in meta["csp"] and "connect-src" in meta["csp"], meta["csp"][:200])
+        r.check("Referrer-Policy 가 no-referrer", meta["ref"] == "no-referrer", meta["ref"])
+        r.check("외부 SDK 무결성(SRI) 값이 설정되어 있다", meta["sri"].startswith("sha384-"), meta["sri"])
+
+        h9.goto(BASE + "#/me", wait_until="networkidle")
+        h9.wait_for_timeout(250)
+        h9.click("#meClearLocal")
+        h9.wait_for_timeout(200)
+        h9.click("#confirmYes")
+        h9.wait_for_timeout(400)
+        left = h9.evaluate("() => ({my: localStorage.getItem('tastecard.mycard.v1'), draft: localStorage.getItem('tastecard.draft.v1')})")
+        r.check("브라우저에 저장된 카드·초안을 지울 수 있다", not left["my"] and not left["draft"], json.dumps(left))
+
+        h9.evaluate("async (gid) => { await TasteCardStore.closeGathering(gid); }", gid9)
+        h9.wait_for_timeout(500)
+        purged = h9.evaluate("(gid) => { const db=JSON.parse(localStorage.getItem('tastecard.demo.v4')); const cs=db.cards[gid]||[]; return cs.map(c => ({contact:c.contact, allergies:c.allergies, none:c.allergy_none})); }", gid9)
+        r.check("모임 종료 시 민감정보가 데모에서도 삭제된다", all(not x["contact"] and not x["allergies"] and not x["none"] for x in purged), json.dumps(purged, ensure_ascii=False))
+        r.check("v2.3 개인정보 흐름에서 페이지 오류가 없다", len(e9b) == 0, json.dumps(e9b[:5], ensure_ascii=False))
+        ctx9.close()
 
         c.close()
         browser.close()

@@ -1,11 +1,19 @@
 /* ============================================================
-   TasteCard — app  ·  v2
+   TasteCard — app  ·  v2.3
    Vanilla JS · no build step · no framework
    ------------------------------------------------------------
    입력 7항목 : Likes · Avoid · Drink Preference · Allergy ·
                 Dining Note · Into · Regions
    명함 5구획 : LIKES · AVOID · DINING NOTE · INTO · REGIONS
                 (주류는 LIKES 아래, 알레르기는 AVOID 아래에 구분 표기)
+
+   v2.3 개인정보 규칙
+     · 기본 명함 공유 / 연락처 공유 / 알레르기 공유를 따로 받습니다.
+       연락처·알레르기는 선택이며 기본 비공개입니다.
+     · 타인이 만든 명함은 모임방에서 PNG·링크·텍스트로 내보내지 않습니다.
+       내 명함의 민감정보도 명시적으로 고를 때만 공유물에 들어갑니다.
+     · 모임 요약 복사는 이름+알레르기 조합과 초대 링크를 기본으로 뺍니다.
+     · 초대 토큰은 주소창·히스토리에 남기지 않습니다(history.replaceState).
    ============================================================ */
 (function (global) {
   'use strict';
@@ -13,8 +21,13 @@
   var Store = global.TasteCardStore;
   var CONFIG = Object.assign({
     SUPABASE_URL: '', SUPABASE_ANON_KEY: '', PUBLIC_BASE_URL: '',
-    CITY: 'SEOUL', SAMPLE_CARD: null
+    CITY: 'SEOUL', SAMPLE_CARD: null,
+    PRIVACY: { version: '2026-12-v2.3', contact: '', retentionDays: 30, graceDays: 7 }
   }, global.TASTECARD_CONFIG || {});
+  var PRIVACY = Object.assign({
+    version: '2026-12-v2.3', contact: '', retentionDays: 30, graceDays: 7,
+    legalReviewPending: true
+  }, CONFIG.PRIVACY || {});
 
   var CITY = CONFIG.CITY || 'SEOUL';
   var CARD_W = 1080;
@@ -22,7 +35,7 @@
   var CARD_RATIO = CARD_H / CARD_W;
 
   var MAX = { likes: 8, avoids: 8, notes: 5, into: 5, regions: 3, drinks: 4, allergies: 6 };
-  var CONSENT_VERSION = (Store && Store.consentVersion) || '2026-12-v2.1';
+  var CONSENT_VERSION = (Store && Store.consentVersion) || '2026-12-v2.3';
   var NON_ALCOHOL_LABEL = '논알코올';
 
   var PRESETS = {
@@ -66,6 +79,8 @@
     shareCard: null,
     joined: false,
     consent: false,
+    inviteToken: null,
+    myConsent: null,
     session: { userId: null, lost: false }
   };
 
@@ -176,10 +191,12 @@
   /**
    * 공유용 옵션 — 연락처·알레르기는 기본으로 빠집니다.
    * opts.includeContact / opts.includeAllergies 를 true 로 줘야 들어갑니다.
+   * 타인 카드(foreign)는 어떤 옵션으로도 민감정보를 넣지 않습니다.
    */
   function shareOptions(opts) {
     opts = opts || {};
-    return { includeContact: !!opts.includeContact, includeAllergies: !!opts.includeAllergies };
+    if (opts.foreign) return { includeContact: false, includeAllergies: false, foreign: true };
+    return { includeContact: !!opts.includeContact, includeAllergies: !!opts.includeAllergies, foreign: false };
   }
 
   /** 민감정보를 옵션에 따라 비운 사본을 만듭니다(원본은 그대로). */
@@ -210,8 +227,35 @@
 
   function decodeCard(payload) {
     try {
-      var raw = JSON.parse(b64urlDecode(payload));
-      if (!raw || typeof raw !== 'object') return null;
+      // 길이 제한 — 비정상적으로 큰 공유 링크는 읽지 않습니다.
+      if (typeof payload !== 'string' || payload.length < 2 || payload.length > 16384) return null;
+      var decoded = b64urlDecode(payload);
+      if (decoded.length > 12288) return null;
+      var raw = JSON.parse(decoded);
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+      // 자료형 검증 — 문자열/문자열 배열만 받습니다.
+      var stringKeys = ['ko', 'en', 'o', 'c', 'name_ko', 'name_en', 'role', 'contact'];
+      var arrayKeys = ['l', 'x', 'n', 'i', 'r', 'dp', 'al', 'likes', 'avoids', 'notes', 'into', 'regions', 'drinkPrefs', 'allergies'];
+      var flagKeys = ['na', 'an', 'noAlcohol', 'allergyNone'];
+      var k;
+      for (k = 0; k < stringKeys.length; k++) {
+        if (raw[stringKeys[k]] !== undefined && typeof raw[stringKeys[k]] !== 'string') return null;
+      }
+      for (k = 0; k < arrayKeys.length; k++) {
+        var v = raw[arrayKeys[k]];
+        if (v === undefined) continue;
+        if (!Array.isArray(v) || v.length > 20) return null;
+        for (var j = 0; j < v.length; j++) {
+          if (typeof v[j] !== 'string' || v[j].length > 200) return null;
+        }
+      }
+      for (k = 0; k < flagKeys.length; k++) {
+        var f = raw[flagKeys[k]];
+        if (f !== undefined && f !== true && f !== false && f !== 0 && f !== 1) return null;
+      }
+      if (raw.t !== undefined && raw.t !== 'o' && raw.t !== 'i') return null;
+
       var card = normCard(raw);
       if (!card.nameKo && !card.nameEn) return null;
       return card;
@@ -232,10 +276,12 @@
     return baseUrl() + '/#card=' + encodeCard(card, opts);
   }
 
-  function gatheringUrl(g) {
+  function gatheringUrl(g, token) {
     var slug = typeof g === 'string' ? g : (g && g.slug);
-    var token = (g && typeof g === 'object') ? (g.invite_token || '') : '';
-    return baseUrl() + '/#g/' + slug + (token ? ('?t=' + token) : '');
+    var tk = (token !== undefined && token !== null)
+      ? token
+      : ((g && typeof g === 'object') ? (g.invite_token || '') : '');
+    return baseUrl() + '/#g/' + slug + (tk ? ('?t=' + tk) : '');
   }
 
   /** 초대 코드 입력 — URL 전체 / slug?t=토큰 / slug:토큰 / slug 만 */
@@ -849,6 +895,61 @@
       '</div>';
   }
 
+  /** v2.3 공개 범위 — 기본 명함은 필수, 연락처·알레르기는 각각 선택(기본 비공개). */
+  function consentBoxesHTML(compact) {
+    return '<div class="consent-box" data-consent-group>' +
+        '<label class="consent-check">' +
+          '<input type="checkbox" id="consentShare" data-consent="shared" data-consent-required>' +
+          '<span class="consent-track" aria-hidden="true"></span>' +
+          '<span class="consent-copy"><b>기본 명함 공유에 동의합니다 <span class="req">*</span></b>' +
+            '<span>이 모임방에 참여한 사람은 내 이름과 취향(좋아하는 음식 · 못 먹는 음식 · 주류 · 식사 메모 · 관심사 · 지역)을 볼 수 있습니다. 참여와 카드 저장에 필요합니다.</span>' +
+          '</span>' +
+        '</label>' +
+        '<label class="consent-check consent-check-optional">' +
+          '<input type="checkbox" id="consentContact" data-consent="contact">' +
+          '<span class="consent-track" aria-hidden="true"></span>' +
+          '<span class="consent-copy"><b>연락처 공유 <span class="opt">선택 · 기본 비공개</span></b>' +
+            '<span>동의해야만 참석자가 내 연락처(뒷면)를 볼 수 있습니다. 동의하지 않아도 모임에 참여하고 명함을 만들 수 있습니다.</span>' +
+          '</span>' +
+        '</label>' +
+        '<label class="consent-check consent-check-optional">' +
+          '<input type="checkbox" id="consentAllergy" data-consent="allergy">' +
+          '<span class="consent-track" aria-hidden="true"></span>' +
+          '<span class="consent-copy"><b>알레르기 공유 <span class="opt">선택 · 기본 비공개</span></b>' +
+            '<span>동의해야만 참석자가 내 알레르기를 보고 모임 알레르기 통계에 포함됩니다. 동의하지 않아도 참여할 수 있고, ‘미입력’과 ‘비공개’는 구분됩니다.</span>' +
+          '</span>' +
+        '</label>' +
+        '<p class="privacy-mini">동의는 언제든 철회할 수 있고, 철회하면 참석자 화면에서 즉시 사라집니다. 이미 복사·저장되어 외부로 전달될 수 있는 이미지나 링크까지 회수할 수는 없습니다. ' +
+          '<button class="link-btn" type="button" data-privacy>개인정보 안내</button></p>' +
+      '</div>';
+  }
+
+  function privacyNoticeText() {
+    var contact = PRIVACY.contact
+      ? PRIVACY.contact
+      : '운영자 문의처가 아직 설정되지 않았습니다(config.js PRIVACY.contact).';
+    return '' +
+      '<h3>무엇을 모으나요</h3>' +
+      '<p>이름·취향·(선택) 연락처·(선택) 알레르기만 모임방 단위로 저장합니다. 회원가입이나 이메일 수집은 없습니다.</p>' +
+      '<h3>누가 볼 수 있나요</h3>' +
+      '<p>같은 모임방에 초대 링크로 들어온 사람만 기본 명함을 볼 수 있습니다. 연락처와 알레르기는 내가 각각 동의한 경우에만 보입니다. 서버는 동의하지 않은 값을 API 응답에 담지 않습니다.</p>' +
+      '<p>익명 세션이라 브라우저를 바꾸거나 브라우저 데이터를 지우면 같은 사람으로 인식되지 않습니다. 이 경우 이전 카드는 수정할 수 없고, 새 익명 사용자로 다시 초대받아야 합니다.</p>' +
+      '<h3>얼마나 보관하나요</h3>' +
+      '<p>모임은 ' + PRIVACY.retentionDays + '일 뒤 만료되고, 만료 시 연락처·알레르기가 삭제됩니다. 만료 ' + PRIVACY.graceDays + '일 뒤에는 모임 데이터 전체가 삭제됩니다. 모임을 종료하면 민감정보는 즉시 삭제됩니다.</p>' +
+      '<h3>어떻게 지우나요</h3>' +
+      '<p>모임방에서 <b>카드 삭제</b> · <b>모임 나가기</b> · <b>공유 동의 철회</b>를 직접 할 수 있습니다. 방장은 모임을 종료하거나 삭제할 수 있습니다. 내 브라우저에 남은 카드·초안은 ‘내 카드’ 화면에서 지울 수 있습니다.</p>' +
+      '<h3>외부로 나갈 때</h3>' +
+      '<p>공유 링크·텍스트·PNG 는 암호화가 아니며, 받은 사람이 다시 전달할 수 있습니다. 그래서 연락처·알레르기는 기본으로 빼고, 내보낼 때 직접 고른 경우에만 포함합니다. 모임 요약에는 이름+알레르기 조합과 초대 링크를 넣지 않습니다.</p>' +
+      '<h3>문의</h3>' +
+      '<p>' + esc(contact) + '</p>' +
+      '<p class="privacy-mini">정책 버전 ' + esc(PRIVACY.version) + (PRIVACY.legalReviewPending ? ' · 법적 고지 문안은 운영 전 법률 검토가 필요합니다.' : '') + '</p>';
+  }
+
+  function openPrivacyNotice() {
+    openModal('PRIVACY NOTICE', '<div class="privacy-doc">' + privacyNoticeText() + '</div>' +
+      '<div class="modal-actions"><button class="btn btn-sm btn-line" type="button" data-close>닫기</button></div>');
+  }
+
   function formHTML(compact, withConsent) {
     var core = [
       nameSection(),
@@ -876,17 +977,7 @@
       body = core + extra;
     }
 
-    var consent = withConsent
-      ? '<div class="consent-box">' +
-          '<label class="consent-check">' +
-            '<input type="checkbox" id="consentShare" data-consent>' +
-            '<span class="consent-track" aria-hidden="true"></span>' +
-            '<span class="consent-copy"><b>공개 범위에 동의합니다</b>' +
-              '<span>이 모임방에 참여한 사람은 내가 적은 이름 · 취향 · 알레르기 · (뒷면을 채운 경우) 연락처를 볼 수 있습니다. 공유 링크나 명함 이미지를 받은 사람에게 다시 전달될 수 있으니 민감한 정보는 주의하세요. 동의는 언제든 철회할 수 있습니다.</span>' +
-            '</span>' +
-          '</label>' +
-        '</div>'
-      : '';
+    var consent = withConsent ? consentBoxesHTML(compact) : '';
 
     return '<form class="taste-form" novalidate>' + body + consent +
       '<div class="form-actions">' +
@@ -1015,8 +1106,11 @@
       });
     });
 
-    var consent = $('[data-consent]', host);
-    if (consent) consent.addEventListener('change', function () { emit(); });
+    var consentEls = $$('[data-consent]', host);
+    consentEls.forEach(function (el) { el.addEventListener('change', function () { emit(); }); });
+    $$('[data-privacy]', host).forEach(function (el) {
+      el.addEventListener('click', function (e) { e.preventDefault(); openPrivacyNotice(); });
+    });
 
     var form = $('form', host);
     if (form) {
@@ -1055,8 +1149,31 @@
           theme: state.cardTheme
         });
       },
-      consentGiven: function () { return !!(consent && consent.checked); },
-      setConsent: function (v) { if (consent) consent.checked = !!v; updateCounts(); },
+      consentGiven: function () {
+        var share = $('[data-consent="shared"]', host);
+        return !!(share && share.checked);
+      },
+      consentValues: function () {
+        var share = $('[data-consent="shared"]', host);
+        var contact = $('[data-consent="contact"]', host);
+        var allergy = $('[data-consent="allergy"]', host);
+        var shared = !!(share && share.checked);
+        return {
+          shared: shared,
+          contact: shared && !!(contact && contact.checked),
+          allergy: shared && !!(allergy && allergy.checked)
+        };
+      },
+      setConsent: function (v) {
+        var share = $('[data-consent="shared"]', host);
+        var contact = $('[data-consent="contact"]', host);
+        var allergy = $('[data-consent="allergy"]', host);
+        var obj = (v && typeof v === 'object') ? v : { shared: !!v };
+        if (share) share.checked = !!obj.shared;
+        if (contact) contact.checked = !!(obj.shared && obj.contact);
+        if (allergy) allergy.checked = !!(obj.shared && obj.allergy);
+        updateCounts();
+      },
       focusName: function () { if (nameInput) nameInput.focus(); },
       values: function (card) {
         var c = normCard(card);
@@ -1118,8 +1235,22 @@
     } catch (e) { return null; }
   }
 
+  /**
+   * 자동 저장 초안에는 연락처·알레르기를 남기지 않습니다.
+   * (입력 중인 민감정보가 localStorage 에 계속 쌓이지 않게)
+   */
   function saveDraft(card) {
-    try { localStorage.setItem(LS.draft, JSON.stringify(normCard(card))); } catch (e) { /* ignore */ }
+    try {
+      var c = normCard(card);
+      c.contact = '';
+      c.allergies = [];
+      c.allergy_none = false;
+      localStorage.setItem(LS.draft, JSON.stringify(c));
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearDraft() {
+    try { localStorage.removeItem(LS.draft); } catch (e) { /* ignore */ }
   }
 
   /* ------------------------------------------------------------
@@ -1133,12 +1264,18 @@
     var gm = hash.match(/^#\/?g[=/]([A-Za-z0-9_-]{2,40})(?:\?(.*))?/);
     if (gm) {
       var params = new URLSearchParams(gm[2] || '');
-      return { name: 'gathering', slug: gm[1], token: params.get('t') || '' };
+      // 주소창에서 토큰을 지운 뒤에도 같은 세션에서는 이어서 입장할 수 있게 합니다.
+      var token = params.get('t') || (Store.rememberedInvite ? Store.rememberedInvite(gm[1]) : '');
+      return { name: 'gathering', slug: gm[1], token: token };
     }
 
     var q = null;
     try { q = new URLSearchParams(search); } catch (e) { q = null; }
-    if (q && q.get('g')) return { name: 'gathering', slug: q.get('g'), token: q.get('t') || '' };
+    if (q && q.get('g')) return {
+      name: 'gathering',
+      slug: q.get('g'),
+      token: q.get('t') || (Store.rememberedInvite ? Store.rememberedInvite(q.get('g')) : '')
+    };
 
     if (!hash || hash === '#' || hash === '#/') return { name: 'home' };
     if (hash.indexOf('#card=') === 0) return { name: 'card', payload: hash.slice(6) };
@@ -1166,11 +1303,13 @@
       try { state.unsubscribe(); } catch (e) { /* ignore */ }
       state.unsubscribe = null;
     }
+    state.subscribedGid = null;
     state.editingJoin = false;
     if (state.route.name !== 'gathering') state.suggestedName = '';
   }
 
   function route() {
+    captureInviteToken();
     var r = parseRoute();
     state.route = r;
     state.shareCard = null;
@@ -1329,10 +1468,12 @@
       toast('모임 이름을 입력해 주세요.');
       return;
     }
-    // 방장 카드가 모임에 저장되면 공유 동의가 필요합니다(자동 동의 없음).
+    // 방장 카드가 모임에 저장되면 기본 명함 공유 동의가 필요합니다(자동 동의 없음).
     var hostPreview = state.myCard;
     var needsConsent = !!(hostPreview && (hostPreview.nameKo || hostPreview.likes.length));
     var consentBox = $('#hostConsent');
+    var contactBox = $('#hostContactConsent');
+    var allergyBox = $('#hostAllergyConsent');
     if (needsConsent && (!consentBox || !consentBox.checked)) {
       toast('내 카드를 모임방에 공유하는 데 동의해 주세요.');
       if (consentBox) {
@@ -1346,6 +1487,11 @@
       var wrapEl = consentBox.closest('.consent-box');
       if (wrapEl) wrapEl.classList.remove('is-invalid');
     }
+    var hostConsent = {
+      shared: !!(consentBox && consentBox.checked),
+      contact: !!(consentBox && consentBox.checked && contactBox && contactBox.checked),
+      allergy: !!(consentBox && consentBox.checked && allergyBox && allergyBox.checked)
+    };
 
     var btn = $('#hostForm button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = '모임방을 여는 중…'; }
@@ -1358,14 +1504,19 @@
         }
         var chain = Promise.resolve();
         if (hostCard && (hostCard.nameKo || hostCard.likes.length)) {
-          chain = Store.saveCard(g.id, hostCard, { consent: true }).catch(function (err) {
+          chain = Store.saveCard(g.id, hostCard, {
+            consent: true,
+            contactConsent: hostConsent.contact,
+            allergyConsent: hostConsent.allergy
+          }).catch(function (err) {
             toast('모임은 만들어졌지만 방장 카드는 저장하지 못했어요. 모임방에서 다시 입력할 수 있습니다.');
             if (global.console) console.warn(err);
           });
         }
         return chain.then(function () {
           toast('모임방이 열렸어요. 초대 링크를 복사해 공유하세요.');
-          navigate('#g/' + g.slug + (g.invite_token ? '?t=' + g.invite_token : ''));
+          state.inviteToken = g.invite_token || '';
+          navigate('#g/' + g.slug);
         });
       })
       .catch(function (err) {
@@ -1383,19 +1534,19 @@
     var root = $('#gatheringRoot');
     if (!root) return;
     if (!slug) { showMissing('모임방을 찾을 수 없어요.', '초대 링크가 올바르지 않습니다.'); return; }
+    state.inviteToken = token || (Store.rememberedInvite ? Store.rememberedInvite(slug) : '') || '';
 
     root.innerHTML = '<div class="g-head"><div class="eyebrow"><span class="eyebrow-line"></span>GATHERING ROOM</div><h1 class="g-title">모임방을 불러오는 중…</h1></div>';
 
     // 1) 이미 멤버면 바로 열립니다(토큰 불필요).
     Store.getGathering(slug).then(function (g) {
       if (g) return g;
-      // 2) 멤버가 아니면 초대 토큰으로 입장을 시도합니다.
+      // 2) 멤버가 아니면 초대 토큰으로 모임 정보만 미리 봅니다.
+      //    이 단계에서는 멤버가 되지 않고 익명 계정도 만들지 않습니다.
       if (!token) return { needsToken: true, slug: slug };
-      return Store.joinGathering(slug, token, false).then(function (joined) {
-        state.joined = true;
-        return joined;
-      }).catch(function (err) {
-        throw err;
+      return Store.previewGathering(slug, token).then(function (preview) {
+        preview.needs_join = true;
+        return preview;
       });
     }).then(function (g) {
       if (!g) {
@@ -1406,12 +1557,28 @@
         paintTokenGate(g.slug);
         return;
       }
+      if (g.needs_join && g.expires_at && Date.parse(g.expires_at) <= Date.now()) {
+        paintTokenGate(g.slug, '만료된 모임방입니다. 방장에게 새 모임을 요청해 주세요.');
+        return;
+      }
       state.gathering = g;
-      state.joined = true;
-      return Store.listCards(g.id).then(function (cards) {
-        state.gatheringCards = cards;
-        paintGathering(g, cards);
-        subscribeGathering(g);
+      state.joined = !g.needs_join;
+      // 방장이면 초대 토큰을 서버에서 받아옵니다(일반 참석자에게는 내려오지 않음).
+      var tokenReady = Promise.resolve();
+      if (isHost(g) && !state.inviteToken) {
+        tokenReady = Store.getInviteToken(g.id).then(function (out) {
+          state.inviteToken = (out && out.invite_token) || '';
+        }).catch(function (err) {
+          if (global.console) console.warn('[TasteCard] invite token', err);
+        });
+      }
+      return tokenReady.then(function () {
+        return refreshConsent(g).then(function () {
+          return Store.listCards(g.id).then(function (cards) {
+            state.gatheringCards = cards;
+            paintGathering(g, cards);
+          });
+        });
       });
     }).catch(function (err) {
       var hint = err && err.hint;
@@ -1489,12 +1656,43 @@
   function paintGathering(g, cards) {
     var root = $('#gatheringRoot');
     if (!root) return;
-    var inviteUrl = gatheringUrl(g);
+    if (Store.session) state.session = Store.session();
     var region = g.default_region || '지역 미정';
     var liveLabel = Store.isDemo ? 'LOCAL' : 'LIVE';
     var liveClass = Store.isDemo ? ' is-local' : '';
     var closed = g.status === 'closed';
     var mine = isHost(g);
+    var memberCount = (g.member_count !== undefined && g.member_count !== null) ? g.member_count : cards.length;
+    var inviteUrl = (mine && state.inviteToken) ? gatheringUrl(g, state.inviteToken) : '';
+    var invitePanel = mine
+      ? '<section class="invite-panel">' +
+          '<div>' +
+            '<div class="invite-label">Invite Link · 초대 링크 <span class="invite-tag">방장만</span></div>' +
+            '<div class="invite-url" id="gInviteUrl">' + esc(inviteUrl || '초대 링크를 불러오는 중…') + '</div>' +
+            (Store.isDemo ? '<p class="invite-warn">데모 모드 — 이 링크는 이 브라우저에서만 열립니다. 실제 공유는 Supabase 연결 후 가능합니다.</p>' : '') +
+            '<p class="invite-warn">방장만 초대 링크·QR을 만들 수 있습니다. 이 링크를 아는 사람은 이 모임방의 기본 명함을 볼 수 있습니다.</p>' +
+          '</div>' +
+          '<div class="invite-actions">' +
+            '<button class="btn btn-sm btn-solid" type="button" id="gCopy"' + (inviteUrl ? '' : ' disabled') + '>링크 복사</button>' +
+            '<button class="btn btn-sm btn-line" type="button" id="gQr"' + (inviteUrl ? '' : ' disabled') + '>QR 보기</button>' +
+            '<button class="btn btn-sm btn-line" type="button" id="gShare"' + (inviteUrl ? '' : ' disabled') + '>공유</button>' +
+          '</div>' +
+          '<div class="host-actions">' +
+            '<span class="host-label mono">HOST</span>' +
+            (closed
+              ? ''
+              : '<button class="btn btn-sm btn-line" type="button" id="gRotate">초대 링크 재발급</button>' +
+                '<button class="btn btn-sm btn-line" type="button" id="gClose">모임 종료</button>') +
+            '<button class="btn btn-sm btn-line btn-danger" type="button" id="gDelete">모임 삭제</button>' +
+          '</div>' +
+          '<div class="qr-panel" id="gQrPanel" hidden>' +
+            '<div class="qr-box" id="gQrBox"></div>' +
+            '<div class="qr-copy"><b>모임 자리에서 이 QR을 보여주세요.</b><br>지인은 앱 설치나 로그인 없이 스캔만으로 자기 취향을 남길 수 있습니다.' +
+              (Store.isDemo ? '<br><span style="color:var(--ink-3)">※ 지금은 데모 모드라 이 브라우저에서만 열립니다. 실제 공유는 Supabase 연결 후 가능합니다.</span>' : '') +
+            '</div>' +
+          '</div>' +
+        '</section>'
+      : '<div class="notice-banner is-quiet">초대 링크와 QR은 방장만 만들 수 있습니다. 새로 초대하려면 방장에게 요청해 주세요.</div>';
 
     root.innerHTML = '' +
       '<div class="g-head">' +
@@ -1503,7 +1701,7 @@
         '<h1 class="g-title">' + esc(g.title) + '</h1>' +
         '<div class="g-meta">' +
           '<span>' + esc(region) + '</span>' +
-          '<span id="gCount">' + cards.length + '명 참여</span>' +
+          '<span id="gCount">' + memberCount + '명 참여</span>' +
           '<span>' + esc(fmtDate(g.created_at)) + '</span>' +
           (g.expires_at ? '<span>' + esc(fmtLeft(g.expires_at)) + '</span>' : '') +
           (closed ? '<span class="badge-closed">CLOSED</span>' : '') +
@@ -1514,39 +1712,19 @@
         ? '<div class="notice-banner"><b>종료된 모임입니다.</b> 기록은 계속 볼 수 있지만 새 참여와 카드 수정은 할 수 없습니다.</div>'
         : '') +
       '<div class="g-body">' +
-        '<section class="invite-panel">' +
-          '<div>' +
-            '<div class="invite-label">Invite Link · 초대 링크 <span class="invite-tag">초대받은 사람만</span></div>' +
-            '<div class="invite-url" id="gInviteUrl">' + esc(inviteUrl) + '</div>' +
-            (Store.isDemo ? '<p class="invite-warn">데모 모드 — 이 링크는 이 브라우저에서만 열립니다. 실제 공유는 Supabase 연결 후 가능합니다.</p>' : '') +
-            (mine ? '<p class="invite-warn">방장입니다. 이 링크를 아는 사람은 이 모임방의 취향을 볼 수 있습니다.</p>' : '') +
-          '</div>' +
-          '<div class="invite-actions">' +
-            '<button class="btn btn-sm btn-solid" type="button" id="gCopy">링크 복사</button>' +
-            '<button class="btn btn-sm btn-line" type="button" id="gQr">QR 보기</button>' +
-            '<button class="btn btn-sm btn-line" type="button" id="gShare">공유</button>' +
-          '</div>' +
-          (mine
-            ? '<div class="host-actions">' +
-                '<span class="host-label mono">HOST</span>' +
-                (closed
-                  ? ''
-                  : '<button class="btn btn-sm btn-line" type="button" id="gRotate">초대 링크 재발급</button>' +
-                    '<button class="btn btn-sm btn-line" type="button" id="gClose">모임 종료</button>') +
-                '<button class="btn btn-sm btn-line btn-danger" type="button" id="gDelete">모임 삭제</button>' +
-              '</div>'
-            : '') +
-          '<div class="qr-panel" id="gQrPanel" hidden>' +
-            '<div class="qr-box" id="gQrBox"></div>' +
-            '<div class="qr-copy"><b>모임 자리에서 이 QR을 보여주세요.</b><br>지인은 앱 설치나 로그인 없이 스캔만으로 자기 취향을 남길 수 있습니다.' +
-              (Store.isDemo ? '<br><span style="color:var(--ink-3)">※ 지금은 데모 모드라 이 브라우저에서만 열립니다. 실제 공유는 Supabase 연결 후 가능합니다.</span>' : '') +
-            '</div>' +
-          '</div>' +
-        '</section>' +
+        invitePanel +
         '<section class="join-panel" id="gJoin"></section>' +
         (mine ? '<section class="members-panel" id="gMembers" hidden></section>' : '') +
         '<section class="dashboard" id="gDash"></section>' +
       '</div>';
+
+    // 아직 참여하지 않은 초대 미리보기에서는 대시보드·멤버 목록을 보여주지 않습니다.
+    if (g.needs_join && !state.joined) {
+      var dashEl = $('#gDash');
+      if (dashEl) dashEl.hidden = true;
+      var membersEl = $('#gMembers');
+      if (membersEl) membersEl.hidden = true;
+    }
 
     var copyBtn = $('#gCopy');
     if (copyBtn) copyBtn.addEventListener('click', function () { copyAndToast(inviteUrl, '초대 링크를 복사했어요.'); });
@@ -1578,7 +1756,7 @@
     var closeBtn = $('#gClose');
     if (closeBtn) {
       closeBtn.addEventListener('click', function () {
-        openConfirm('모임 종료', '모임을 종료하면 새로 참여하거나 카드를 수정할 수 없습니다. 지금까지의 취향 기록은 계속 볼 수 있습니다.', '종료하기', function () {
+        openConfirm('모임 종료', '종료하면 새로 참여하거나 카드를 수정할 수 없습니다. 참석자의 연락처·알레르기는 즉시 삭제되고, 이름·취향 기록만 남아 계속 볼 수 있습니다.', '종료하기', function () {
           Store.closeGathering(g.id).then(function (updated) {
             toast('모임을 종료했어요.');
             state.gathering = Object.assign({}, g, updated || {}, { status: 'closed' });
@@ -1609,6 +1787,7 @@
         openConfirm('초대 링크 재발급', '지금 링크는 즉시 무효가 됩니다. 이미 참여한 사람은 그대로 남고, 새로 들어오려면 새 링크가 필요합니다.', '재발급', function () {
           Store.rotateInviteToken(g.id).then(function (updated) {
             state.gathering = Object.assign({}, g, updated || {});
+            state.inviteToken = (updated && updated.invite_token) || '';
             toast('새 초대 링크를 만들었어요. 이전 링크는 더 이상 열리지 않습니다.');
             paintGathering(state.gathering, state.gatheringCards);
           }).catch(function (err) { toast(err.message || '초대 링크를 재발급하지 못했습니다.'); });
@@ -1619,6 +1798,7 @@
     paintJoinPanel(g, cards);
     paintMembers(g);
     paintDashboard(g, cards);
+    if (!g.needs_join && state.joined) subscribeGathering(g);
 
     var dash = $('#gDash');
     if (dash && !dash.dataset.bound) {
@@ -1638,7 +1818,11 @@
         }
         var action = act.getAttribute('data-act');
         if (action === 'summary') {
-          copyAndToast(summaryText(state.gathering, state.gatheringCards), '모임 요약을 복사했어요.');
+          copyAndToast(summaryText(state.gathering, state.gatheringCards), '모임 요약을 복사했어요. 이름·알레르기 조합과 초대 링크는 빠졌습니다.');
+        } else if (action === 'allergySummary') {
+          openConfirm('알레르기 안내 외부 공유', '이름 없이 알레르기 항목별 인원만 복사합니다. 카톡 단톡방 등 외부에 붙여넣을 수 있으니 확인해 주세요. 비공개 참석자는 ‘확인 필요’로만 표시됩니다.', '복사하기', function () {
+            copyAndToast(allergyNoticeText(state.gathering, state.gatheringCards), '알레르기 안내를 복사했어요. 개인 이름은 포함되지 않았습니다.');
+          });
         } else if (action === 'refresh') {
           refreshCards(state.gathering, false);
         } else if (action === 'seed') {
@@ -1661,6 +1845,7 @@
   function paintJoinPanel(g, cards) {
     var panel = $('#gJoin');
     if (!panel) return;
+    if (Store.session) state.session = Store.session();
     var closed = g.status === 'closed';
     var myCard = null;
     for (var i = 0; i < cards.length; i++) {
@@ -1680,8 +1865,18 @@
     }
 
     if (myCard && !state.editingJoin) {
-      var consented = !!myCard.consent_shared;
+      var c = state.myConsent || {
+        consent_shared: myCard.ownerConsentShared !== null ? myCard.ownerConsentShared : true,
+        consent_contact: !!myCard.contactShared,
+        consent_allergy: !!myCard.allergyShared
+      };
+      var shared = !!c.consent_shared;
+      var contactOn = shared && !!c.consent_contact;
+      var allergyOn = shared && !!c.consent_allergy;
       var host = isHost(g);
+      var toggleBtn = function (act, on, onLabel, offLabel) {
+        return '<button class="btn btn-sm btn-line" type="button" data-act="' + act + '">' + (on ? offLabel : onLabel) + '</button>';
+      };
       panel.innerHTML = '' +
         '<div class="join-joined">' +
           '<div class="card-stage" id="joinedStage" data-side="front"></div>' +
@@ -1689,16 +1884,21 @@
             '<div class="mono muted">YOU\'RE IN</div>' +
             '<h2 class="joined-title">참여 완료 — ' + esc(myCard.nameKo) + '</h2>' +
             '<p class="joined-sub">카드가 모임방에 저장되었습니다. 익명 세션이 바뀌면(브라우저 데이터 삭제 등) 이 카드는 수정할 수 없으니, 필요하면 링크를 복사해 두세요.</p>' +
-            '<p class="joined-sub" data-consent-state="' + (consented ? 'on' : 'off') + '">공유 동의: <b>' +
-              (consented ? '동의함 — 참석자가 내 연락처·알레르기를 볼 수 있습니다' : '철회됨 — 연락처·알레르기는 참석자에게 빈 값으로 보입니다') +
-            '</b></p>' +
+            '<div class="consent-status" data-consent-state="' + (shared ? 'on' : 'off') + '">' +
+              '<div class="consent-row"><span><b>기본 명함</b> — ' + (shared ? '참석자에게 공유 중' : '공유 철회됨 (참석자 화면에서 사라짐)') + '</span>' +
+                (shared
+                  ? '<button class="btn btn-sm btn-line" type="button" data-act="card-off">공유 철회</button>'
+                  : '<button class="btn btn-sm btn-line" type="button" data-act="card-on">다시 공유</button>') + '</div>' +
+              '<div class="consent-row"><span><b>연락처</b> — ' + (contactOn ? '공유 중' : '비공개 (기본값)') + '</span>' +
+                (shared ? toggleBtn(contactOn ? 'contact-off' : 'contact-on', contactOn, '연락처 공유', '비공개로') : '') + '</div>' +
+              '<div class="consent-row"><span><b>알레르기</b> — ' + (allergyOn ? '공유 중 · 통계에 포함' : '비공개 (통계 제외)') + '</span>' +
+                (shared ? toggleBtn(allergyOn ? 'allergy-off' : 'allergy-on', allergyOn, '알레르기 공유', '비공개로') : '') + '</div>' +
+            '</div>' +
+            '<p class="joined-sub">동의를 철회하면 참석자 화면에서 즉시 사라지지만, 이미 복사·저장되어 외부로 전달될 수 있는 이미지나 링크까지 회수할 수는 없습니다.</p>' +
             '<div class="joined-actions">' +
               '<button class="btn btn-sm btn-solid" type="button" data-act="png">내 카드 PNG</button>' +
               '<button class="btn btn-sm btn-line" type="button" data-act="edit">수정</button>' +
               '<button class="btn btn-sm btn-line" type="button" data-act="backup">링크 복사</button>' +
-              (consented
-                ? '<button class="btn btn-sm btn-line" type="button" data-act="revoke">공유 동의 철회</button>'
-                : '<button class="btn btn-sm btn-line" type="button" data-act="consent">공유 동의</button>') +
               (host ? '' : '<button class="btn btn-sm btn-line" type="button" data-act="leave">모임 나가기</button>') +
               '<button class="btn btn-sm btn-line btn-danger" type="button" data-act="delete">삭제</button>' +
             '</div>' +
@@ -1707,34 +1907,42 @@
 
       renderCardInto($('#joinedStage'), myCard, 'front');
 
+      var applyConsent = function (patch, message) {
+        Store.setConsent(g.id, patch).then(function () {
+          toast(message);
+          return refreshConsent(g).then(function () {
+            return refreshCards(g, false).then(function () {
+              paintJoinPanel(g, state.gatheringCards);
+              paintMembers(g);
+            });
+          });
+        }).catch(function (err) { toast(err.message || '공유 범위를 바꾸지 못했습니다.'); });
+      };
+
       panel.querySelectorAll('[data-act]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           var action = btn.getAttribute('data-act');
           if (action === 'png') {
-            downloadCardPNG(myCard);
+            downloadCardPNG(myCard, undefined, undefined, { own: true });
           } else if (action === 'backup') {
-            openShareModal(myCard, 'link');
+            openShareModal(myCard, 'link', { own: true });
           } else if (action === 'edit') {
             state.editingJoin = true;
             paintJoinPanel(g, cards);
-          } else if (action === 'revoke') {
-            openConfirm('공유 동의 철회', '철회하면 참석자에게 내 연락처와 알레르기가 빈 값으로 보입니다. 내 카드 내용은 지워지지 않고, 다시 동의하면 그대로 보입니다.', '철회하기', function () {
-              Store.revokeConsent(g.id).then(function () {
-                toast('공유 동의를 철회했어요. 연락처·알레르기는 다른 참석자에게 보이지 않습니다.');
-                return refreshCards(g, false).then(function () {
-                  paintJoinPanel(g, state.gatheringCards);
-                  paintMembers(g);
-                });
-              }).catch(function (err) { toast(err.message || '동의를 철회하지 못했습니다.'); });
+          } else if (action === 'card-off') {
+            openConfirm('기본 명함 공유 철회', '철회하면 참석자 화면에서 내 카드가 사라지고 통계에서도 빠집니다. 연락처·알레르기 공유도 함께 꺼집니다. 카드 내용은 지워지지 않고, 다시 공유하면 그대로 보입니다.', '공유 철회', function () {
+              applyConsent({ card: false }, '기본 명함 공유를 철회했어요. 참석자 화면에서 카드가 사라집니다.');
             });
-          } else if (action === 'consent') {
-            Store.joinGathering(g.slug, g.invite_token, true).then(function () {
-              toast('공유에 다시 동의했어요.');
-              return refreshCards(g, false).then(function () {
-                paintJoinPanel(g, state.gatheringCards);
-                paintMembers(g);
-              });
-            }).catch(function (err) { toast(err.message || '동의를 저장하지 못했습니다.'); });
+          } else if (action === 'card-on') {
+            applyConsent({ card: true }, '기본 명함을 다시 공유했어요.');
+          } else if (action === 'contact-on') {
+            applyConsent({ contact: true }, '연락처를 공유했어요. 참석자가 내 연락처를 볼 수 있습니다.');
+          } else if (action === 'contact-off') {
+            applyConsent({ contact: false }, '연락처 공유를 껐어요.');
+          } else if (action === 'allergy-on') {
+            applyConsent({ allergy: true }, '알레르기를 공유했어요. 모임 통계에 포함됩니다.');
+          } else if (action === 'allergy-off') {
+            applyConsent({ allergy: false }, '알레르기 공유를 껐어요. 통계에서 빠집니다.');
           } else if (action === 'leave') {
             openConfirm('모임 나가기', '이 모임방에서 나가면 내 카드도 함께 삭제됩니다. 다시 참여하려면 초대 링크가 필요합니다.', '나가기', function () {
               Store.leaveGathering(g.id).then(function () {
@@ -1769,12 +1977,12 @@
           '<h2 class="join-title">내 취향 입력하고 참여하기</h2>' +
           '<p class="join-sub">이름과 몇 가지 체크만 하면 끝. 15초면 충분합니다.</p>' +
         '</div>' +
-        '<span class="form-section-note">' + cards.length + '명 참여 중 · 정원 ' + (g.max_members || 30) + '명</span>' +
+        '<span class="form-section-note">' + ((g.member_count !== undefined && g.member_count !== null) ? g.member_count : cards.length) + '명 참여 중 · 정원 ' + (g.max_members || 30) + '명</span>' +
       '</div>' +
       '<div class="join-form" id="joinFormHost"></div>';
 
     var initial = myCard ? myCard : (state.myCard ? state.myCard : (state.suggestedName ? normCard({ nameKo: state.suggestedName, theme: state.cardTheme }) : null));
-    var alreadyConsented = !!(myCard && myCard.consent_shared);
+    var alreadyConsented = !!(state.myConsent ? state.myConsent.consent_shared : (myCard && myCard.ownerConsentShared));
     var form = mountTasteForm($('#joinFormHost'), {
       initial: initial,
       compact: true,
@@ -1787,25 +1995,39 @@
           toast('이름을 입력해 주세요.');
           return;
         }
-        var consentNow = alreadyConsented || form.consentGiven();
-        if (!consentNow) {
-          toast('공개 범위 안내에 동의해 주세요.');
-          var box = $('#joinFormHost [data-consent]');
+        var consents = alreadyConsented
+          ? {
+              shared: true,
+              contact: !!(state.myConsent && state.myConsent.consent_contact),
+              allergy: !!(state.myConsent && state.myConsent.consent_allergy)
+            }
+          : form.consentValues();
+        if (!consents.shared) {
+          toast('기본 명함 공유 안내에 동의해 주세요.');
+          var box = $('[data-consent="shared"]', $('#joinFormHost'));
           if (box) { box.focus(); box.closest('.consent-box').classList.add('is-invalid'); }
           return;
         }
         var btn = $('#joinFormHost button[type="submit"]');
         if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
 
-        var job = Store.joinGathering(g.slug, g.invite_token, form.consentGiven());
+        var job = Store.joinGathering(g.slug, state.inviteToken || Store.rememberedInvite(g.slug), consents);
         job.then(function () {
-          return Store.saveCard(g.id, values, { consent: consentNow });
+          return Store.saveCard(g.id, values, {
+            consent: true,
+            contactConsent: consents.contact,
+            allergyConsent: consents.allergy
+          });
         }).then(function () {
           state.editingJoin = false;
+          clearDraft();
           toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.');
-          return refreshCards(g, false).then(function () {
-            paintJoinPanel(g, state.gatheringCards);
-            paintGatheringMeta();
+          return refreshConsent(g).then(function () {
+            return refreshCards(g, false).then(function () {
+              state.joined = true;
+              state.gathering = Object.assign({}, state.gathering || g, { needs_join: false, member_count: state.gatheringCards.length });
+              paintGathering(state.gathering, state.gatheringCards);
+            });
           });
         }).catch(function (err) {
           toast(err.message || '참여하지 못했습니다.');
@@ -1859,6 +2081,8 @@
           '<span class="member-name">' + esc(name) + (isHostRow ? ' <span class="member-role mono">HOST</span>' : '') + '</span>' +
           '<span class="member-meta mono">' +
             (m.consent_shared ? '동의함' : '미동의') +
+            ' · 연락처 ' + (m.consent_contact ? '공유' : '비공개') +
+            ' · 알레르기 ' + (m.consent_allergy ? '공유' : '비공개') +
           '</span>' +
           (isHostRow || g.status === 'closed'
             ? ''
@@ -1872,8 +2096,9 @@
           var row = btn.closest('.member-row');
           var label = row ? (row.querySelector('.member-name') || {}).textContent : '이 참석자';
           openConfirm('참석자 내보내기', (label || '이 참석자') + '를 모임에서 내보냅니다. 그 사람의 카드도 함께 삭제되고, 초대 링크가 다시 발급되어도 재입장할 수 없습니다.', '내보내기', function () {
-            Store.kickMember(g.id, uid).then(function () {
-              toast('참석자를 내보냈어요. 차단 목록에서 해제하기 전까지 재입장할 수 없습니다.');
+            Store.kickMember(g.id, uid).then(function (out) {
+              if (out && out.invite_token) state.inviteToken = out.invite_token;
+              toast('참석자를 내보냈어요. 초대 링크도 새로 발급되어 기존 링크로는 들어올 수 없습니다.');
               return refreshCards(g, false).then(function () {
                 paintMembers(g);
                 paintJoinPanel(g, state.gatheringCards);
@@ -1946,23 +2171,71 @@
     if (countEl) countEl.textContent = state.gatheringCards.length + '명 참여';
   }
 
+  function refreshConsent(g) {
+    if (!g) return Promise.resolve(null);
+    return Store.getMyConsent(g.id).then(function (c) {
+      state.myConsent = c;
+      return c;
+    }).catch(function () { return null; });
+  }
+
   function refreshCards(g, scroll) {
     if (!g) return Promise.resolve();
     return Store.listCards(g.id).then(function (cards) {
-      state.gatheringCards = cards;
-      paintGatheringMeta();
-      paintDashboard(g, cards);
-      if (scroll) {
-        var panel = $('#gJoin');
-        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      // 카드 목록만으로는 '카드가 없음'과 '내가 내보내짐'을 구분할 수 없습니다.
+      // 모임방을 다시 읽어 멤버십·상태를 함께 확인합니다.
+      return Store.getGathering(g.slug, { strict: true }).then(function (fresh) {
+        if (!fresh) {
+          state.gathering = null;
+          state.gatheringCards = [];
+          paintAccessLost(g.slug);
+          return;
+        }
+        if (fresh.status !== g.status) {
+          state.gathering = fresh;
+          state.gatheringCards = cards;
+          paintGathering(fresh, cards);
+          return;
+        }
+        // 미리보기 상태에서 정식 멤버가 되었으면 최신 모임 정보로 바꿉니다.
+        if (state.gathering && state.gathering.slug === fresh.slug) {
+          state.gathering = Object.assign({}, state.gathering, fresh, { needs_join: false });
+        }
+        state.gatheringCards = cards;
+        paintGatheringMeta();
+        paintDashboard(g, cards);
+        if (scroll) {
+          var panel = $('#gJoin');
+          if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
     }).catch(function (err) {
       toast(err.message || '모임 정보를 새로 고치지 못했습니다.');
     });
   }
 
+  /** 내보내짐·모임 삭제 등으로 더 이상 볼 수 없을 때. */
+  function paintAccessLost(slug) {
+    var root = $('#gatheringRoot');
+    if (!root) return;
+    root.innerHTML = '' +
+      '<div class="g-head">' +
+        '<a class="back-link" href="#/">← 처음으로</a>' +
+        '<div class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span>ACCESS ENDED</div>' +
+        '<h1 class="g-title">모임방을 볼 수 없습니다.</h1>' +
+        '<p class="page-sub">방장이 참석자를 내보냈거나 모임이 삭제되었을 수 있습니다. 다시 들어가려면 방장에게 새 초대 링크를 받아 주세요.</p>' +
+      '</div>' +
+      '<div class="g-body"><a class="btn btn-solid" href="#/">처음으로</a></div>';
+    if (state.unsubscribe) {
+      try { state.unsubscribe(); } catch (e) { /* ignore */ }
+      state.unsubscribe = null;
+    }
+  }
+
   function subscribeGathering(g) {
+    if (state.subscribedGid === g.id && state.unsubscribe) return;
     if (state.unsubscribe) { try { state.unsubscribe(); } catch (e) { /* ignore */ } }
+    state.subscribedGid = g.id;
     var timer = null;
     state.unsubscribe = Store.subscribe(g.id, function () {
       clearTimeout(timer);
@@ -1986,19 +2259,28 @@
   /* ------------------------------------------------------------
      Dashboard
      ------------------------------------------------------------ */
+  /** 이 카드의 알레르기가 통계에 포함되어도 되는가? (동의한 경우만) */
+  function allergyIncluded(card) {
+    if (!card) return false;
+    if (card.ownerConsentAllergy !== null && card.ownerConsentAllergy !== undefined) return !!card.ownerConsentAllergy;
+    return !!card.allergyShared;
+  }
+
   function computeStats(cards) {
     cards = cards || [];
     var total = cards.length;
     var regionBase = 0;
     var drinkBase = 0;
     var allergyBase = 0;
+    var allergyPrivate = 0;
     var noAlcoholPeople = [];
     var allergyNonePeople = [];
     var allergyUnset = 0;
 
-    function tally(key) {
+    function tally(key, filter) {
       var map = {};
       cards.forEach(function (card) {
+        if (filter && !filter(card)) return;
         var seen = {};
         (card[key] || []).forEach(function (raw) {
           var v = str(raw);
@@ -2022,9 +2304,12 @@
         drinkBase += 1;
         if (card.noAlcohol) noAlcoholPeople.push(card.nameKo || card.nameEn || '이름 없음');
       }
+      if (!allergyIncluded(c)) {
+        allergyPrivate += 1;
+        return;
+      }
       if (card.allergies.length || card.allergyNone) {
         allergyBase += 1;
-        // 항목이 있으면 '없음'으로 세지 않습니다(모순 데이터가 통계를 왜곡하지 않게).
         if (!card.allergies.length && card.allergyNone) allergyNonePeople.push(card.nameKo || card.nameEn || '이름 없음');
       } else {
         allergyUnset += 1;
@@ -2036,12 +2321,13 @@
       regionBase: regionBase,
       drinkBase: drinkBase,
       allergyBase: allergyBase,
+      allergyPrivate: allergyPrivate,
       likes: tally('likes'),
       avoids: tally('avoids'),
       regions: tally('regions'),
       into: tally('into'),
       drinks: tally('drinkPrefs'),
-      allergies: tally('allergies'),
+      allergies: tally('allergies', allergyIncluded),
       noAlcoholCount: noAlcoholPeople.length,
       noAlcoholPeople: noAlcoholPeople,
       allergyNoneCount: allergyNonePeople.length,
@@ -2059,7 +2345,8 @@
     if (st.avoids.length) bits.push('피해야 할 요소 1위는 ‘' + st.avoids[0].name + '’ (' + st.avoids[0].count + '명)입니다.');
     var allergyBig = st.allergies[0];
     if (allergyBig) bits.push('알레르기는 ‘' + allergyBig.name + '’ (' + allergyBig.count + '명)을 꼭 확인하세요.');
-    else if (st.allergyNoneCount && !st.allergyUnset) bits.push('알레르기를 적은 참석자 중 확인할 항목은 없습니다.');
+    else if (st.allergyNoneCount && !st.allergyUnset) bits.push('알레르기를 공유한 참석자 중 확인할 항목은 없습니다.');
+    if (st.allergyPrivate) bits.push('알레르기를 비공개한 참석자가 ' + st.allergyPrivate + '명입니다.');
     if (st.noAlcoholCount) bits.push('술을 마시지 않는 참석자가 ' + st.noAlcoholCount + '명입니다.');
     if (st.regions.length) bits.push('선호 지역은 ‘' + st.regions[0].name + '’이 가장 많습니다 (' + st.regions[0].count + '명).');
     if (!bits.length) return '이름만 남긴 참석자가 많습니다. 취향을 조금 더 채우면 통계가 풍성해집니다.';
@@ -2091,8 +2378,14 @@
 
   function allergyListHTML(st) {
     var rows = st.allergies;
+    var privateNote = st.allergyPrivate
+      ? '<div class="avoid-row is-quiet"><span class="avoid-item"><span class="alert-dot">–</span>비공개</span>' +
+        '<span class="avoid-names"><span class="avoid-count">' + st.allergyPrivate + '명</span> 동의하지 않아 표시하지 않습니다</span></div>'
+      : '';
     if (!rows.length && !st.allergyNoneCount) {
-      return '<p class="empty-note">알레르기를 입력한 참석자가 없습니다.</p>';
+      return '<p class="empty-note">알레르기를 공유한 참석자가 없습니다.</p>' +
+        (privateNote ? '<div class="avoid-list">' + privateNote + '</div>' : '') +
+        '<p class="stat-foot">동의한 참석자의 알레르기만 집계합니다.</p>';
     }
     var html = '<div class="avoid-list">';
     rows.slice(0, 8).forEach(function (row) {
@@ -2107,9 +2400,9 @@
         '<span class="avoid-names"><span class="avoid-count">' + st.allergyNoneCount + '명</span>' + esc(st.allergyNonePeople.join(', ')) + '</span>' +
       '</div>';
     }
+    html += privateNote;
     html += '</div>';
-    html += '<p class="stat-foot">미입력 ' + st.allergyUnset + '명 · ‘없음’과 ‘미입력’은 다릅니다.' +
-      (st.allergyBase ? ' (' + st.allergyBase + '명 응답)' : '') + '</p>';
+    html += '<p class="stat-foot">공유 ' + st.allergyBase + '명 · 비공개 ' + st.allergyPrivate + '명 · 미입력 ' + st.allergyUnset + '명. ‘없음’과 ‘미입력’, ‘비공개’는 다릅니다.</p>';
     return html;
   }
 
@@ -2135,8 +2428,9 @@
     var likeText = c.likes.length ? c.likes.slice(0, 2).join(' · ') : (c.nameEn ? '' : '취향 미입력');
     var bits = [];
     if (c.avoids.length) bits.push('✕ ' + c.avoids.slice(0, 1).join(' · ') + (c.avoids.length > 1 ? ' 외 ' + (c.avoids.length - 1) : ''));
-    if (c.allergies.length) bits.push('! 알레르기 ' + c.allergies.slice(0, 1).join('') + (c.allergies.length > 1 ? ' 외' : ''));
-    else if (c.allergyNone) bits.push('알레르기 없음');
+    var showAllergy = allergyIncluded(card) || c.ownerConsentAllergy === true || c.allergyShared;
+    if (showAllergy && c.allergies.length) bits.push('! 알레르기 ' + c.allergies.slice(0, 1).join('') + (c.allergies.length > 1 ? ' 외' : ''));
+    else if (showAllergy && c.allergyNone) bits.push('알레르기 없음');
     var avoidText = bits.length ? bits.join(' / ') : '기피 없음';
     return '<button type="button" class="mini-card theme-' + c.theme + '" data-idx="' + idx + '" aria-label="' + escAttr(c.nameKo || c.nameEn) + ' 카드 보기">' +
       '<span class="mini-top"><span class="mono">NO. ' + serialFor(c) + '</span><span class="mono">' + esc(CITY) + '</span></span>' +
@@ -2166,6 +2460,7 @@
         '<div class="dash-actions">' +
           demoActions +
           '<button class="btn btn-sm btn-line" type="button" data-act="summary">요약 복사</button>' +
+          '<button class="btn btn-sm btn-line" type="button" data-act="allergySummary">알레르기 안내</button>' +
           '<button class="btn btn-sm btn-line" type="button" data-act="refresh">새로고침</button>' +
         '</div>' +
       '</div>' +
@@ -2203,25 +2498,47 @@
         : '<p class="empty-note">아직 참석자 카드가 없습니다. 첫 번째로 취향을 남겨 보세요.</p>');
   }
 
-  function summaryText(g, cards) {
+  /**
+   * 모임 요약 — 외부로 복사될 수 있으므로 기본값은 안전한 형태입니다.
+   *   · 참석자 이름 + 알레르기 결합 정보를 넣지 않습니다.
+   *   · 초대 링크를 넣지 않습니다(방장이 별도로 복사).
+   *   · 알레르기는 항목별 인원 수만 넣습니다.
+   */
+  function summaryText(g, cards, opts) {
+    opts = opts || {};
     var st = computeStats(cards);
     var lines = [];
     lines.push('[TasteCard] ' + (g ? g.title : '모임') + ' · ' + cards.length + '명 참여');
     if (g && g.default_region) lines.push('지역: ' + g.default_region);
     if (st.likes.length) lines.push('좋아하는 음식: ' + st.likes.slice(0, 6).map(function (r) { return r.name + '(' + r.count + ')'; }).join(', '));
-    if (st.avoids.length) {
-      lines.push('피해야 할 요소: ' + st.avoids.map(function (r) { return r.name + '(' + r.count + '명 - ' + r.people.join(', ') + ')'; }).join(' / '));
-    }
+    if (st.avoids.length) lines.push('피해야 할 요소: ' + st.avoids.map(function (r) { return r.name + '(' + r.count + ')'; }).join(', '));
     if (st.allergies.length) {
-      lines.push('알레르기: ' + st.allergies.map(function (r) { return r.name + '(' + r.count + '명 - ' + r.people.join(', ') + ')'; }).join(' / '));
+      lines.push('알레르기(공유 동의자): ' + st.allergies.map(function (r) { return r.name + '(' + r.count + '명)'; }).join(', '));
     } else if (st.allergyNoneCount) {
-      lines.push('알레르기: 확인된 항목 없음 (' + st.allergyNoneCount + '명이 "없음" 선택)');
+      lines.push('알레르기: 공유 동의자 중 확인된 항목 없음');
     }
+    if (st.allergyPrivate) lines.push('알레르기 비공개: ' + st.allergyPrivate + '명 (집계 제외)');
     if (st.drinks.length) lines.push('주류 취향: ' + st.drinks.map(function (r) { return r.name + '(' + r.count + ')'; }).join(', '));
-    if (st.noAlcoholCount) lines.push('술을 마시지 않음: ' + st.noAlcoholCount + '명 (' + st.noAlcoholPeople.join(', ') + ')');
+    if (st.noAlcoholCount) lines.push('술을 마시지 않음: ' + st.noAlcoholCount + '명');
     if (st.regions.length) lines.push('선호 지역: ' + st.regions.slice(0, 5).map(function (r) { return r.name + '(' + r.count + ')'; }).join(', '));
     if (st.into.length) lines.push('요즘 관심사: ' + st.into.slice(0, 8).map(function (r) { return r.name; }).join(', '));
-    if (g) lines.push(gatheringUrl(g));
+    if (opts.includeInvite && g && state.inviteToken) lines.push(gatheringUrl(g, state.inviteToken));
+    lines.push('※ 참석자 이름과 알레르기를 연결한 정보, 초대 링크는 요약에 넣지 않았습니다.');
+    return lines.join('\n');
+  }
+
+  /** 알레르기 안내 문구 — 외부 공유용. 이름 없이 항목별 인원만. */
+  function allergyNoticeText(g, cards) {
+    var st = computeStats(cards);
+    var lines = ['[TasteCard] ' + (g ? g.title : '모임') + ' · 알레르기 안내'];
+    if (st.allergies.length) {
+      st.allergies.forEach(function (r) { lines.push('· ' + r.name + ' — ' + r.count + '명'); });
+    } else {
+      lines.push('· 공유된 알레르기 항목이 없습니다.');
+    }
+    if (st.allergyNoneCount) lines.push('· 알레르기 없음 — ' + st.allergyNoneCount + '명');
+    if (st.allergyPrivate) lines.push('· 비공개 — ' + st.allergyPrivate + '명 (확인 필요)');
+    lines.push('※ 개인 이름은 포함하지 않았습니다. 자리에서 본인 확인을 해 주세요.');
     return lines.join('\n');
   }
 
@@ -2287,11 +2604,11 @@
     var flip = $('#sharedFlip');
     if (flip) flip.addEventListener('click', function () { flipStage($('#sharedStage')); });
     var png = $('#sharedPng');
-    if (png) png.addEventListener('click', function () { downloadCardPNG(card); });
+    if (png) png.addEventListener('click', function () { downloadCardPNG(card, undefined, undefined, { foreign: true }); });
     var cl = $('#sharedCopyLink');
-    if (cl) cl.addEventListener('click', function () { openShareModal(card, 'link'); });
+    if (cl) cl.addEventListener('click', function () { openShareModal(card, 'link', { foreign: true }); });
     var ct = $('#sharedCopyText');
-    if (ct) ct.addEventListener('click', function () { openShareModal(card, 'text'); });
+    if (ct) ct.addEventListener('click', function () { openShareModal(card, 'text', { foreign: true }); });
   }
 
   function cardText(card, opts) {
@@ -2645,12 +2962,14 @@
     return { canvas: canvas, count: sides.length, heights: heights };
   }
 
-  function downloadCardPNG(card, onlyFront, opts) {
+  function downloadCardPNG(card, onlyFront, opts, ctx) {
     var c = normCard(card);
+    ctx = ctx || {};
     if (!c.nameKo && !c.nameEn) { toast('이름을 먼저 입력해 주세요.'); return; }
+    if (ctx.foreign) opts = { includeContact: false, includeAllergies: false, foreign: true };
 
     if (onlyFront === undefined) {
-      openDownloadChoiceModal(c);
+      openDownloadChoiceModal(c, ctx);
       return;
     }
 
@@ -2683,8 +3002,14 @@
     });
   }
 
-  function privacyOptionsHTML(card) {
+  function privacyOptionsHTML(card, ctx) {
     var c = normCard(card);
+    if (ctx && ctx.foreign) {
+      return '<div class="privacy-options">' +
+        '<div class="privacy-options-head">민감 정보 <span class="mono">포함 안 함</span></div>' +
+        '<p class="field-help">타인이 만든 명함의 연락처·알레르기는 내보내기에 포함할 수 없습니다.</p>' +
+      '</div>';
+    }
     var bits = [];
     if (c.contact) bits.push('연락처');
     if (c.allergies.length || c.allergyNone) bits.push('알레르기');
@@ -2699,7 +3024,8 @@
       '</div>';
   }
 
-  function readPrivacyCheckboxes() {
+  function readPrivacyCheckboxes(ctx) {
+    if (ctx && ctx.foreign) return { includeContact: false, includeAllergies: false, foreign: true };
     var contact = $('#shareIncludeContact');
     var allergies = $('#shareIncludeAllergies');
     return {
@@ -2708,26 +3034,28 @@
     };
   }
 
-  function openDownloadChoiceModal(card) {
+  function openDownloadChoiceModal(card, ctx) {
+    ctx = ctx || {};
     var html = '<div class="download-choice-body">' +
       '<p class="field-help" style="margin-bottom:14px">저장할 방식을 선택해 주세요. 연락처와 알레르기는 기본으로 빠집니다 — 명함 이미지는 카톡으로 전달될 수 있습니다.</p>' +
-      privacyOptionsHTML(card) +
+      privacyOptionsHTML(card, ctx) +
       '<div style="display:flex; flex-direction:column; gap:10px; margin-top:16px;">' +
         '<button class="btn btn-solid btn-block" type="button" id="btnSaveFrontOnly">앞면만 저장 (취향 명함)</button>' +
         '<button class="btn btn-line btn-block" type="button" id="btnSaveFrontBack">앞면 + 뒷면 함께 저장 (소속 정보)</button>' +
       '</div>' +
-      '<p class="privacy-warn">‘공유받은 상대방에게 전달될 수 있으니’ 민감한 정보는 꼭 필요한 경우에만 포함하세요.</p>' +
+      '<p class="privacy-warn">‘공유받은 상대방에게 전달될 수 있으니’ 민감한 정보는 꼭 필요한 경우에만 포함하세요. 이미 저장·전달된 이미지는 회수할 수 없습니다.</p>' +
       '<div class="modal-actions" style="margin-top:12px"><button class="btn btn-sm btn-line" type="button" data-close>취소</button></div>' +
       '</div>';
     openModal('PNG 저장 선택', html);
     var frontBtn = $('#btnSaveFrontOnly');
     var bothBtn = $('#btnSaveFrontBack');
-    if (frontBtn) frontBtn.addEventListener('click', function () { var o = readPrivacyCheckboxes(); closeModal(); downloadCardPNG(card, true, o); });
-    if (bothBtn) bothBtn.addEventListener('click', function () { var o = readPrivacyCheckboxes(); closeModal(); downloadCardPNG(card, false, o); });
+    if (frontBtn) frontBtn.addEventListener('click', function () { var o = readPrivacyCheckboxes(ctx); closeModal(); downloadCardPNG(card, true, o, ctx); });
+    if (bothBtn) bothBtn.addEventListener('click', function () { var o = readPrivacyCheckboxes(ctx); closeModal(); downloadCardPNG(card, false, o, ctx); });
   }
 
   /** 링크/텍스트 공유 — 민감정보 포함 여부를 먼저 고르게 합니다. */
-  function openShareModal(card, kind) {
+  function openShareModal(card, kind, ctx) {
+    ctx = ctx || {};
     var isLink = kind === 'link';
     var title = isLink ? 'SHARE LINK' : 'SHARE TEXT';
     var intro = isLink
@@ -2735,8 +3063,8 @@
       : '카드 내용을 텍스트로 복사합니다. 붙여넣은 곳에 그대로 남습니다.';
     var label = isLink ? '링크 복사' : '텍스트 복사';
     var html = '<p class="privacy-note">' + esc(intro) + '</p>' +
-      privacyOptionsHTML(card) +
-      '<p class="privacy-warn">공유 링크는 암호화가 아닙니다(Base64 인코딩). 링크를 받은 사람이나 그 링크를 다시 전달받은 사람은 내용을 볼 수 있으니 민감한 정보는 주의하세요.</p>' +
+      privacyOptionsHTML(card, ctx) +
+      '<p class="privacy-warn">공유 링크는 암호화가 아닙니다(Base64 인코딩). 링크를 받은 사람이나 그 링크를 다시 전달받은 사람은 내용을 볼 수 있으니 민감한 정보는 주의하세요. 이미 복사된 내용은 회수할 수 없습니다.</p>' +
       '<div class="modal-actions">' +
         '<button class="btn btn-sm btn-solid" type="button" id="shareGo">' + esc(label) + '</button>' +
         '<button class="btn btn-sm btn-line" type="button" data-close>취소</button>' +
@@ -2745,7 +3073,7 @@
     var go = $('#shareGo');
     if (go) {
       go.addEventListener('click', function () {
-        var o = readPrivacyCheckboxes();
+        var o = readPrivacyCheckboxes(ctx);
         closeModal();
         if (isLink) copyAndToast(cardUrl(card, o), '카드 링크를 복사했어요.');
         else copyAndToast(cardText(card, o), '카드 내용을 복사했어요.');
@@ -2832,25 +3160,28 @@
 
   function openCardModal(card) {
     var c = normCard(card);
+    var mine = isMine(c);
+    var actions = mine
+      ? '<button class="btn btn-sm btn-solid" type="button" data-act="png">PNG 저장</button>' +
+        '<button class="btn btn-sm btn-line" type="button" data-act="flip">앞 / 뒤</button>' +
+        '<button class="btn btn-sm btn-line" type="button" data-act="link">카드 링크 복사</button>'
+      : '<button class="btn btn-sm btn-line" type="button" data-act="flip">앞 / 뒤</button>';
     var html = '' +
       '<div class="card-stage" id="modalStage" data-side="front"></div>' +
       '<div class="modal-card-name">' + esc(c.nameKo || c.nameEn) + '</div>' +
       '<div class="modal-card-sub">' + esc(c.nameEn || '') + ' · NO. ' + serialFor(c) + ' · ' + esc(CITY) + '</div>' +
-      '<div class="modal-actions">' +
-        '<button class="btn btn-sm btn-solid" type="button" data-act="png">PNG 저장</button>' +
-        '<button class="btn btn-sm btn-line" type="button" data-act="flip">앞 / 뒤</button>' +
-        '<button class="btn btn-sm btn-line" type="button" data-act="link">카드 링크 복사</button>' +
-      '</div>';
-    openModal('GUEST CARD', html);
+      (mine ? '' : '<p class="field-help" style="margin-top:12px">다른 참석자의 카드는 보기만 할 수 있습니다. PNG·링크·텍스트로 내보낼 수 없습니다.</p>') +
+      '<div class="modal-actions">' + actions + '</div>';
+    openModal(mine ? 'MY CARD' : 'GUEST CARD', html);
     renderCardInto($('#modalStage'), c, 'front');
     var content = $('#modalContent');
     if (!content) return;
     content.querySelectorAll('[data-act]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var action = btn.getAttribute('data-act');
-        if (action === 'png') downloadCardPNG(c);
+        if (action === 'png') downloadCardPNG(c, undefined, undefined, { own: true });
         else if (action === 'flip') flipStage($('#modalStage'));
-        else if (action === 'link') openShareModal(c, 'link');
+        else if (action === 'link') openShareModal(c, 'link', { own: true });
       });
     });
   }
@@ -2880,9 +3211,10 @@
     var host = $('#sessionNotice');
     if (!host) return;
     if (state.session.lost) {
+      var pending = !state.session.userId;
       host.innerHTML = '<div class="notice-banner is-warn">' +
-        '<b>익명 세션이 새로 시작되었습니다.</b> 브라우저 데이터가 지워졌거나 다른 기기에서 접속한 경우입니다. ' +
-        '이전에 모임방에 남긴 카드는 수정·삭제할 수 없고, 읽기만 됩니다. 내 카드 화면에서 <b>카드 링크 복사</b>로 백업해 두세요.' +
+        '<b>' + (pending ? '익명 세션이 초기화되었습니다.' : '익명 세션이 새로 시작되었습니다.') + '</b> 브라우저 데이터가 지워졌거나 다른 기기에서 접속한 경우입니다. ' +
+        '이전에 모임방에 남긴 카드는 수정·삭제할 수 없습니다. 내 카드 화면에서 <b>카드 링크 복사</b>로 백업해 두세요.' +
         '<button class="notice-close" type="button" aria-label="안내 닫기">✕</button>' +
         '</div>';
       host.hidden = false;
@@ -2982,6 +3314,24 @@
       syncHeaderCardLink();
       navigate('#/new');
     });
+    var meClearLocal = $('#meClearLocal');
+    if (meClearLocal) {
+      meClearLocal.addEventListener('click', function () {
+        openConfirm('브라우저에 저장된 정보 삭제', '이 브라우저에 남은 내 카드와 자동 저장 초안을 지웁니다. 모임방에 이미 저장된 카드와 익명 세션은 그대로 남습니다.', '삭제', function () {
+          clearDraft();
+          if (Store.clearLocalCardData) Store.clearLocalCardData();
+          state.myCard = null;
+          syncHeaderCardLink();
+          toast('이 브라우저에 저장된 카드·초안을 지웠어요.');
+          navigate('#/');
+        });
+      });
+    }
+
+    var privacyLink = $('#privacyLink');
+    if (privacyLink) privacyLink.addEventListener('click', openPrivacyNotice);
+    var hostPrivacy = $('#hostPrivacy');
+    if (hostPrivacy) hostPrivacy.addEventListener('click', openPrivacyNotice);
 
     var hostForm = $('#hostForm');
     if (hostForm) hostForm.addEventListener('submit', submitHost);
@@ -3012,6 +3362,23 @@
     }
   }
 
+  /**
+   * 초대 토큰을 주소창·히스토리에서 지웁니다.
+   * 같은 탭에서 새로고침해도 입장할 수 있도록 sessionStorage 에만 보관합니다.
+   */
+  function captureInviteToken() {
+    var hash = global.location.hash || '';
+    var m = hash.match(/^#\/?g[=/]([A-Za-z0-9_-]{2,40})(?:\?t=([A-Za-z0-9_-]{6,80}))?/);
+    if (m && m[1]) {
+      if (m[2] && Store.rememberInvite) Store.rememberInvite(m[1].toLowerCase(), m[2]);
+      try {
+        if (global.history && global.history.replaceState) {
+          global.history.replaceState(null, '', baseUrl() + '/#g/' + m[1]);
+        }
+      } catch (e) { /* ignore */ }
+    }
+  }
+
   function normalizeQueryRoute() {
     var q = null;
     try { q = new URLSearchParams(global.location.search || ''); } catch (e) { return; }
@@ -3019,7 +3386,8 @@
     var slug = q.get('g');
     if (!slug || !/^[A-Za-z0-9_-]{3,40}$/.test(slug)) return;
     var token = q.get('t') || '';
-    var hash = '#g/' + slug + (token ? '?t=' + token : '');
+    if (token && Store.rememberInvite) Store.rememberInvite(slug.toLowerCase(), token);
+    var hash = '#g/' + slug;
     try {
       if (global.history && global.history.replaceState) {
         global.history.replaceState(null, '', baseUrl() + '/' + hash);
@@ -3037,6 +3405,7 @@
     state.myCard = loadMyCard();
     bindGlobal();
     syncHeaderCardLink();
+    captureInviteToken();
     normalizeQueryRoute();
 
     Store.init().then(function (res) {
@@ -3060,7 +3429,7 @@
   }
 
   /* Expose pure helpers for tests / console */
-  global.TasteCardCore = {
+    global.TasteCardCore = {
     normCard: normCard,
     stripSensitive: stripSensitive,
     isNonAlcohol: isNonAlcohol,
@@ -3069,16 +3438,18 @@
     decodeCard: decodeCard,
     serialFor: serialFor,
     computeStats: computeStats,
+    allergyIncluded: allergyIncluded,
     cardUrl: cardUrl,
     gatheringUrl: gatheringUrl,
     extractSlug: extractSlug,
     parseInviteInput: parseInviteInput,
     summaryText: summaryText,
+    allergyNoticeText: allergyNoticeText,
+    privacyNoticeText: privacyNoticeText,
     insightText: insightText,
     cardText: cardText,
     drinkLine: drinkLine,
     allergyLine: allergyLine,
-    /* internal — used by the verification harness */
     _drawCard: drawCard,
     _makeCardImage: makeCardImage,
     _wrapLines: wrapLines,

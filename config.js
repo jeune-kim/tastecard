@@ -7,7 +7,7 @@
         실시간으로 동기화됩니다. (탭마다 다른 참석자로 동작)
 
    2) 실제 다중 사용자 모드로 전환하려면
-      · Supabase 프로젝트를 만들고 supabase_schema.sql (v2) 을 실행
+      · Supabase 프로젝트를 만들고 supabase_schema.sql (v2.3) 을 실행
       · Authentication → Anonymous sign-ins 를 켜기
       · 아래 두 값을 채우기
       → 로그인 화면 없이 익명 세션이 자동으로 만들어지고,
@@ -20,6 +20,24 @@ window.TASTECARD_CONFIG = {
   // Supabase → Project Settings → API → anon public key
   // (anon key는 공개되어도 되는 키입니다. RLS 정책이 쓰기를 제한합니다.)
   SUPABASE_ANON_KEY: "",
+
+  // CDN 에서 받는 Supabase SDK 의 무결성 값(SRI). SDK 버전을 바꾸면 함께 갱신하세요.
+  SUPABASE_SDK_INTEGRITY: "sha384-Tgoms7a53eyQOCcKXlBrA1X967mm3BHK43f3979dACl74tZlLW+O85pmfCuhfUtx",
+
+  // 개인정보 처리방침 안내에 표시할 값. 운영 전에 실제 문의처로 채우세요.
+  // (법적 고지 문안은 오픈 전 별도 검토가 필요합니다.)
+  PRIVACY: {
+    version: "2026-12-v2.3",
+    contact: "",              // 예: "privacy@example.com"
+    retentionDays: 30,
+    graceDays: 7,
+    legalReviewPending: true
+  },
+
+  // CAPTCHA(Turnstile 등) 연동 지점.
+  // 예: CAPTCHA: { getToken: function () { return turnstile.getResponse(); } }
+  // Supabase Auth 에서 CAPTCHA 를 켜면 익명 로그인에도 토큰이 필요합니다.
+  CAPTCHA: null,
 
   // 배포 주소를 고정하고 싶을 때만 입력하세요. 비우면 현재 주소를 사용합니다.
   // 예: "https://tastecard.vercel.app"

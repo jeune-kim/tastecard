@@ -24,7 +24,12 @@ async function makeDb() {
   // Supabase 환경 흉내 — auth 스키마 · 역할 · anon/authenticated
   await db.exec(`
     create schema if not exists auth;
-    create table if not exists auth.users (id uuid primary key, email text);
+    create table if not exists auth.users (
+      id uuid primary key,
+      email text,
+      is_anonymous boolean not null default true,
+      created_at timestamptz not null default now()
+    );
     create or replace function auth.uid() returns uuid language sql stable as $$
       select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
     $$;
@@ -57,6 +62,7 @@ window.TC = {
   },
 
   async bootV1() {
+    if (this.db) { try { await this.db.close(); } catch (e) {} this.db = null; }
     this.db = await makeDb();
     // v1 스키마(요약): client_id 기반 · 공개 SELECT/INSERT
     await this.db.exec(`
@@ -114,6 +120,88 @@ window.TC = {
       insert into public.cards (gathering_id, client_id, name_ko, likes, contact)
         select id, 'cl_legacy', '옛날사람', array['고수'], 'legacy@example.com'
           from public.gatherings where slug = 'legacy01';
+    `);
+    return { ok: true };
+  },
+
+  /** v2.2 모양의 데이터베이스 — v2.2 → v2.3 마이그레이션 검증용 */
+  async bootV22() {
+    if (this.db) { try { await this.db.close(); } catch (e) {} this.db = null; }
+    this.db = await makeDb();
+    await this.db.exec(`
+      create table public.gatherings (
+        id uuid primary key default gen_random_uuid(),
+        slug text not null unique,
+        title text not null,
+        default_region text not null default '',
+        owner_id uuid not null,
+        invite_token text not null,
+        status text not null default 'active',
+        max_members int not null default 30,
+        expires_at timestamptz not null default (now() + interval '30 days'),
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      create table public.cards (
+        id uuid primary key default gen_random_uuid(),
+        gathering_id uuid not null references public.gatherings(id) on delete cascade,
+        owner_id uuid not null,
+        schema_version int not null default 2,
+        name_ko text not null default '', name_en text not null default '',
+        likes text[] not null default '{}', avoids text[] not null default '{}',
+        notes text[] not null default '{}', "into" text[] not null default '{}',
+        regions text[] not null default '{}', drink_preferences text[] not null default '{}',
+        no_alcohol boolean not null default false, role text not null default '',
+        theme text not null default 'ivory',
+        consent_shared boolean not null default false,
+        consent_version text, consented_at timestamptz,
+        created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+        unique (gathering_id, owner_id)
+      );
+      create table public.card_private (
+        card_id uuid primary key references public.cards(id) on delete cascade,
+        gathering_id uuid not null references public.gatherings(id) on delete cascade,
+        owner_id uuid not null,
+        contact text not null default '',
+        allergies text[] not null default '{}',
+        allergy_none boolean not null default false,
+        updated_at timestamptz not null default now()
+      );
+      create table public.gathering_members (
+        gathering_id uuid not null references public.gatherings(id) on delete cascade,
+        user_id uuid not null,
+        role text not null default 'guest',
+        consent_shared boolean not null default false,
+        consent_version text, consented_at timestamptz,
+        joined_at timestamptz not null default now(),
+        primary key (gathering_id, user_id)
+      );
+      create table public.gathering_bans (
+        gathering_id uuid not null references public.gatherings(id) on delete cascade,
+        user_id uuid not null,
+        banned_at timestamptz not null default now(),
+        banned_by uuid not null,
+        primary key (gathering_id, user_id)
+      );
+      create table public.tastecard_events (
+        id bigserial primary key, user_id uuid not null, action text not null,
+        at timestamptz not null default now()
+      );
+      -- v2.2 동의 불일치 시나리오: 멤버는 true, 카드는 false / 멤버 기록 없음 + 카드 true
+      insert into public.gatherings (id, slug, title, owner_id, invite_token)
+      values ('aaaaaaaa-1111-4111-8111-111111111111', 'v22room', 'v2.2 모임',
+              '11111111-1111-4111-8111-111111111111', 'tok_v22_room_00000000000000000000');
+      insert into public.gathering_members (gathering_id, user_id, role, consent_shared, consent_version)
+      values ('aaaaaaaa-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', 'host', true, '2026-12-v2.1'),
+             ('aaaaaaaa-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', 'guest', true, '2026-12-v2.1'),
+             ('aaaaaaaa-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333', 'guest', false, null);
+      insert into public.cards (gathering_id, owner_id, name_ko, consent_shared, consent_version)
+      values ('aaaaaaaa-1111-4111-8111-111111111111', '11111111-1111-4111-8111-111111111111', '불일치1', false, '2026-12-v2.1'),
+             ('aaaaaaaa-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '불일치2', true, '2026-12-v2.1'),
+             ('aaaaaaaa-1111-4111-8111-111111111111', '33333333-3333-4333-8333-333333333333', '카드만동의', true, '2026-12-v2.1');
+      insert into public.card_private (card_id, gathering_id, owner_id, contact, allergies, allergy_none)
+      select id, gathering_id, owner_id, 'p@example.com', array['땅콩'], false
+        from public.cards where gathering_id = 'aaaaaaaa-1111-4111-8111-111111111111';
     `);
     return { ok: true };
   },
@@ -178,6 +266,12 @@ window.TC = {
     }
     const r1 = await this.exec(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: uid, role: 'authenticated' })}', false);`);
     const r2 = await this.exec(`set role authenticated;`);
+    return { ok: r1.ok && r2.ok, error: r1.error || r2.error };
+  },
+
+  async asAnon() {
+    const r1 = await this.exec(`select set_config('request.jwt.claims', '', false);`);
+    const r2 = await this.exec(`set role anon;`);
     return { ok: r1.ok && r2.ok, error: r1.error || r2.error };
   },
 
