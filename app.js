@@ -1516,6 +1516,9 @@
         return chain.then(function () {
           toast('모임방이 열렸어요. 초대 링크를 복사해 공유하세요.');
           state.inviteToken = g.invite_token || '';
+          // 방금 발급된 토큰을 같은 탭의 sessionStorage 에도 보관합니다.
+          // (모임방으로 이동하면 주소에 토큰이 없을 때 renderGathering 이 상태를 비우므로, 초대 링크가 사라지지 않게 합니다.)
+          if (g.invite_token && Store.rememberInvite) Store.rememberInvite(g.slug, g.invite_token);
           navigate('#g/' + g.slug);
         });
       })
@@ -1563,6 +1566,16 @@
       }
       state.gathering = g;
       state.joined = !g.needs_join;
+      // 모임 개설·참여 직후처럼 방금 만들어진 익명 세션을 반영합니다. (isHost 가 state.session.userId 를 봅니다.)
+      if (Store.session) state.session = Store.session();
+      // 아직 참여하지 않은 초대 미리보기: 익명 세션이 없으므로 멤버 전용 조회(refreshConsent·listCards→cards_view)를
+      // 건너뛰고 모임 정보와 참여·동의 폼만 그립니다. (anon 역할은 cards_view 권한이 없어 401 이 납니다.)
+      if (g.needs_join) {
+        state.gatheringCards = [];
+        state.myConsent = null;
+        paintGathering(g, []);
+        return;
+      }
       // 방장이면 초대 토큰을 서버에서 받아옵니다(일반 참석자에게는 내려오지 않음).
       var tokenReady = Promise.resolve();
       if (isHost(g) && !state.inviteToken) {
@@ -1759,8 +1772,14 @@
         openConfirm('모임 종료', '종료하면 새로 참여하거나 카드를 수정할 수 없습니다. 참석자의 연락처·알레르기는 즉시 삭제되고, 이름·취향 기록만 남아 계속 볼 수 있습니다.', '종료하기', function () {
           Store.closeGathering(g.id).then(function (updated) {
             toast('모임을 종료했어요.');
-            state.gathering = Object.assign({}, g, updated || {}, { status: 'closed' });
+            // 응답은 상태 변화만 담은 부분 결과입니다. 모임 전체(g)를 덮어쓰지 않고 바뀐 값만 반영합니다.
+            state.gathering = Object.assign({}, state.gathering || g, {
+              status: 'closed',
+              updated_at: (updated && updated.updated_at) || (state.gathering || g).updated_at
+            });
             paintGathering(state.gathering, state.gatheringCards);
+            // 종료와 함께 서버의 연락처·알레르기가 삭제되므로 화면도 서버 기준으로 다시 읽습니다.
+            refreshCards(state.gathering, false);
           }).catch(function (err) { toast(err.message || '모임을 종료하지 못했습니다.'); });
         });
       });
@@ -1786,8 +1805,11 @@
       rotateBtn.addEventListener('click', function () {
         openConfirm('초대 링크 재발급', '지금 링크는 즉시 무효가 됩니다. 이미 참여한 사람은 그대로 남고, 새로 들어오려면 새 링크가 필요합니다.', '재발급', function () {
           Store.rotateInviteToken(g.id).then(function (updated) {
-            state.gathering = Object.assign({}, g, updated || {});
+            // 응답은 새 토큰 정보만 담은 부분 결과입니다. 모임 전체(g)를 덮어쓰지 않고 바뀐 값만 반영합니다.
             state.inviteToken = (updated && updated.invite_token) || '';
+            state.gathering = Object.assign({}, state.gathering || g, {
+              updated_at: (updated && updated.updated_at) || (state.gathering || g).updated_at
+            });
             toast('새 초대 링크를 만들었어요. 이전 링크는 더 이상 열리지 않습니다.');
             paintGathering(state.gathering, state.gatheringCards);
           }).catch(function (err) { toast(err.message || '초대 링크를 재발급하지 못했습니다.'); });
@@ -2100,8 +2122,8 @@
               if (out && out.invite_token) state.inviteToken = out.invite_token;
               toast('참석자를 내보냈어요. 초대 링크도 새로 발급되어 기존 링크로는 들어올 수 없습니다.');
               return refreshCards(g, false).then(function () {
-                paintMembers(g);
-                paintJoinPanel(g, state.gatheringCards);
+                // 내보내기로 초대 토큰도 바뀌므로 화면의 초대 링크·참석자 관리·차단 목록을 함께 다시 그립니다.
+                paintGathering(state.gathering || g, state.gatheringCards);
               });
             }).catch(function (err) { toast(err.message || '참석자를 내보내지 못했습니다.'); });
           });

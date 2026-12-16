@@ -1339,7 +1339,17 @@
         return ensureSession().then(function (sess) {
           requireUid(sess);
           return rpc(sb, 'tastecard_rotate_invite_token', { p_gathering: gatheringId });
-        }).then(function (data) { return toGathering(data, { withToken: true }); });
+        }).then(function (data) {
+          // 서버는 새 토큰 정보만 담은 부분 결과를 돌려줍니다. 모임 전체(toGathering)로 감싸면
+          // 없던 필드(title, owner_id …)가 기본값으로 채워져 화면 상태를 덮어쓰게 됩니다.
+          var row = data || {};
+          return {
+            id: row.id || gatheringId,
+            slug: row.slug || '',
+            invite_token: row.invite_token || '',
+            updated_at: row.updated_at || null
+          };
+        });
       });
     },
 
@@ -1582,7 +1592,17 @@
         return ensureSession().then(function (sess) {
           requireUid(sess);
           return rpc(sb, 'tastecard_close_gathering', { p_gathering: gatheringId });
-        }).then(function (data) { return toGathering(data); });
+        }).then(function (data) {
+          // 서버는 상태 변화만 담은 부분 결과를 돌려줍니다. 모임 전체(toGathering)로 감싸지 않습니다.
+          var row = data || {};
+          return {
+            id: row.id || gatheringId,
+            slug: row.slug || '',
+            status: 'closed',
+            updated_at: row.updated_at || null,
+            sensitive_deleted: row.sensitive_deleted || 0
+          };
+        });
       });
     },
 
