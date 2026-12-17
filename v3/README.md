@@ -1,0 +1,135 @@
+# TasteCard v3.0 — 브랜치 안내
+
+> 이 문서는 `feat/v3.0`(v3 통합 브랜치)의 **작업 규칙과 확정 사항**만 담습니다.
+> 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
+> API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
+
+- 만든 날: 2026-12-17
+- 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`)
+- 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
+- 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
+  같은 파일을 두 브랜치가 동시에 고치지 않습니다.
+
+---
+
+## 1. 브랜치 구조 · 파일 소유 경계
+
+```
+main                     ← v2.4 안정. 배포 = https://jeune-kim.github.io/tastecard/
+ └─ feat/v3.0            ← v3 통합(픽희 커밋). v3 미리보기 배포
+     └─ feat/v3.0-jj     ← 짚희 작업. 신규 파일만. PR로 feat/v3.0에 제출
+```
+
+| 규칙 | 내용 |
+|---|---|
+| `main` | v2.4 코드만. v3 파일(`v3/**`) 금지 |
+| `feat/v3.0` | 픽희 통합. 기존 파일(`index.html`·`app.js`·`storage.js`·`config.js`·`styles.css`·`tests/e2e.py`·`.github/workflows/ci.yml`) 수정은 여기서만 |
+| `feat/v3.0-jj/(주제)` | 짚희. **신규 파일만**. `main`·`feat/v3.0` 직접 커밋 금지 |
+| 따라잡기 | v2.4 수정은 `main` 먼저 → 주 1회 `git merge --no-ff main` → `feat/v3.0` |
+| 머지 | `feat/v3.0` → `main` 은 v3.0 GA 결정 시점에 한 번에 |
+| PR 반려 조건 | 아래 "짚희 소유" 목록 밖의 기존 파일이 PR에 포함되면 반려 |
+
+### 픽희 소유 (기존 파일 수정 + 통합)
+
+`index.html` · `styles.css` · `app.js` · `storage.js` · `config.js` · `supabase_schema.sql` ·
+`_headers` · `tests/e2e.py` · `tests/sql/*` · `tests/concurrency/*` · `.github/workflows/ci.yml` ·
+`.gitignore` · `README.md` · `migrations/**`
+
+v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.md`, `migrations/v3.0/**`
+
+### 짚희 소유 (신규 파일 17개 — PR로 제출)
+
+| # | 파일 | Phase |
+|---|---|---|
+| 1 | `v3/ui/request-flow.js` | 2 |
+| 2 | `v3/ui/following-directory.js` | 3 |
+| 3 | `v3/ui/notes-groups.js` | 3 |
+| 4 | `v3/ui/viewer-permissions.js` | 2 |
+| 5 | `v3/ui/discovery-search.js` | 2 |
+| 6 | `v3/logic/search-filter.js` | 3 |
+| 7 | `v3/logic/allergy-state.js` | 2 |
+| 8 | `v3/logic/follow-state.js` | 2 |
+| 9 | `v3/styles/v3-network.css` | 2~3 |
+| 10 | `v3/mock/memory-adapter.js` | 1 |
+| 11 | `v3/docs/v3-api-contract.md` | 1 |
+| 12 | `v3/docs/v3-privacy-policy-draft.md` | 2 |
+| 13 | `v3/docs/v3-user-guide.md` | 3 |
+| 14 | `tests/v3/fixture.html` | 1 |
+| 15 | `tests/v3/logic.test.mjs` | 2 |
+| 16 | `tests/v3/contract.test.mjs` | 1 |
+| 17 | `tests/v3/ui.spec.py` | 2 |
+
+- 모듈 골격은 **UMD-lite**(`module.exports` 있으면 node, 없으면 `window.TasteCardV3.*`) — 브라우저·`node --test`·Playwright 픽스처에서 같은 파일을 씁니다.
+- 짚희 모듈은 `adapter`·`host`·`viewer` 만 받아 그립니다. `supabase`·`fetch` 직접 호출, `localStorage` 접근, `location.hash` 직접 조작 금지.
+- `styles.css` 수정 금지. `v3/styles/v3-network.css` 에 `tc3-` 접두 클래스만, 기존 토큰(`var(--ink)`)만 사용.
+
+---
+
+## 2. 확정된 정책 (2026-12-17)
+
+| # | 항목 | 확정 내용 |
+|---|---|---|
+| 1 | **회원 인증** | **이메일 6자리 OTP(코드) 우선.** Google 로그인은 이후 단계에서 추가. 매직링크는 쓰지 않음 — 카카오톡 인앱 브라우저에서 링크가 외부 브라우저로 열리면 익명 세션이 끊깁니다 |
+| 2 | **계정 복구** | 연결한 이메일로 **코드 재전송** + **1회용 복구 코드**(발급은 선택, 해시로만 저장, 사용 시 무효). 복구 코드에는 사용 횟수 제한 |
+| 3 | **고유 ID(핸들)** | **3~24자 `[a-z0-9_]`**, 중복 불가, 사용자 지정 + **자동 제안**. 이메일을 ID로 쓰지 않음(검색으로 이메일 노출 방지) |
+| 4 | **익명 흐름 유지** | 모임 개설·참여·모임 카드 저장은 **계정 없이 v2.4와 똑같이** 동작. v3 기능(프로필·팔로우·메모·그룹)만 정식 계정이 필요 |
+| 5 | **연결 방식** | 익명 세션에 이메일 identity 를 연결 → **`user_id` 유지**(기존 모임 카드·멤버십 그대로). 연결 후 `refreshSession()` 필수 |
+| 6 | **서버 판정** | v3 쓰기 RPC 는 **JWT 클레임이 아니라 `auth.users.is_anonymous` 컬럼**을 검사. 모든 v3 쓰기 첫 줄에서 `tastecard_v3_require_permanent()` |
+| 7 | **알레르기** | 저장은 3상태(`listed`/`none`/`unknown`), 상대에게 보이는 값은 `disclosed`/`explicit_none`/`not_disclosed`. **미공개를 "없음"으로 승격 금지**(집계에서도 다른 칸) |
+| 8 | **함수 이름** | 모든 v3 함수는 **`tastecard_v3_` 접두** — v2.4의 자동 권한 차단 트리거·권한 감사가 `public.tastecard\_%` 에만 걸리기 때문. `tc3_` 같은 새 접두어 금지 |
+| 9 | **민감정보 위치** | 연락처·알레르기는 `profile_sensitive`(소유자만 SELECT). 상대에게는 RPC(`tastecard_v3_get_shared_profile`)가 권한 확인 후 **필드 단위로 잘라서** 반환. UI 숨김으로 권한을 만들지 않음 |
+| 10 | **로컬 저장 금지** | 팔로우·메모·그룹은 localStorage 에 저장하지 않음. 로컬은 "내 명함 초안"까지만 |
+| 11 | **90일 익명 정리** | v3 데이터(프로필·팔로우·요청·메모·그룹·차단)가 하나라도 있으면 **삭제하지 않음**(v2.4 정리 함수에 `NOT EXISTS` 조건 추가, GA 시점 반영) |
+| 12 | **v3 프로젝트 분리** | v3 스키마는 **별도 Supabase 프로젝트**(`ap-northeast-2`)에만 실행. v2.4 운영 프로젝트·cron 에 영향 없음 |
+| 13 | **키** | `config.js` 의 Supabase 키는 **빈 값 유지**(공개 배포 = 데모 모드). 테스트·미리보기용 키는 저장소에 커밋하지 않고 `config.local.js`(gitignore)로 주입 |
+
+---
+
+## 3. API 계약 추가분 (짚희 협의, 2026-12-17)
+
+Phase 0 제안(§7)에 더해 아래가 확정·추가되었습니다. 최종 시그니처·DTO 는
+`v3/docs/v3-api-contract.md`(짚희)에서 확정하고, 변경 시 이 표도 함께 갱신합니다.
+
+| # | 추가/변경 | 계약 |
+|---|---|---|
+| 1 | **`listGatherings`** | 내 모임 목록 API. v2.4에는 단건 조회(`getGathering`)만 있고 목록이 **없음** → `adapter.gatherings.list({ cursor, limit })` → `{ items: GatheringSummaryDTO[], nextCursor }` (제목·slug·상태·역할(방장/멤버)·인원·생성/만료일·마지막 활동) |
+| 2 | **이중 검색** | `adapter.search.profiles({ query, mode, cursor, limit })` — **이름 부분일치 + 핸들 일치/부분일치**를 함께 조회하고 `matchKind: 'handle' \| 'name'` 으로 구분해 반환. 반환 필드는 `userId`·`handle`·`displayName`·`matchKind`·`relationship` **뿐**(취향·연락처·알레르기·이메일 불포함) |
+| 3 | **요청 단계 임시 조회 뷰** | 팔로우 **승인 전**에는 `adapter.people.get(userId)` 가 `RequestStageViewDTO` 를 돌려줍니다 — 요청자/대상자 모두 **이름·핸들·요청 소개(intro)·출처 모임**까지만. 취향 카드 전문·연락처·알레르기·메모는 **키 자체가 없음** |
+| 4 | **승인 후 팔로우 뷰** | 승인 뒤에는 같은 호출이 `SharedProfileDTO`(취향 카드 + `contact`/`allergy` 상태 + `myNote`/`myGroups`)를 돌려줍니다. 두 DTO 를 구분하는 필드는 `view: 'request_stage' \| 'following'` |
+| 5 | **`approveFollowRequest` 원자 처리** | 승인은 **한 RPC 로 원자적**으로: ① `follows` 생성 ② `follow_permissions` 를 **같은 트랜잭션에서** 함께 확정(연락처·알레르기 공개 여부를 승인 시점 인자로 받음, 기본 둘 다 `false`) ③ 요청 상태 `accepted` ④ 감사 이벤트 기록. 중간 상태(팔로우는 있는데 권한 행 없음)가 생기지 않음 |
+| 6 | **`tastecard_v3_` 접두 필수** | 신규 함수·RPC·트리거 함수 전부 `tastecard_v3_` 로 시작(정책 8). 새 함수가 PUBLIC 에 열린 채 태어나지 않게 하는 유일한 방법 |
+
+매핑(Phase 0 §7.4 ↔ 확정 이름):
+`requests.send` → `tastecard_v3_send_follow_request` ·
+`requests.respond('accept')` → `tastecard_v3_approve_follow_request`(공개 범위 인자 포함) ·
+`requests.respond('reject')` → `tastecard_v3_reject_follow_request` ·
+`following.list` → `tastecard_v3_list_following` · `gatherings.list` → `tastecard_v3_list_gatherings`
+
+---
+
+## 4. 아직 정해지지 않은 것 (코드는 닫힌 쪽으로 동작)
+
+Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에는 기능을 숨기거나 비공개 기본값**으로 둡니다.
+
+| 항목 | 결정 전 기본값 |
+|---|---|
+| 알림 방식 | 배지·이메일 없음(목록에서만 확인) |
+| 맞팔로우 정책 | 단방향(요청→승인)만, "서로 팔로우" 표시는 Phase 2 |
+| 요청 소개 보존기간 | 거절·취소·만료 즉시 삭제(승인 시 `met_context` 1줄만 관계 메모로 복사) |
+| 검색 노출 범위 | 핸들 검색만, `searchable` 기본 `false` |
+| 차단 정책 | 모임 카드는 그대로 + 양방향 팔로우 즉시 삭제 + 재요청 차단 |
+| v3 프로필 알레르기 동의 | v2.4와 같은 2단계 유지 |
+| 탈퇴 시 인맥 데이터 | 내 명함·권한 즉시 삭제, 팔로워 메모는 이름만 남기고 삭제 |
+| 19세 자기확인 | v3 프로필 생성 시 1회 요구 |
+| 운영 플랜 | 무료 플랜(Closed Beta 규모) |
+
+`config.js` 의 `V3` 블록은 결정 전까지 `null`/`false` 이고, UI 는 `host.flags` 로 숨깁니다.
+
+---
+
+## 5. 다음 단계
+
+1. 짚희: `feat/v3.0-jj` 분기 → `v3/mock/memory-adapter.js`(10) · `tests/v3/fixture.html`(14) · `tests/v3/contract.test.mjs`(16) → `v3/docs/v3-api-contract.md`(11) 확정
+2. 픽희: `v3/schema_v3.sql` Phase 1 구현(테이블 11 + RPC) → Phase 1 어댑터 `v3/store-v3.js` → `storage.js` 최소 노출 5개(`ensureSession`·`existingSession`·`auth`·`rpcRaw`·`mapError`)
+3. 함께: 계약 문서 리뷰 1회 → Phase 1 착수
+4. 별건: `.github/workflows/ci.yml` 은 Pickle 의 GitHub 앱에 `workflows` 권한이 없어 **원격에 올릴 수 없음** — 지현 님이 GitHub 웹에서 파일을 추가하거나 앱 권한을 허용해야 Actions 가 돕니다(2026-12-17 확인).
