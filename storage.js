@@ -1,5 +1,5 @@
 /* ============================================================
-   TasteCard — storage adapter  ·  v2.3
+   TasteCard — storage adapter  ·  v2.4
    ------------------------------------------------------------
    하나의 API 로 두 가지 모드를 제공합니다.
 
@@ -220,7 +220,6 @@
       ownerConsentAllergy: row.owner_consent_allergy !== undefined ? !!row.owner_consent_allergy : null,
       ownerConsentAllergyCollect: row.owner_consent_allergy_collect !== undefined ? !!row.owner_consent_allergy_collect : null,
       ownerConsentAllergyShare: row.owner_consent_allergy_share !== undefined ? !!row.owner_consent_allergy_share : null,
-      contactShared: !!row.contact_shared,
       redacted: !!row.redacted,
       is_sample: !!row.is_sample
     };
@@ -829,10 +828,10 @@
       return makeError('이 작업은 서버 관리자만 실행할 수 있습니다.', 'denied');
     }
     if (/permission denied|row-level security/i.test(msg)) {
-      return makeError('권한이 없습니다. 스키마(v2.3)를 최신 버전으로 실행했는지 확인해 주세요.', 'denied');
+      return makeError('권한이 없습니다. 스키마(v2.4)를 최신 버전으로 실행했는지 확인해 주세요.', 'denied');
     }
     if (/does not exist|Could not find the function|schema cache/i.test(msg)) {
-      return makeError('서버 함수가 없습니다. supabase_schema.sql(v2.3)을 실행한 뒤 Reload schema cache 를 해 주세요.', 'missing_rpc');
+      return makeError('서버 함수가 없습니다. supabase_schema.sql(v2.4)을 실행한 뒤 Reload schema cache 를 해 주세요.', 'missing_rpc');
     }
     if (/Failed to fetch|NetworkError/i.test(msg)) {
       return makeError('네트워크 오류입니다. 연결을 확인한 뒤 다시 시도해 주세요.', 'network');

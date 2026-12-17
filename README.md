@@ -96,7 +96,7 @@ tastecard-web/
 ├── app.js                # 라우팅 · 카드 렌더링 · 통계 · PNG · 공유/개인정보 UI
 ├── storage.js            # 저장소 추상화 (localStorage 데모 ↔ Supabase 익명 인증 + RPC)
 ├── config.js             # Supabase 키 · 도시명 · 예시 카드 · 개인정보 문의처 · CAPTCHA
-├── supabase_schema.sql   # 테이블 · RLS · RPC · 권한 · 정리 (v2.3)
+├── supabase_schema.sql   # 테이블 · RLS · RPC · 권한 · 정리 (v2.4)
 ├── vendor/
 │   ├── fonts/            # Bodoni Moda · Hahmlet · JetBrains Mono · Pretendard (WOFF2 + OFL)
 │   ├── supabase-js/      # @supabase/supabase-js 2.48.1 (MIT · 무결성 기록)
@@ -108,18 +108,19 @@ tastecard-web/
 ├── migrations/
 │   ├── README.md         # 버전별 스키마 변경 구조
 │   ├── template/         # 새 버전 템플릿
-│   └── v2.3/             # v2.3 변경 목록 · 확인 SQL
+│   ├── v2.3/             # v2.3 변경 목록 · 확인 SQL
+│   └── v2.4/             # v2.4 변경 목록 · 확인 SQL
 ├── preview/              # 디자인 미리보기 스크린샷 (배포와 무관)
 ├── tests/
-│   ├── e2e.py            # 브라우저 E2E (Playwright · Chromium, 316 checks)
+│   ├── e2e.py            # 브라우저 E2E (Playwright · Chromium, 355 checks)
 │   ├── previews.py       # preview/*.png 재생성
 │   ├── requirements.txt
 │   ├── smoke.py
 │   ├── sql/
 │   │   ├── harness.html  # PGlite(실제 PostgreSQL WASM) 하네스
-│   │   └── run_sql_tests.py  # 222 checks
+│   │   └── run_sql_tests.py  # 296 checks
 │   └── concurrency/
-│       └── run_concurrency_tests.py  # 실제 PostgreSQL 다중 세션 18 checks
+│       └── run_concurrency_tests.py  # 실제 PostgreSQL 다중 세션 27 checks
 ├── .github/workflows/ci.yml
 └── README.md
 ```
@@ -189,7 +190,7 @@ window.TASTECARD_CONFIG = {
   SUPABASE_ANON_KEY: "eyJhbGciOi...",
   SUPABASE_SDK_INTEGRITY: "sha384-...",   // vendor/supabase-js 파일 해시(SRI). SDK 버전을 바꾸면 함께 갱신
   PRIVACY: {
-    version: "2026-12-v2.3",
+    version: "2026-12-v2.4",
     contact: "privacy@example.com",       // 운영 전 실제 문의처
     retentionDays: 30,
     graceDays: 7
@@ -233,7 +234,7 @@ SDK 버전을 올릴 때는 `vendor/` 파일·`storage.js` 의 `SDK_URL`/`SDK_IN
 
 ---
 
-## 데이터 모델 (v2.3)
+## 데이터 모델 (v2.4)
 
 ```sql
 gatherings (
@@ -298,6 +299,26 @@ tastecard_join_attempts (          -- 입장 시도(별도 트랜잭션 기록)
 tastecard_consent_events (         -- 동의 변경 감사(1년)
   id bigserial, gathering_id, user_id, action, field,
   from_value, to_value, policy_version, at
+)
+
+card_deletion_codes (              -- v2.4: 삭제 코드(원문 미저장 · SHA-256 + salt)
+  card_id uuid pk fk→cards on delete cascade,
+  gathering_id uuid fk→gatherings on delete cascade,
+  owner_id uuid, code_hash text unique, salt text,
+  created_at, rotated_at
+)
+
+tastecard_delete_attempts (        -- v2.4: 삭제 시도(slug 단위 시간당 10회)
+  id uuid pk, user_id, slug text, at, used_at, result
+)
+
+tastecard_cron_runs (              -- v2.4: cron 실행 기록(개인정보 0건)
+  id bigserial pk, job text, run_at, status, dry_run bool,
+  deleted_count int, error_message text
+)
+
+tastecard_schema_versions (        -- v2.4: 적용된 스키마 버전(2.3 · 2.4)
+  version text pk, applied_at, notes text
 )
 
 cards_view (                       -- security_invoker 뷰
@@ -452,17 +473,17 @@ select public.tastecard_cleanup_orphan_anon_users(true);
 ```bash
 python3 -m http.server 8811 &            # 저장소 루트에서
 pip install -r tests/requirements.txt
-python3 tests/sql/run_sql_tests.py       # 222 checks (PGlite)
-python3 tests/e2e.py                     # 316 checks (Chromium)
-python3 tests/concurrency/run_concurrency_tests.py  # 18 checks (real PostgreSQL, multi-session)
+python3 tests/sql/run_sql_tests.py       # 296 checks (PGlite)
+python3 tests/e2e.py                     # 355 checks (Chromium)
+python3 tests/concurrency/run_concurrency_tests.py  # 27 checks (real PostgreSQL, multi-session)
 ```
 
-**합계 556 checks** (로컬) + **서울 실환경 227 checks** (REST 115 · 모바일 E2E 112) = **783 checks, 실패 0**
-(2026-12-17 v2.4 2단계 기준)
+**합계 678 checks** (로컬: 296 + 355 + 27) + **서울 실환경 273 checks** (REST 144 · 모바일 E2E 129) = **951 checks, 실패 0**
+(2026-12-17 v2.4 3단계 기준)
 
-- **스키마 222** — 문법·재실행 · v1/구 시그니처 제거 · 테이블/컬럼/제약 · **함수별 권한(내부 함수 authenticated/anon 불가, 공개 RPC 만 authenticated)** · 새 함수 기본 차단 트리거 · 감사 RPC · default-deny 재현 · 처리방침 RPC · 모임 개설 5/24h · 정원 2~200 · **입장 시도 기록·실패 포함·10회 제한** · 잘못된 토큰/차단/종료/만료/정원 · **동의 단일 출처** · **연락처/알레르기 분리 RLS·직접 조회 차단** · 필드별 철회·재동의 · 기본 공유 철회 시 카드 자체 비노출 · 알레르기 모순 22023 · 논알코올 · **복합 FK CASCADE(유령 카드 방지)** · 잠금 순서 정적 검증 · 종료 시 민감정보 삭제 · 만료/7일 정리 · 익명 계정 정리(소유 모임 보호) · **v1→v2.3·v2.2→v2.3 마이그레이션** · Realtime 발행 범위
-- **브라우저 316** — 7항목 폼·5구획·모순 확인·논알코올·XSS · 내 카드 PNG/링크/텍스트 민감정보 기본 제외·선택 포함 · **모임방 타인 카드 내보내기 제거·공유 카드 재공유 시 민감정보 강제 제외** · **기본/연락처/알레르기 분리 동의** · **비공개 알레르기 통계 제외/‘비공개’ 집계** · 철회 즉시 반영 · **모임 요약 이름+알레르기·초대 링크 기본 제외** · **알레르기 외부 공유 확인 모달** · 개인정보 안내 · 초안 민감정보 미저장/로컬 삭제 · **초대 토큰 주소창 제거** · **입장 전 미리보기(멤버가 되지 않음)** · 방장만 초대 패널 · 재발급/내보내기 시 토큰 회전·영구 차단·해제 · 종료 시 민감정보 삭제 · CSP/Referrer/SRI · **지연 인증(init 은 로그인 안 함)** · 세션 유실/멀티 탭 1회 로그인 · Realtime cards 구독·탭 복귀/온라인/20초 재조회 · 내부 오류 문구 숨김 · 공유 링크 자료형/길이 검증 · **v2.4: 외부 폰트·CDN 참조 0건(파일·CSP·실제 요청) · 네 폰트 로컬 로드 · SDK 무결성 해시 일치 · 원본/사본 저장 범위 기본값·선택 동작 · 다른 모임 교차 누수 0건 · 종료·나가기·강제 퇴장·익명 세션 초기화 뒤에도 개인 원본 유지**
-- **동시성 18** — 저장↔철회, 철회↔저장, **강제 퇴장↔입장(유령 멤버 없음)**, 정원 마지막 자리 경쟁, 토큰 재발급↔입장, 저장/철회 반복(교착 없음)
+- **스키마 296** — 문법·재실행 · v1/구 시그니처 제거 · 테이블/컬럼/제약 · **함수별 권한(내부 함수 authenticated/anon 불가, 공개 RPC 만 authenticated)** · 새 함수 기본 차단 트리거 · 감사 RPC · default-deny 재현 · 처리방침 RPC · 모임 개설 5/24h · 정원 2~200 · **입장 시도 기록·실패 포함·10회 제한** · 잘못된 토큰/차단/종료/만료/정원 · **동의 단일 출처** · **연락처/알레르기 분리 RLS·직접 조회 차단** · 필드별 철회·재동의 · 기본 공유 철회 시 카드 자체 비노출 · 알레르기 모순 22023 · 논알코올 · **복합 FK CASCADE(유령 카드 방지)** · 잠금 순서 정적 검증 · 종료 시 민감정보 삭제 · 만료/7일 정리 · 익명 계정 정리(소유 모임 보호) · **v1→v2.3·v2.2→v2.3 마이그레이션** · Realtime 발행 범위
+- **브라우저 355** — 7항목 폼·5구획·모순 확인·논알코올·XSS · 내 카드 PNG/링크/텍스트 민감정보 기본 제외·선택 포함 · **모임방 타인 카드 내보내기 제거·공유 카드 재공유 시 민감정보 강제 제외** · **기본/연락처/알레르기 분리 동의** · **비공개 알레르기 통계 제외/‘비공개’ 집계** · 철회 즉시 반영 · **모임 요약 이름+알레르기·초대 링크 기본 제외** · **알레르기 외부 공유 확인 모달** · 개인정보 안내 · 초안 민감정보 미저장/로컬 삭제 · **초대 토큰 주소창 제거** · **입장 전 미리보기(멤버가 되지 않음)** · 방장만 초대 패널 · 재발급/내보내기 시 토큰 회전·영구 차단·해제 · 종료 시 민감정보 삭제 · CSP/Referrer/SRI · **지연 인증(init 은 로그인 안 함)** · 세션 유실/멀티 탭 1회 로그인 · Realtime cards 구독·탭 복귀/온라인/20초 재조회 · 내부 오류 문구 숨김 · 공유 링크 자료형/길이 검증 · **v2.4: 외부 폰트·CDN 참조 0건(파일·CSP·실제 요청) · 네 폰트 로컬 로드 · SDK 무결성 해시 일치 · 원본/사본 저장 범위 기본값·선택 동작 · 다른 모임 교차 누수 0건 · 종료·나가기·강제 퇴장·익명 세션 초기화 뒤에도 개인 원본 유지**
+- **동시성 27** — 저장↔철회, 철회↔저장, **강제 퇴장↔입장(유령 멤버 없음)**, 정원 마지막 자리 경쟁, 토큰 재발급↔입장, 저장/철회 반복(교착 없음)
 - 콘솔/페이지 오류 0건
 
 > PGlite 는 단일 연결이라 행 잠금 경쟁을 재현할 수 없습니다. 그래서 `tests/concurrency/` 가

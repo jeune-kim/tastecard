@@ -1,5 +1,5 @@
 /* ============================================================
-   TasteCard — app  ·  v2.3
+   TasteCard — app  ·  v2.4
    Vanilla JS · no build step · no framework
    ------------------------------------------------------------
    입력 7항목 : Likes · Avoid · Drink Preference · Allergy ·

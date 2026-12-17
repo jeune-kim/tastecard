@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 로컬 전용 설정 — 실제 Supabase 키가 들어간 파일은 커밋하지 않습니다
+config.local.js
+config.override.js
+*.local.js
+
+# 테스트용 복제 사본 (키가 채워진 사본은 저장소 밖에서 관리)
+tastecard-test/
+
+# OS · 편집기 · 임시
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
