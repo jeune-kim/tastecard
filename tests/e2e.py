@@ -616,8 +616,16 @@ def main():
                 ("내보내진 사용자" in kicked_text or "찾을 수 없" in kicked_text or "초대 코드가 필요" in kicked_text or "올바르지 않습니다" in kicked_text)
                 and guest.locator("#gDash").count() == 0 and "참여 완료" not in kicked_text,
                 kicked_text[:200])
+        r.check("내보내진 사람의 브라우저에는 초대 토큰이 남지 않는다",
+                guest.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug) in (None, ""),
+                guest.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug))
+        # 링크를 다시 붙여 넣으면 서버가 차단으로 거부한다(차단은 토큰 재발급보다 우선).
+        cur_token = gathering_by_slug(host, slug)["invite"]["token"]
+        guest.goto(BASE + "#g/" + slug + "?t=" + cur_token, wait_until="networkidle")
+        guest.wait_for_timeout(900)
+        banned_text = guest.inner_text("#gatheringRoot")
         r.check("내보내진 사람에게는 재입장 불가 안내가 나온다",
-                "재입장할 수 없습니다" in kicked_text and "차단" in kicked_text, kicked_text[:200])
+                "재입장할 수 없습니다" in banned_text and "차단" in banned_text, banned_text[:200])
 
         # 본인 탈퇴 (강제 퇴장 때 토큰도 재발급되므로 현재 토큰을 다시 읽습니다)
         new_token = gathering_by_slug(host, slug)["invite"]["token"]
@@ -634,6 +642,9 @@ def main():
         p_left.click("#confirmYes")
         p_left.wait_for_timeout(800)
         r.check("탈퇴하면 홈으로 돌아간다", "#g/" not in p_left.url, p_left.url)
+        r.check("탈퇴하면 보관하던 초대 토큰도 지운다",
+                p_left.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug) in (None, ""),
+                p_left.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug))
 
         # 방장은 탈퇴 불가
         res = host.evaluate("async (gid) => { try { await TasteCardStore.leaveGathering(gid); return 'left'; } catch(e){ return e.message; } }", gid)
@@ -686,13 +697,15 @@ def main():
 
         # 같은 초대 링크로 재입장 시도
         gb.goto(BASE + "#g/" + sban + "?t=" + tban, wait_until="networkidle")
-        gb.reload(wait_until="networkidle")
         gb.wait_for_timeout(800)
         t1 = gb.inner_text("#gatheringRoot")
         r.check("같은 초대 링크로 재입장할 수 없다",
                 "재입장할 수 없습니다" in t1 and "내보내진 사용자는 재입장할 수 없습니다" in t1, t1[:220])
         r.check("차단된 사람에게는 입장 폼·대시보드를 주지 않는다",
                 gb.locator("#gateInput").count() == 0 and gb.locator("#gDash").count() == 0)
+        r.check("차단되면 브라우저에 보관된 초대 토큰도 지운다",
+                gb.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", sban) in (None, ""),
+                gb.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", sban))
 
         # 초대 토큰을 재발급해도 차단 유지
         hb.reload(wait_until="networkidle")
@@ -704,7 +717,6 @@ def main():
         tban2 = gathering_by_slug(hb, sban)["invite"]["token"]
         r.check("초대 토큰이 재발급된다", bool(tban2) and tban2 != tban, tban2)
         gb.goto(BASE + "#g/" + sban + "?t=" + tban2, wait_until="networkidle")
-        gb.reload(wait_until="networkidle")
         gb.wait_for_timeout(800)
         r.check("새 토큰으로도 재입장할 수 없다",
                 "재입장할 수 없습니다" in gb.inner_text("#gatheringRoot"), gb.inner_text("#gatheringRoot")[:220])
@@ -775,6 +787,9 @@ def main():
         r.check("종료 안내 배너", "종료된 모임입니다" in host.inner_text("#gatheringRoot"))
         r.check("종료 후 참여 폼이 사라진다", host.locator("#joinFormHost").count() == 0)
         r.check("종료 후에도 대시보드는 남는다", host.locator("#gDash").count() == 1)
+        r.check("종료하면 보관하던 초대 토큰도 지운다",
+                host.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug) in (None, ""),
+                host.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug))
 
         res = host.evaluate("async (gid) => { try { await TasteCardStore.saveCard(gid, {nameKo:'종료후'}, {consent:true}); return 'ok'; } catch(e){ return {e: e.message}; } }", gid)
         r.check("종료된 모임은 카드 수정 차단", (isinstance(res, dict) and "종료된" in res["e"]) or (isinstance(res, str) and "종료된" in res), str(res))
@@ -1385,6 +1400,156 @@ def main():
         r.check("모임 종료 시 민감정보가 데모에서도 삭제된다", all(not x["contact"] and not x["allergies"] and not x["none"] for x in purged), json.dumps(purged, ensure_ascii=False))
         r.check("v2.3 개인정보 흐름에서 페이지 오류가 없다", len(e9b) == 0, json.dumps(e9b[:5], ensure_ascii=False))
         ctx9.close()
+
+        # ──────────────────────────────────────────────
+        r.section("15. 새로고침 · 다중 탭 · 네트워크 지연/실패 · 민감정보 즉시 삭제")
+        ctx10 = browser.new_context(viewport={"width": 1440, "height": 1000},
+                                    permissions=["clipboard-read", "clipboard-write"])
+        h10, e10 = open_page(ctx10, "#/new")
+        fill_card(h10, "호스트10")
+        h10.click(".back-details > summary")
+        h10.wait_for_timeout(150)
+        h10.fill('[data-field="contact"]', "host10@example.com")
+        h10.click('button[type="submit"]')
+        h10.wait_for_timeout(350)
+        slug10, tok10, _u10 = make_host(h10, "민감정보 즉시삭제 모임", "서초", with_card=False)
+        h10.wait_for_timeout(700)
+
+        g10, e10b = open_page(ctx10, "#g/" + slug10 + "?t=" + tok10)
+        g10.wait_for_selector("#joinFormHost", timeout=8000)
+        g10.fill('[data-field="nameKo"]', "게스트10")
+        g10.locator("#joinFormHost").get_by_text("더 채우기", exact=False).click()
+        g10.wait_for_timeout(200)
+        g10.locator("#joinFormHost").get_by_text("뒷면 정보 추가", exact=False).click()
+        g10.wait_for_timeout(300)
+        g10.fill('[data-field="contact"]', "guest10@example.com")
+        box10 = g10.locator('[data-tags="allergies"] [data-tag-input]')
+        box10.click(); box10.type("새우"); box10.press("Enter")
+        g10.check("#consentShare", force=True)
+        g10.check("#consentContact", force=True)
+        g10.check("#consentAllergy", force=True)
+        g10.click('#joinFormHost button[type="submit"]')
+        g10.wait_for_timeout(1200)
+        r.check("다중 탭(방장+게스트)에서 새 참석자가 참여한다", "참여 완료" in g10.inner_text("#gJoin"), g10.inner_text("#gJoin")[:200])
+        h10.wait_for_timeout(1500)
+        r.check("다중 탭 동기화 — 방장 화면에 게스트 카드가 들어온다", "게스트10" in h10.inner_text("#gDash"), h10.inner_text("#gDash")[:200])
+
+        # (1) 새로고침 — 방장 초대 링크·상태 유지
+        tok_now = gathering_by_slug(h10, slug10)["invite"]["token"]
+        h10.reload(wait_until="networkidle")
+        h10.wait_for_timeout(1000)
+        invite_now = h10.inner_text("#gInviteUrl")
+        r.check("새로고침 후에도 방장 초대 링크가 현재 토큰으로 복원된다", tok_now in invite_now, invite_now)
+        r.check("새로고침 후 sessionStorage 토큰이 현재 토큰과 같다",
+                h10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10) == tok_now,
+                h10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10))
+        r.check("새로고침 후에도 참석자 카드가 남아 있다", "게스트10" in h10.inner_text("#gDash"), h10.inner_text("#gDash")[:200])
+
+        # (2) 토큰 재발급 — sessionStorage 동기화
+        h10.click("#gRotate")
+        h10.wait_for_timeout(250)
+        h10.click("#confirmYes")
+        h10.wait_for_timeout(900)
+        tok_rot = gathering_by_slug(h10, slug10)["invite"]["token"]
+        r.check("재발급 후 화면 링크가 새 토큰으로 바뀐다", tok_rot != tok_now and tok_rot in h10.inner_text("#gInviteUrl"), h10.inner_text("#gInviteUrl"))
+        r.check("재발급 직후 sessionStorage 도 새 토큰으로 바뀐다",
+                h10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10) == tok_rot,
+                h10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10))
+        h10.reload(wait_until="networkidle")
+        h10.wait_for_timeout(1000)
+        r.check("재발급 뒤 새로고침해도 옛 토큰이 되살아나지 않는다", tok_rot in h10.inner_text("#gInviteUrl") and tok_now not in h10.inner_text("#gInviteUrl"), h10.inner_text("#gInviteUrl"))
+
+        # 재발급 실패(네트워크 오류) 시 기존 링크·화면이 깨지지 않는다
+        h10.evaluate("() => { window.__origRotate = TasteCardStore.rotateInviteToken; TasteCardStore.rotateInviteToken = () => Promise.reject(new Error('network down')); }")
+        h10.click("#gRotate")
+        h10.wait_for_timeout(250)
+        h10.click("#confirmYes")
+        h10.wait_for_timeout(700)
+        r.check("재발급 실패 시 오류만 알리고 기존 링크는 그대로 둔다",
+                "network down" in toast_text(h10) and tok_rot in h10.inner_text("#gInviteUrl"), toast_text(h10) + " | " + h10.inner_text("#gInviteUrl"))
+        h10.evaluate("() => { TasteCardStore.rotateInviteToken = window.__origRotate; }")
+
+        # (3) 내보내기(강제 퇴장) — 토큰 재발급 · sessionStorage 동기화
+        g11, e10c = open_page(ctx10, "#g/" + slug10 + "?t=" + tok_rot)
+        g11.wait_for_selector("#joinFormHost", timeout=8000)
+        g11.fill('[data-field="nameKo"]', "게스트11")
+        g11.check("#consentShare", force=True)
+        g11.click('#joinFormHost button[type="submit"]')
+        g11.wait_for_timeout(1100)
+        g11_id = g11.evaluate("() => sessionStorage.getItem('tastecard.client')")
+        h10.reload(wait_until="networkidle")
+        h10.wait_for_timeout(1000)
+        kick10 = h10.locator(f'[data-kick="{g11_id}"]')
+        r.check("내보내기 버튼이 있다(네트워크 정상)", kick10.count() == 1)
+        kick10.click()
+        h10.wait_for_timeout(250)
+        h10.click("#confirmYes")
+        h10.wait_for_timeout(1000)
+        tok_kick = gathering_by_slug(h10, slug10)["invite"]["token"]
+        r.check("내보내기 직후 sessionStorage 토큰도 새 토큰으로 바뀐다",
+                tok_kick != tok_rot and h10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10) == tok_kick,
+                (tok_kick, h10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10)))
+        r.check("내보낸 참석자의 브라우저에는 초대 토큰이 남지 않는다",
+                g11.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10) in (None, ""),
+                g11.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10))
+
+        # (4) 동의 철회가 네트워크 오류 중에도 상대 API·화면에서 즉시 반영된다
+        h10.wait_for_timeout(400)
+        before10 = h10.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const g = cs.find(c => c.nameKo === '게스트10'); return g ? {contact: g.contact, allergies: g.allergies} : null; }", gathering_by_slug(h10, slug10)["id"])
+        r.check("철회 전: 방장에게 게스트 연락처·알레르기가 보인다", before10 and before10["contact"] == "guest10@example.com" and "새우" in before10["allergies"], json.dumps(before10, ensure_ascii=False))
+        g10.evaluate("() => { window.__origListCards = TasteCardStore.listCards; TasteCardStore.listCards = () => Promise.reject(new Error('network down')); }")
+        g10.click('[data-act="contact-off"]')
+        g10.wait_for_timeout(900)
+        after10 = h10.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const g = cs.find(c => c.nameKo === '게스트10'); return g ? {contact: g.contact, allergies: g.allergies} : null; }", gathering_by_slug(h10, slug10)["id"])
+        r.check("내 화면 조회가 실패해도 철회는 서버에 반영된다(상대에게 연락처 0)", after10 is not None and after10["contact"] == "", json.dumps(after10, ensure_ascii=False))
+        g10.evaluate("() => { TasteCardStore.listCards = window.__origListCards; }")
+        g10.wait_for_timeout(300)
+
+        # (5) 모임 종료 — 서버 재조회가 멈춰 있어도 메모리·화면에서 민감정보 즉시 삭제
+        r.check("종료 전: 방장 메모리에 연락처·알레르기가 있다",
+                h10.evaluate("() => { const cs = (TasteCardCore._state().gatheringCards) || []; return cs.some(c => c.contact || (c.allergies && c.allergies.length)); }"))
+        h10.evaluate("() => { window.__origListCards = TasteCardStore.listCards; TasteCardStore.listCards = () => new Promise(function () {}); }")
+        h10.click("#gClose")
+        h10.wait_for_timeout(250)
+        h10.click("#confirmYes")
+        h10.wait_for_timeout(600)
+        mem10 = h10.evaluate("() => ((TasteCardCore._state().gatheringCards) || []).map(c => ({n: c.nameKo, contact: c.contact, allergies: c.allergies, state: c.allergyState}))")
+        r.check("종료 즉시 메모리(state)에서 연락처·알레르기가 지워진다(재조회 대기 없이)",
+                all((not c["contact"] and not c["allergies"]) for c in mem10), json.dumps(mem10, ensure_ascii=False))
+        dash10 = h10.inner_text("#gDash")
+        r.check("종료 즉시 화면(대시보드)에서도 알레르기가 사라진다", "갑각류" not in dash10 and "새우" not in dash10 and "땅콩" not in dash10, dash10[:300])
+        r.check("종료 후 열려 있던 모달·민감정보 DOM 이 남지 않는다", h10.locator("#modal").is_hidden())
+        h10.click('[data-act="summary"]')
+        h10.wait_for_timeout(400)
+        try:
+            clip10 = h10.evaluate("() => navigator.clipboard.readText()")
+        except Exception as exc:
+            clip10 = "(clipboard-unavailable) " + str(exc)[:60]
+        r.check("종료 후 모임 요약(메모리 기반)에도 알레르기·연락처가 없다",
+                "갑각류" not in clip10 and "새우" not in clip10 and "host10@example.com" not in clip10, str(clip10)[:300])
+        h10.evaluate("() => { TasteCardStore.listCards = window.__origListCards; }")
+        h10.wait_for_timeout(1200)
+        dash10b = h10.inner_text("#gDash")
+        r.check("재조회가 정상으로 돌아와도 민감정보는 다시 나타나지 않는다", "갑각류" not in dash10b and "새우" not in dash10b, dash10b[:300])
+        r.check("종료 후 서버(데모 DB)에서도 연락처·알레르기가 삭제되다",
+                all(not c.get("contact") and not c.get("allergies") for c in (demo_db(h10)["cards"].get(gathering_by_slug(h10, slug10)["id"]) or [])))
+
+        # (6) 다중 탭 — 종료가 다른 탭에도 즉시 반영
+        g10.wait_for_timeout(1500)
+        r.check("다중 탭: 다른 탭에도 종료 상태가 반영된다", "CLOSED" in g10.inner_text("#gatheringRoot"), g10.inner_text("#gatheringRoot")[:200])
+        r.check("다중 탭: 다른 탭에서도 민감정보가 사라진다", "새우" not in g10.inner_text("#gatheringRoot"), g10.inner_text("#gatheringRoot")[:300])
+        r.check("다중 탭: 종료 후 다른 탭에 보관된 초대 토큰도 지운다",
+                g10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10) in (None, ""),
+                g10.evaluate("(s) => sessionStorage.getItem('tastecard.invite.' + s)", slug10))
+
+        # (7) 모임방을 떠나면 메모리에서도 모임 상태를 비운다
+        g10.goto(BASE + "#/", wait_until="networkidle")
+        g10.wait_for_timeout(500)
+        left_mem = g10.evaluate("() => { const s = TasteCardCore._state(); return {cards: (s.gatheringCards || []).length, g: !!s.gathering, consent: !!s.myConsent}; }")
+        r.check("모임방을 나가면 메모리에서 모임 상태를 비운다", left_mem["cards"] == 0 and not left_mem["g"] and not left_mem["consent"], json.dumps(left_mem))
+        r.check("새로고침·다중 탭·네트워크 오류 구간에서 페이지 오류가 없다",
+                len(e10 + e10b + e10c) == 0, json.dumps((e10 + e10b + e10c)[:5], ensure_ascii=False))
+        ctx10.close()
 
         c.close()
         browser.close()

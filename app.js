@@ -1305,7 +1305,14 @@
     }
     state.subscribedGid = null;
     state.editingJoin = false;
-    if (state.route.name !== 'gathering') state.suggestedName = '';
+    if (state.route.name !== 'gathering') {
+      state.suggestedName = '';
+      // 모임방을 떠나면 다른 참석자의 카드(연락처·알레르기 포함)를 메모리에 남기지 않습니다.
+      state.gathering = null;
+      state.gatheringCards = [];
+      state.myConsent = null;
+      state.joined = false;
+    }
   }
 
   function route() {
@@ -1576,11 +1583,18 @@
         paintGathering(g, []);
         return;
       }
+      // 종료된 모임의 초대 토큰은 더 이상 열리지 않으므로 이 탭에 보관하지 않습니다.
+      if (g.status === 'closed' && Store.forgetInvite) Store.forgetInvite(g.slug);
       // 방장이면 초대 토큰을 서버에서 받아옵니다(일반 참석자에게는 내려오지 않음).
+      // 재발급·내보내기 뒤에는 이 탭의 sessionStorage 값이 옛 토큰일 수 있으므로,
+      // 방장일 때는 보관된 값이 있어도 서버 값을 우선하고 sessionStorage 도 함께 맞춥니다.
       var tokenReady = Promise.resolve();
-      if (isHost(g) && !state.inviteToken) {
+      if (isHost(g)) {
         tokenReady = Store.getInviteToken(g.id).then(function (out) {
-          state.inviteToken = (out && out.invite_token) || '';
+          var fresh = (out && out.invite_token) || '';
+          if (!fresh) return;
+          state.inviteToken = fresh;
+          if (Store.rememberInvite) Store.rememberInvite(g.slug, fresh);
         }).catch(function (err) {
           if (global.console) console.warn('[TasteCard] invite token', err);
         });
@@ -1615,6 +1629,8 @@
     var root = $('#gatheringRoot');
     if (!root) return;
     var banned = reason === 'banned';
+    // 내보내진(차단된) 사람의 브라우저에 초대 토큰을 남겨 두지 않습니다.
+    if (banned && Store.forgetInvite) Store.forgetInvite(slug);
     root.innerHTML = '' +
       '<div class="g-head">' +
         '<a class="back-link" href="#/">← 처음으로</a>' +
@@ -1771,14 +1787,19 @@
       closeBtn.addEventListener('click', function () {
         openConfirm('모임 종료', '종료하면 새로 참여하거나 카드를 수정할 수 없습니다. 참석자의 연락처·알레르기는 즉시 삭제되고, 이름·취향 기록만 남아 계속 볼 수 있습니다.', '종료하기', function () {
           Store.closeGathering(g.id).then(function (updated) {
-            toast('모임을 종료했어요.');
             // 응답은 상태 변화만 담은 부분 결과입니다. 모임 전체(g)를 덮어쓰지 않고 바뀐 값만 반영합니다.
             state.gathering = Object.assign({}, state.gathering || g, {
               status: 'closed',
               updated_at: (updated && updated.updated_at) || (state.gathering || g).updated_at
             });
+            // 종료가 성공한 순간, 서버의 삭제 응답·재조회 결과를 기다리지 않고
+            // 메모리(state)와 화면에 남은 연락처·알레르기를 즉시 지웁니다.
+            // (재조회가 늦거나 실패해도 민감정보가 남지 않게 하기 위함입니다.)
+            scrubGatheringSecrets();
+            if (Store.forgetInvite) Store.forgetInvite(g.slug);
+            toast('모임을 종료했어요.');
             paintGathering(state.gathering, state.gatheringCards);
-            // 종료와 함께 서버의 연락처·알레르기가 삭제되므로 화면도 서버 기준으로 다시 읽습니다.
+            // 서버 기준으로 한 번 더 맞춥니다. 실패·지연되어도 위에서 지운 상태가 유지됩니다.
             refreshCards(state.gathering, false);
           }).catch(function (err) { toast(err.message || '모임을 종료하지 못했습니다.'); });
         });
@@ -1793,6 +1814,8 @@
             if (!ok) { toast('모임을 삭제하지 못했습니다.'); return; }
             state.gathering = null;
             state.gatheringCards = [];
+            state.myConsent = null;
+            if (Store.forgetInvite) Store.forgetInvite(g.slug);
             toast('모임을 삭제했어요.');
             navigate('#/');
           }).catch(function (err) { toast(err.message || '모임을 삭제하지 못했습니다.'); });
@@ -1807,6 +1830,8 @@
           Store.rotateInviteToken(g.id).then(function (updated) {
             // 응답은 새 토큰 정보만 담은 부분 결과입니다. 모임 전체(g)를 덮어쓰지 않고 바뀐 값만 반영합니다.
             state.inviteToken = (updated && updated.invite_token) || '';
+            // 새로고침해도 옛 토큰이 되살아나지 않도록 이 탭의 보관값도 즉시 바꿉니다.
+            if (state.inviteToken && Store.rememberInvite) Store.rememberInvite(g.slug, state.inviteToken);
             state.gathering = Object.assign({}, state.gathering || g, {
               updated_at: (updated && updated.updated_at) || (state.gathering || g).updated_at
             });
@@ -1968,6 +1993,15 @@
           } else if (action === 'leave') {
             openConfirm('모임 나가기', '이 모임방에서 나가면 내 카드도 함께 삭제됩니다. 다시 참여하려면 초대 링크가 필요합니다.', '나가기', function () {
               Store.leaveGathering(g.id).then(function () {
+                // 다른 참석자의 카드(연락처·알레르기)와 초대 토큰을 이 브라우저에 남기지 않습니다.
+                state.gathering = null;
+                state.gatheringCards = [];
+                state.myConsent = null;
+                state.joined = false;
+                if (state.unsubscribe) { try { state.unsubscribe(); } catch (e) { /* ignore */ } }
+                state.unsubscribe = null;
+                state.subscribedGid = null;
+                if (Store.forgetInvite) Store.forgetInvite(g.slug);
                 toast('모임에서 나갔어요.');
                 navigate('#/');
               }).catch(function (err) { toast(err.message || '모임에서 나가지 못했습니다.'); });
@@ -2119,7 +2153,11 @@
           var label = row ? (row.querySelector('.member-name') || {}).textContent : '이 참석자';
           openConfirm('참석자 내보내기', (label || '이 참석자') + '를 모임에서 내보냅니다. 그 사람의 카드도 함께 삭제되고, 초대 링크가 다시 발급되어도 재입장할 수 없습니다.', '내보내기', function () {
             Store.kickMember(g.id, uid).then(function (out) {
-              if (out && out.invite_token) state.inviteToken = out.invite_token;
+              if (out && out.invite_token) {
+                state.inviteToken = out.invite_token;
+                // 내보내기와 함께 토큰이 재발급됩니다. 이 탭의 보관값도 새 토큰으로 맞춥니다.
+                if (Store.rememberInvite) Store.rememberInvite(g.slug, out.invite_token);
+              }
               toast('참석자를 내보냈어요. 초대 링크도 새로 발급되어 기존 링크로는 들어올 수 없습니다.');
               return refreshCards(g, false).then(function () {
                 // 내보내기로 초대 토큰도 바뀌므로 화면의 초대 링크·참석자 관리·차단 목록을 함께 다시 그립니다.
@@ -2193,6 +2231,41 @@
     if (countEl) countEl.textContent = state.gatheringCards.length + '명 참여';
   }
 
+  /** 카드 한 건에서 민감정보(연락처·알레르기)만 지운 사본을 만듭니다. */
+  function withoutCardSecrets(card) {
+    if (!card) return card;
+    return Object.assign({}, card, {
+      contact: '',
+      contactShared: false,
+      allergies: [],
+      allergyNone: false,
+      allergyState: 'private',
+      allergyShared: false,
+      ownerConsentContact: false,
+      ownerConsentAllergy: false
+    });
+  }
+
+  /**
+   * 모임 종료 직후 — 서버 재조회(refreshCards)의 성공·실패·지연과 무관하게
+   * 메모리(state)·DOM·열린 모달에 남은 연락처·알레르기를 즉시 지웁니다.
+   */
+  function scrubGatheringSecrets() {
+    if (state.gatheringCards && state.gatheringCards.length) {
+      state.gatheringCards = state.gatheringCards.map(withoutCardSecrets);
+    }
+    if (state.myConsent) {
+      state.myConsent = Object.assign({}, state.myConsent, {
+        consent_contact: false,
+        consent_allergy: false,
+        contact_consented_at: null,
+        allergy_consented_at: null
+      });
+    }
+    var modal = $('#modal');
+    if (modal && !modal.hidden) closeModal();
+  }
+
   function refreshConsent(g) {
     if (!g) return Promise.resolve(null);
     return Store.getMyConsent(g.id).then(function (c) {
@@ -2213,6 +2286,8 @@
           paintAccessLost(g.slug);
           return;
         }
+        // 다른 탭에서 종료한 경우처럼 재조회로 종료를 알게 되면 보관된 초대 토큰도 함께 지웁니다.
+        if (fresh.status === 'closed' && Store.forgetInvite) Store.forgetInvite(fresh.slug);
         if (fresh.status !== g.status) {
           state.gathering = fresh;
           state.gatheringCards = cards;
@@ -2240,6 +2315,8 @@
   function paintAccessLost(slug) {
     var root = $('#gatheringRoot');
     if (!root) return;
+    // 다시 들어올 수 없는 모임의 초대 토큰을 브라우저에 남기지 않습니다.
+    if (slug && Store.forgetInvite) Store.forgetInvite(slug);
     root.innerHTML = '' +
       '<div class="g-head">' +
         '<a class="back-link" href="#/">← 처음으로</a>' +
@@ -3452,6 +3529,8 @@
 
   /* Expose pure helpers for tests / console */
     global.TasteCardCore = {
+    // 테스트/콘솔용 읽기 전용 스냅샷 (내 브라우저 메모리에 있는 현재 상태)
+    _state: function () { return state; },
     normCard: normCard,
     stripSensitive: stripSensitive,
     isNonAlcohol: isNonAlcohol,
