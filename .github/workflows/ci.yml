@@ -1,0 +1,49 @@
+name: TasteCard CI
+
+on:
+  push:
+    branches: [main, 'feat/v3.0']
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tests/requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Start static server
+        run: |
+          python -m http.server 8811 --bind 127.0.0.1 > /tmp/tastecard-http.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8811/index.html > /dev/null && break
+            sleep 1
+          done
+
+      - name: SQL schema tests (PGlite · Supabase roles)
+        run: python tests/sql/run_sql_tests.py
+
+      - name: Browser E2E (Chromium · demo mode)
+        run: python tests/e2e.py
+
+      - name: Multi-session concurrency tests (real PostgreSQL)
+        run: python tests/concurrency/run_concurrency_tests.py
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tastecard-shots
+          path: tests/shots/
+          if-no-files-found: ignore
