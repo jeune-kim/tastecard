@@ -1,0 +1,7 @@
+{
+  "name": "qrcode-generator",
+  "version": "bundled (file: vendor/qrcode.js)",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2009 Kazuhiko Arase",
+  "source": "https://github.com/kazuhikoarase/qrcode-generator"
+}

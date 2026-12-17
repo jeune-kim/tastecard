@@ -950,7 +950,8 @@
       '<div class="modal-actions"><button class="btn btn-sm btn-line" type="button" data-close>닫기</button></div>');
   }
 
-  function formHTML(compact, withConsent) {
+  function formHTML(compact, withConsent, opts) {
+    opts = opts || {};
     var core = [
       nameSection(),
       chipsSection('likes', '좋아하는 음식', 'Likes'),
@@ -978,13 +979,39 @@
     }
 
     var consent = withConsent ? consentBoxesHTML(compact) : '';
+    var scope = opts.scopeChoice ? scopeChoiceHTML(!!opts.hasPersonalCard) : '';
 
     return '<form class="taste-form" novalidate>' + body + consent +
+      (opts.scopeChoice ? scope : '') +
       '<div class="form-actions">' +
         '<button class="btn btn-solid btn-block" type="submit">' + submitLabel + '</button>' +
       '</div>' +
-      (compact ? '' : '<p class="form-note">입력한 내용은 이 브라우저에 자동 저장됩니다. 완성한 카드는 PNG로 저장하거나 링크로 공유하세요.</p>') +
+      (compact ? '' : '<p class="form-note">입력한 내용은 이 브라우저에 자동 저장됩니다. 여기서 고친 내 카드는 이 브라우저의 원본에만 저장되고, 이미 참여한 모임의 카드에는 자동으로 반영되지 않습니다. 완성한 카드는 PNG로 저장하거나 링크로 공유하세요.</p>') +
       '</form>';
+  }
+
+  /**
+   * 개인 TasteCard 원본과 모임용 사본 분리(v2.4) — 모임 안에서 저장할 때만 보입니다.
+   * 기본값은 '이번 모임에만 적용'이고, 원본 반영은 이용자가 직접 고를 때만 일어납니다.
+   */
+  function scopeChoiceHTML(hasPersonalCard) {
+    var personalTitle = hasPersonalCard ? '내 TasteCard에도 반영' : '내 TasteCard로 저장';
+    var personalNote = hasPersonalCard
+      ? '이 브라우저에 저장된 내 원본 카드를 이 내용으로 바꿉니다. 다른 모임의 카드는 그대로입니다.'
+      : '이 브라우저에 내 원본 카드로도 저장합니다. 다음 모임에서 다시 쓸 수 있습니다.';
+    return '<div class="scope-choice" data-scope-choice role="radiogroup" aria-label="저장 범위">' +
+        '<div class="scope-head"><span class="stat-label">저장 범위</span><span class="form-section-note">SAVE TO</span></div>' +
+        '<label class="scope-opt">' +
+          '<input type="radio" name="cardScope" value="gathering" data-scope="gathering" checked>' +
+          '<span class="scope-mark" aria-hidden="true"></span>' +
+          '<span class="scope-copy"><b>이번 모임에만 적용</b><span>이 모임에 공유된 사본만 바뀝니다. 내 원본 카드와 다른 모임은 그대로입니다.</span></span>' +
+        '</label>' +
+        '<label class="scope-opt">' +
+          '<input type="radio" name="cardScope" value="personal" data-scope="personal">' +
+          '<span class="scope-mark" aria-hidden="true"></span>' +
+          '<span class="scope-copy"><b>' + personalTitle + '</b><span>' + personalNote + '</span></span>' +
+        '</label>' +
+      '</div>';
   }
 
   function mountTasteForm(host, opts) {
@@ -993,7 +1020,7 @@
     if (opts.initial && opts.initial.theme) state.cardTheme = opts.initial.theme;
     var compact = !!opts.compact;
 
-    host.innerHTML = formHTML(compact, !!opts.withConsent);
+    host.innerHTML = formHTML(compact, !!opts.withConsent, opts);
 
     var nameInput = $('[data-field="nameKo"]', host);
     var nameEnInput = $('[data-field="nameEn"]', host);
@@ -1173,6 +1200,17 @@
         if (contact) contact.checked = !!(obj.shared && obj.contact);
         if (allergy) allergy.checked = !!(obj.shared && obj.allergy);
         updateCounts();
+      },
+      /** 'gathering'(기본) 또는 'personal'. 선택 UI가 없으면 언제나 'gathering'. */
+      getScope: function () {
+        var picked = $('[data-scope-choice] input[name="cardScope"]:checked', host);
+        return picked && picked.value === 'personal' ? 'personal' : 'gathering';
+      },
+      setScope: function (v) {
+        var value = (v === 'personal') ? 'personal' : 'gathering';
+        $$('[data-scope-choice] input[name="cardScope"]', host).forEach(function (el) {
+          el.checked = (el.value === value);
+        });
       },
       focusName: function () { if (nameInput) nameInput.focus(); },
       values: function (card) {
@@ -2043,6 +2081,9 @@
       initial: initial,
       compact: true,
       withConsent: !alreadyConsented,
+      // 저장할 때 "이번 모임에만 적용(기본)" / "내 TasteCard에도 반영" 을 고르게 합니다.
+      scopeChoice: true,
+      hasPersonalCard: !!state.myCard,
       onChange: function () {},
       onSubmit: function (values) {
         if (!values.nameKo) {
@@ -2067,6 +2108,8 @@
         var btn = $('#joinFormHost button[type="submit"]');
         if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
 
+        // 기본값은 모임 사본만. 'personal' 을 고른 경우에만 이 브라우저의 원본을 바꿉니다.
+        var scope = form.getScope ? form.getScope() : 'gathering';
         var job = Store.joinGathering(g.slug, state.inviteToken || Store.rememberedInvite(g.slug), consents);
         job.then(function () {
           return Store.saveCard(g.id, values, {
@@ -2077,7 +2120,16 @@
         }).then(function () {
           state.editingJoin = false;
           clearDraft();
-          toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.');
+          var scopeNote = '';
+          if (scope === 'personal') {
+            // 명시적으로 선택한 경우에만 개인 원본(localStorage)에 반영합니다.
+            // 모임별 동의값은 원본에 함께 옮기지 않습니다(동의는 모임마다 독립).
+            state.myCard = normCard(values);
+            persistMyCard(state.myCard);
+            syncHeaderCardLink();
+            scopeNote = ' 내 TasteCard 원본도 이 내용으로 바꿨어요.';
+          }
+          toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.' + scopeNote);
           return refreshConsent(g).then(function () {
             return refreshCards(g, false).then(function () {
               state.joined = true;

@@ -13,8 +13,10 @@ v2.3 에서 확인하는 것
   · Supabase 경로: p_consent 인자, 동의 오류 매핑, 멀티 탭 중복 로그인 방지
 """
 import base64
+import hashlib
 import json
 import os
+import re
 import sys
 
 from playwright.sync_api import sync_playwright
@@ -978,8 +980,9 @@ def main():
             errs_ = []
             p_.on("pageerror", lambda e: errs_.append(str(e)[:200]))
             p_.on("console", lambda m: errs_.append("console:" + m.text[:160]) if m.type == "error" else None)
+            # v2.4: SDK 는 vendor/ 에서 자체 호스팅합니다. 스텁도 그 경로에서 가로챕니다.
+            p_.route("**/vendor/supabase-js/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
             p_.route("**/supabase.js", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
-            p_.route("**/jsdelivr.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
             return p_, errs_
 
         def boot_stub(p_, tag):
@@ -999,7 +1002,8 @@ def main():
                 ["auth.signInAnonymously"] not in res["calls"] and res["sess"]["userId"] is None, json.dumps(res, ensure_ascii=False)[:300])
         r.check("랜딩·내 카드 열람은 세션 없이도 동작한다", res["r"]["ok"] is True and res["r"]["lazy"] is True)
         r.check("세션 유지를 위한 옵션이 켜져 있다", p8.evaluate("() => window.__opts && window.__opts.auth.persistSession === true && window.__opts.auth.autoRefreshToken === true"))
-        r.check("SDK 버전이 고정되어 있다", p8.evaluate("() => TasteCardStore.sdkUrl") == "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.48.1/dist/umd/supabase.js",
+        r.check("SDK 버전이 고정되어 있고 외부 CDN 이 아니라 vendor/ 에서 온다",
+                p8.evaluate("() => TasteCardStore.sdkUrl") == "vendor/supabase-js/supabase-js-2.48.1.min.js",
                 p8.evaluate("() => TasteCardStore.sdkUrl"))
 
         # (1b) 초대 미리보기 — 계정을 만들지 않고 모임 정보만
@@ -1212,8 +1216,9 @@ def main():
         pA = c_multi.new_page()
         pB = c_multi.new_page()
         for p_ in (pA, pB):
+            # v2.4: SDK 는 vendor/ 에서 자체 호스팅합니다. 스텁도 그 경로에서 가로챕니다.
+            p_.route("**/vendor/supabase-js/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
             p_.route("**/supabase.js", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
-            p_.route("**/jsdelivr.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
         boot_stub(pA, "tabs")
         pA.evaluate("() => { localStorage.removeItem('__sb_session'); localStorage.removeItem('tastecard.auth.lock'); localStorage.setItem('__sb_signin_count','0'); localStorage.removeItem('tastecard.auth.uid'); }")
         boot_stub(pB, "tabs")
@@ -1232,8 +1237,8 @@ def main():
         c3 = browser.new_context(viewport={"width": 1280, "height": 900})
         c3.add_init_script("try { localStorage.setItem('tastecard.auth.uid', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'); localStorage.removeItem('__sb_session'); localStorage.removeItem('tastecard.auth.lock'); } catch (e) {}")
         p10 = c3.new_page()
+        p10.route("**/vendor/supabase-js/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
         p10.route("**/supabase.js", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
-        p10.route("**/jsdelivr.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
         p10.route("**/config.js", lambda route: route.fulfill(status=200, content_type="application/javascript",
             body="window.TASTECARD_CONFIG = {SUPABASE_URL:'https://demo.supabase.co', SUPABASE_ANON_KEY:'anon', SUPABASE_SDK_INTEGRITY:'', CITY:'SEOUL', SAMPLE_CARD:{nameKo:'류선재', likes:['프렌치'], drinkPrefs:['와인'], allergyNone:true}};"))
         p10.goto(BASE, wait_until="networkidle")
@@ -1550,6 +1555,231 @@ def main():
         r.check("새로고침·다중 탭·네트워크 오류 구간에서 페이지 오류가 없다",
                 len(e10 + e10b + e10c) == 0, json.dumps((e10 + e10b + e10c)[:5], ensure_ascii=False))
         ctx10.close()
+
+        # ─────────────────────────────────────────────
+        r.section("16. v2.4 — 폰트·SDK 자체 호스팅(외부 요청 0)")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+        def asset_text(name):
+            with open(os.path.join(root, name), "r", encoding="utf-8") as fh:
+                return fh.read()
+
+        page_sources = {n: asset_text(n) for n in ("index.html", "styles.css", "storage.js", "app.js", "config.js", "_headers")}
+        banned = ("fonts.googleapis.com", "fonts.gstatic.com", "cdn.jsdelivr.net")
+        for name, text in page_sources.items():
+            hits = [b for b in banned if b in text]
+            r.check("외부 폰트·CDN 참조 없음: %s" % name, not hits, hits)
+
+        csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page_sources["index.html"])
+        csp_text = csp.group(1) if csp else ""
+        r.check("CSP: default-src 'self' / script-src 'self' 만 허용",
+                "default-src 'self'" in csp_text and "script-src 'self';" in csp_text, csp_text[:200])
+        r.check("CSP: font-src 는 'self' 만", "font-src 'self'" in csp_text and "gstatic" not in csp_text, csp_text[:200])
+        r.check("CSP: connect-src 는 Supabase API 만", "connect-src 'self' https://*.supabase.co wss://*.supabase.co" in csp_text, csp_text[:220])
+        r.check("_headers CSP 도 같은 정책을 쓴다",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" in page_sources["_headers"])
+
+        # vendor 파일·라이선스
+        vend = os.path.join(root, "vendor")
+        for folder, label in (("bodoni-moda", "Bodoni Moda"), ("hahmlet", "Hahmlet"),
+                              ("jetbrains-mono", "JetBrains Mono"), ("pretendard", "Pretendard")):
+            d = os.path.join(vend, "fonts", folder)
+            woff = [f for f in os.listdir(d) if f.endswith(".woff2")] if os.path.isdir(d) else []
+            r.check("%s WOFF2 자체 호스팅 + OFL 라이선스" % label,
+                    len(woff) > 0 and os.path.exists(os.path.join(d, "OFL.txt")), len(woff))
+        sdk_dir = os.path.join(vend, "supabase-js")
+        sdk_file = os.path.join(sdk_dir, "supabase-js-2.48.1.min.js")
+        r.check("Supabase SDK 로컬 번들 + MIT 라이선스",
+                os.path.exists(sdk_file) and os.path.exists(os.path.join(sdk_dir, "LICENSE")))
+        sdk_bytes = open(sdk_file, "rb").read() if os.path.exists(sdk_file) else b""
+        sdk_sri = "sha384-" + base64.b64encode(hashlib.sha384(sdk_bytes).digest()).decode()
+        r.check("SDK 무결성(SRI)이 실제 파일 해시와 일치한다",
+                sdk_sri in page_sources["storage.js"] and sdk_sri in page_sources["config.js"], sdk_sri)
+        integ = os.path.join(sdk_dir, "supabase-js-2.48.1.integrity.txt")
+        r.check("SDK 무결성 기록 파일이 있다", os.path.exists(integ) and sdk_sri in open(integ).read())
+
+        # 실제 로드 — 외부 요청 0건 · 폰트 4종 로드 · 레이아웃 회귀
+        v24 = browser.new_context(viewport={"width": 1440, "height": 1000})
+        pg_v, errs_v = open_page(v24, "")
+        fonts = pg_v.evaluate("""() => ['16px "Bodoni Moda"', '16px "Hahmlet"', '16px "JetBrains Mono"', '16px "Pretendard Variable"']
+            .map(f => [f, document.fonts.check(f)])""")
+        r.check("데스크톱: 네 폰트 모두 자체 파일에서 로드", all(ok for _, ok in fonts), fonts)
+        r.check("데스크톱: 외부(비-로컬) 요청 0건",
+                not [u for u in pg_v.evaluate("() => performance.getEntriesByType('resource').map(e => e.name)")
+                     if not u.startswith(BASE.rsplit("/", 1)[0]) and not u.startswith("data:") and not u.startswith("blob:")],
+                pg_v.evaluate("() => performance.getEntriesByType('resource').map(e => e.name).filter(u => !u.startsWith('http://localhost:8811'))")[:5])
+        r.check("데스크톱: 가로 넘침 없음", pg_v.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"))
+        v24.close()
+
+        v24m = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        pg_m, errs_m = open_page(v24m, "")
+        r.check("모바일(390px): 외부 요청 0건",
+                not [u for u in pg_m.evaluate("() => performance.getEntriesByType('resource').map(e => e.name)")
+                     if not u.startswith("http://localhost:8811") and not u.startswith("data:") and not u.startswith("blob:")])
+        r.check("모바일(390px): 가로 넘침 없음", pg_m.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth + 1"),
+                pg_m.evaluate("() => [document.documentElement.scrollWidth, window.innerWidth]"))
+        r.check("모바일(390px): 폰트 로드", pg_m.evaluate("() => document.fonts.check('16px \"Hahmlet\"') && document.fonts.check('16px \"Pretendard Variable\"')"))
+        v24m.close()
+
+        # ─────────────────────────────────────────────
+        r.section("17. v2.4 — 개인 원본 / 모임 사본 분리")
+        ctx_o = browser.new_context(viewport={"width": 1440, "height": 1000})
+        og, errs_o = open_page(ctx_o, "#/new")
+        fresh(og, "#/new")
+        fill_card(og, "김지현")
+        og.click('#buildFormHost button[type="submit"]')
+        og.wait_for_timeout(350)
+        orig = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("개인 원본은 브라우저 localStorage 에 저장된다", orig and orig["nameKo"] == "김지현", orig)
+
+        slug_a, token_a, url_a = make_host(og, title="첫 모임", with_card=False)
+        r.check("모임 A 생성", bool(slug_a), slug_a)
+        og.click('[data-act="edit"]')
+        og.wait_for_timeout(350)
+        r.check("모임 안 수정 화면에 '저장 범위' 선택이 있다", og.locator("[data-scope-choice]").count() == 1)
+        r.check("기본값은 '이번 모임에만 적용'",
+                og.evaluate("() => document.querySelector('[data-scope-choice] input[value=\"gathering\"]').checked") is True)
+        r.check("두 선택지 문구가 지침과 같다",
+                "이번 모임에만 적용" in og.inner_text("[data-scope-choice]") and "내 TasteCard에도 반영" in og.inner_text("[data-scope-choice]"))
+
+        og.click('#joinFormHost [data-chips="likes"] .chip[data-value="프렌치"]')
+        og.click('#joinFormHost button[type="submit"]')
+        og.wait_for_timeout(900)
+        orig_a = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        copy_a = og.evaluate("""(slug) => {
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4') || '{}');
+            const g = Object.values(db.gatherings || {}).find(x => x.slug === slug);
+            return ((db.cards || {})[g.id] || []).map(c => c.likes);
+        }""", slug_a)
+        r.check("기본값 저장: 모임 사본에는 반영된다", any("프렌치" in (l or []) for l in copy_a), copy_a)
+        r.check("기본값 저장: 개인 원본은 바뀌지 않는다", "프렌치" not in (orig_a or {}).get("likes", []), orig_a)
+
+        og.click('[data-act="edit"]')
+        og.wait_for_timeout(300)
+        og.check('[data-scope-choice] input[value="personal"]', force=True)
+        og.click('#joinFormHost [data-chips="likes"] .chip[data-value="담백한 한식"]')
+        og.click('#joinFormHost button[type="submit"]')
+        og.wait_for_timeout(900)
+        orig_b = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("'내 TasteCard에도 반영' 을 고르면 개인 원본이 갱신된다",
+                "담백한 한식" in (orig_b or {}).get("likes", []), orig_b)
+        r.check("개인 원본에 모임별 동의값은 복사되지 않는다",
+                not any(k.lower().startswith("consent") for k in (orig_b or {})), list((orig_b or {}).keys()))
+
+        # 모임 B — 사본 독립
+        copy_a_base = og.evaluate("""(slug) => {
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4') || '{}');
+            const g = Object.values(db.gatherings || {}).find(x => x.slug === slug);
+            return ((db.cards || {})[g.id] || []).map(c => c.likes);
+        }""", slug_a)
+        slug_b, token_b, url_b = make_host(og, title="두 번째 모임", with_card=False)
+        copy_a2 = og.evaluate("""(slug) => {
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4') || '{}');
+            const g = Object.values(db.gatherings || {}).find(x => x.slug === slug);
+            return ((db.cards || {})[g.id] || []).map(c => c.likes);
+        }""", slug_a)
+        r.check("다른 모임을 만들어도 기존 모임 사본은 그대로", copy_a2 == copy_a_base, [copy_a_base, copy_a2])
+
+        # 개인 원본을 홈에서 고쳐도 모임 사본은 그대로 (교차 누수 없음)
+        og.goto(BASE + "#/new", wait_until="networkidle")
+        og.wait_for_timeout(250)
+        og.click('#buildFormHost [data-chips="likes"] .chip[data-value="사시미·일식"]')
+        og.click('#buildFormHost button[type="submit"]')
+        og.wait_for_timeout(350)
+        copy_b2 = og.evaluate("""(slug) => {
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4') || '{}');
+            const g = Object.values(db.gatherings || {}).find(x => x.slug === slug);
+            return ((db.cards || {})[g.id] || []).map(c => c.likes);
+        }""", slug_b)
+        r.check("개인 원본 수정은 어떤 모임 사본에도 자동 반영되지 않는다",
+                all("사시미·일식" not in (l or []) for l in (copy_b2 or [])), copy_b2)
+
+        # 만료된 모임을 열어도 개인 원본은 그대로 (자동 정리 정책은 모임 사본에만 적용)
+        og.evaluate("""(slug) => {
+            const db = JSON.parse(localStorage.getItem('tastecard.demo.v4') || '{}');
+            const g = Object.values(db.gatherings || {}).find(x => x.slug === slug);
+            if (g) { g.expires_at = new Date(Date.now() - 3600 * 1000).toISOString(); }
+            localStorage.setItem('tastecard.demo.v4', JSON.stringify(db));
+        }""", slug_b)
+        og.goto(BASE + "#g/%s" % slug_b, wait_until="networkidle")
+        og.wait_for_timeout(600)
+        after_exp = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("만료된 모임을 열어도 개인 원본은 남는다",
+                after_exp and after_exp.get("nameKo") == "김지현", after_exp)
+
+        # 다른 탭(다른 참석자) — 초대 링크로 참여, 원본 불러오기 · 나가기 · 강제 퇴장
+        tab2 = ctx_o.new_page()
+        errs_t2 = []
+        tab2.on("pageerror", lambda e: errs_t2.append(str(e)[:200]))
+        tab2.goto(BASE + "#g/%s?t=%s" % (slug_a, token_a), wait_until="networkidle")
+        tab2.wait_for_timeout(600)
+        pref = tab2.evaluate("() => document.querySelector('#joinFormHost [data-field=\"nameKo\"]') ? document.querySelector('#joinFormHost [data-field=\"nameKo\"]').value : ''")
+        r.check("같은 브라우저의 다른 탭도 개인 원본 이름을 불러온다(반복 사용)", pref == "김지현", pref)
+        if tab2.locator('#joinFormHost .consent-check').count():
+            tab2.click('#joinFormHost .consent-check')
+        tab2.click('#joinFormHost button[type="submit"]')
+        tab2.wait_for_timeout(900)
+        joined_ok = tab2.evaluate("() => !!document.querySelector('[data-act=\"leave\"]')")
+        orig_tab = tab2.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("다른 참석자로 참여해도 개인 원본은 그대로", joined_ok and orig_tab and orig_tab.get("nameKo") == "김지현", orig_tab)
+        # 나가기
+        tab2.click('[data-act="leave"]')
+        tab2.wait_for_timeout(250)
+        tab2.click("#confirmYes")
+        tab2.wait_for_timeout(800)
+        after_leave = tab2.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("모임을 나가도 개인 원본은 남는다", after_leave and after_leave.get("nameKo") == "김지현", after_leave)
+
+        # 방장이 참석자를 강제 퇴장 → 그 브라우저의 원본도 남는다
+        tab2.goto(BASE + "#g/%s?t=%s" % (slug_a, token_a), wait_until="networkidle")
+        tab2.wait_for_timeout(600)
+        if tab2.locator('#joinFormHost .consent-check').count():
+            tab2.click('#joinFormHost .consent-check')
+        tab2.click('#joinFormHost button[type="submit"]')
+        tab2.wait_for_timeout(900)
+        og.goto(BASE + "#g/%s" % slug_a, wait_until="networkidle")
+        og.wait_for_timeout(800)
+        kicked = False
+        try:
+            og.click('[data-kick]')
+            og.wait_for_timeout(250)
+            og.click("#confirmYes")
+            og.wait_for_timeout(900)
+            kicked = True
+        except Exception as exc:
+            print("  (kick failed: %s)" % exc)
+        after_kick = tab2.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("강제 퇴장 뒤에도 그 브라우저의 개인 원본은 남는다",
+                kicked and after_kick and after_kick.get("nameKo") == "김지현", after_kick)
+        tab2.close()
+
+        # 모임 종료 후 원본 유지 (방장)
+        og.goto(BASE + "#g/%s" % slug_a, wait_until="networkidle")
+        og.wait_for_timeout(700)
+        closed = False
+        try:
+            og.click("#gClose")
+            og.wait_for_timeout(250)
+            og.click("#confirmYes")
+            og.wait_for_timeout(800)
+            closed = True
+        except Exception as exc:
+            print("  (close failed: %s)" % exc)
+        after_close = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("모임을 종료해도 개인 원본은 남는다", closed and after_close and after_close.get("nameKo") == "김지현", after_close)
+
+        # 익명 세션/브라우저 상태 초기화 후 원본 유지 · 새 세션에서 정상 동작
+        og.evaluate("() => { sessionStorage.clear(); localStorage.removeItem('tastecard.auth.uid'); localStorage.removeItem('tastecard.auth'); }")
+        og.reload(wait_until="networkidle")
+        og.wait_for_timeout(300)
+        after_reset = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
+        r.check("익명 세션이 초기화돼도 개인 원본은 남는다", after_reset and after_reset.get("nameKo") == "김지현", after_reset)
+        og.goto(BASE + "#/me", wait_until="networkidle")
+        og.wait_for_timeout(350)
+        r.check("원본 초기화 뒤에도 내 카드 화면이 정상 동작한다", "김지현" in og.inner_text("#meStage"), og.inner_text("#meStage")[:160])
+        r.check("v2.4 개인 원본/사본 구간에 페이지 오류가 없다", not (errs_o + errs_t2), (errs_o + errs_t2)[:3])
+        ctx_o.close()
+
 
         c.close()
         browser.close()

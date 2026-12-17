@@ -32,9 +32,13 @@
   var LEGACY_KEYS = ['tastecard.demo.v3', 'tastecard.demo.v2', 'tastecard.demo.v1'];
   var AUTH_UID_KEY = 'tastecard.auth.uid';
 
-  // SDK 버전 고정 + 무결성(SRI). CDN 내용이 바뀌면 실행되지 않습니다.
-  var SDK_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.48.1/dist/umd/supabase.js';
-  var SDK_INTEGRITY = (cfg.SUPABASE_SDK_INTEGRITY || '');
+  // SDK 버전 고정(@supabase/supabase-js@2.48.1) + 자체 호스팅 + 무결성(SRI).
+  // 외부 CDN 을 부르지 않습니다. 파일이 바뀌면 무결성 검사에서 실행이 막힙니다.
+  // 해시는 vendor/supabase-js/supabase-js-2.48.1.integrity.txt 와 같아야 합니다.
+  var SDK_URL = 'vendor/supabase-js/supabase-js-2.48.1.min.js';
+  var SDK_INTEGRITY = (cfg.SUPABASE_SDK_INTEGRITY !== undefined
+    ? String(cfg.SUPABASE_SDK_INTEGRITY)
+    : 'sha384-Tgoms7a53eyQOCcKXlBrA1X967mm3BHK43f3979dACl74tZlLW+O85pmfCuhfUtx');
   // 개인정보 공유 동의 문구 버전. 서버(supabase_schema.sql)의 값과 같아야 합니다.
   var CONSENT_VERSION = '2026-12-v2.3';
   var POLICY_VERSION = '2026-12-v2.3';

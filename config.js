@@ -21,7 +21,9 @@ window.TASTECARD_CONFIG = {
   // (anon key는 공개되어도 되는 키입니다. RLS 정책이 쓰기를 제한합니다.)
   SUPABASE_ANON_KEY: "",
 
-  // CDN 에서 받는 Supabase SDK 의 무결성 값(SRI). SDK 버전을 바꾸면 함께 갱신하세요.
+  // 자체 호스팅하는 Supabase SDK(vendor/supabase-js)의 무결성 값(SRI).
+  // SDK 파일을 바꾸면 vendor/supabase-js/*.integrity.txt 와 이 값을 함께 갱신하세요.
+  // (빈 문자열로 두면 무결성 검사를 끕니다 — 테스트용 스텁에서만 사용)
   SUPABASE_SDK_INTEGRITY: "sha384-Tgoms7a53eyQOCcKXlBrA1X967mm3BHK43f3979dACl74tZlLW+O85pmfCuhfUtx",
 
   // 개인정보 처리방침 안내에 표시할 값. 운영 전에 실제 문의처로 채우세요.

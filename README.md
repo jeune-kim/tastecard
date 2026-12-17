@@ -11,6 +11,22 @@
 
 ---
 
+## v2.4 2단계에서 달라진 것 — 자체 호스팅 · 개인 원본/모임 사본 분리
+
+| 항목 | v2.3 | v2.4 2단계 |
+|---|---|---|
+| **폰트** | Google Fonts · Pretendard CDN 에서 로드 | **전부 `vendor/fonts/` 자체 호스팅**(WOFF2 198개, `fonts.css` 1장). 런타임 외부 요청 0건 |
+| **Supabase SDK** | `cdn.jsdelivr.net` UMD + SRI | **`vendor/supabase-js/supabase-js-2.48.1.min.js`** (버전 고정 · MIT · SHA-384 무결성 기록 + 로드 시 SRI 검사) |
+| **CSP** | `script-src 'self' https://cdn.jsdelivr.net`, `font-src` 에 gstatic·jsDelivr | **`default-src 'self'` · `script-src 'self'` · `font-src 'self'`** — 외부 도메인 제거, 필요한 `connect-src`(Supabase API)만 유지 |
+| **preconnect** | fonts.googleapis · fonts.gstatic · jsdelivr 3개 | 모두 제거 |
+| **원본/사본** | 모임 안 수정은 사본에만 저장되지만 선택 UI 가 없었음 | **모임 안 저장 시 `이번 모임에만 적용`(기본) / `내 TasteCard에도 반영` 선택.** 고르지 않으면 개인 원본은 절대 바뀌지 않고, 이미 공유한 다른 모임 사본에도 자동 반영되지 않음 |
+
+- 개인 원본은 `localStorage`(`tastecard.mycard.v1`)에 남고 **모임 종료·탈퇴·강제 퇴장·익명 세션 초기화와 무관하게 유지**됩니다(테스트로 고정).
+- 모임별 동의(기본·연락처·알레르기)는 사본에만 적용되고 개인 원본으로 복사되지 않습니다.
+- 폰트·SDK 라이선스 고지와 파일 목록은 [`vendor/README.md`](vendor/README.md) 에 있습니다.
+
+---
+
 ## v2.3 에서 달라진 것 — 보안 · 개인정보 · 운영 안정성
 
 | P0 | v2.2 | v2.3 |
@@ -64,7 +80,11 @@ tastecard-web/
 ├── storage.js            # 저장소 추상화 (localStorage 데모 ↔ Supabase 익명 인증 + RPC)
 ├── config.js             # Supabase 키 · 도시명 · 예시 카드 · 개인정보 문의처 · CAPTCHA
 ├── supabase_schema.sql   # 테이블 · RLS · RPC · 권한 · 정리 (v2.3)
-├── vendor/qrcode.js      # QR 코드 생성 (qrcode-generator 1.4.4, MIT)
+├── vendor/
+│   ├── fonts/            # Bodoni Moda · Hahmlet · JetBrains Mono · Pretendard (WOFF2 + OFL)
+│   ├── supabase-js/      # @supabase/supabase-js 2.48.1 (MIT · 무결성 기록)
+│   ├── qrcode.js         # QR 코드 생성 (qrcode-generator, MIT · 라이선스는 qrcode/LICENSE)
+│   └── README.md         # 자체 호스팅 자원·라이선스·외부 요청 목록
 ├── _headers              # Netlify/Cloudflare Pages 용 보안 헤더
 ├── docs/
 │   └── privacy-policy.md # 개인정보 처리방침 초안(법률 검토 전)
@@ -74,7 +94,7 @@ tastecard-web/
 │   └── v2.3/             # v2.3 변경 목록 · 확인 SQL
 ├── preview/              # 디자인 미리보기 스크린샷 (배포와 무관)
 ├── tests/
-│   ├── e2e.py            # 브라우저 E2E (Playwright · Chromium, 244 checks)
+│   ├── e2e.py            # 브라우저 E2E (Playwright · Chromium, 316 checks)
 │   ├── previews.py       # preview/*.png 재생성
 │   ├── requirements.txt
 │   ├── smoke.py
@@ -150,7 +170,7 @@ https://<사이트>/#g/{slug}?t={invite_token}
 window.TASTECARD_CONFIG = {
   SUPABASE_URL: "https://xxxx.supabase.co",
   SUPABASE_ANON_KEY: "eyJhbGciOi...",
-  SUPABASE_SDK_INTEGRITY: "sha384-...",   // SDK 버전을 바꾸면 함께 갱신
+  SUPABASE_SDK_INTEGRITY: "sha384-...",   // vendor/supabase-js 파일 해시(SRI). SDK 버전을 바꾸면 함께 갱신
   PRIVACY: {
     version: "2026-12-v2.3",
     contact: "privacy@example.com",       // 운영 전 실제 문의처
@@ -191,7 +211,8 @@ window.TASTECARD_CONFIG = {
 - [ ] 두 탭을 동시에 열어도 익명 세션이 하나로 유지되는가
 
 문제가 생기면: Realtime은 **Database → Replication** 에서 `cards` 가 `supabase_realtime` 에 포함됐는지, 새 RPC는 **Project Settings → API → Reload schema cache** 를 한 번 실행하세요.
-Supabase JS SDK는 `cdn.jsdelivr.net` 에서 SRI 로 불러옵니다(사내망에서 막히면 `storage.js` 의 `SDK_URL`·`SUPABASE_SDK_INTEGRITY` 를 미러에 맞게 교체).
+Supabase JS SDK 는 `vendor/supabase-js/` 에서 자체 호스팅하며 로드할 때 SRI 무결성을 검사합니다.
+SDK 버전을 올릴 때는 `vendor/` 파일·`storage.js` 의 `SDK_URL`/`SDK_INTEGRITY`·`config.js` 의 `SUPABASE_SDK_INTEGRITY` 를 함께 갱신하세요 (`tests/e2e.py` 가 일치 여부를 검사합니다).
 
 ---
 
@@ -415,14 +436,15 @@ select public.tastecard_cleanup_orphan_anon_users(true);
 python3 -m http.server 8811 &            # 저장소 루트에서
 pip install -r tests/requirements.txt
 python3 tests/sql/run_sql_tests.py       # 222 checks (PGlite)
-python3 tests/e2e.py                     # 244 checks (Chromium)
+python3 tests/e2e.py                     # 316 checks (Chromium)
 python3 tests/concurrency/run_concurrency_tests.py  # 18 checks (real PostgreSQL, multi-session)
 ```
 
-**합계 484 checks** — 기존 407건(v2.2)을 v2.3 동작에 맞게 갱신하고 v2.3 회귀를 추가했습니다.
+**합계 556 checks** (로컬) + **서울 실환경 227 checks** (REST 115 · 모바일 E2E 112) = **783 checks, 실패 0**
+(2026-12-17 v2.4 2단계 기준)
 
 - **스키마 222** — 문법·재실행 · v1/구 시그니처 제거 · 테이블/컬럼/제약 · **함수별 권한(내부 함수 authenticated/anon 불가, 공개 RPC 만 authenticated)** · 새 함수 기본 차단 트리거 · 감사 RPC · default-deny 재현 · 처리방침 RPC · 모임 개설 5/24h · 정원 2~200 · **입장 시도 기록·실패 포함·10회 제한** · 잘못된 토큰/차단/종료/만료/정원 · **동의 단일 출처** · **연락처/알레르기 분리 RLS·직접 조회 차단** · 필드별 철회·재동의 · 기본 공유 철회 시 카드 자체 비노출 · 알레르기 모순 22023 · 논알코올 · **복합 FK CASCADE(유령 카드 방지)** · 잠금 순서 정적 검증 · 종료 시 민감정보 삭제 · 만료/7일 정리 · 익명 계정 정리(소유 모임 보호) · **v1→v2.3·v2.2→v2.3 마이그레이션** · Realtime 발행 범위
-- **브라우저 244** — 7항목 폼·5구획·모순 확인·논알코올·XSS · 내 카드 PNG/링크/텍스트 민감정보 기본 제외·선택 포함 · **모임방 타인 카드 내보내기 제거·공유 카드 재공유 시 민감정보 강제 제외** · **기본/연락처/알레르기 분리 동의** · **비공개 알레르기 통계 제외/‘비공개’ 집계** · 철회 즉시 반영 · **모임 요약 이름+알레르기·초대 링크 기본 제외** · **알레르기 외부 공유 확인 모달** · 개인정보 안내 · 초안 민감정보 미저장/로컬 삭제 · **초대 토큰 주소창 제거** · **입장 전 미리보기(멤버가 되지 않음)** · 방장만 초대 패널 · 재발급/내보내기 시 토큰 회전·영구 차단·해제 · 종료 시 민감정보 삭제 · CSP/Referrer/SRI · **지연 인증(init 은 로그인 안 함)** · 세션 유실/멀티 탭 1회 로그인 · Realtime cards 구독·탭 복귀/온라인/20초 재조회 · 내부 오류 문구 숨김 · 공유 링크 자료형/길이 검증
+- **브라우저 316** — 7항목 폼·5구획·모순 확인·논알코올·XSS · 내 카드 PNG/링크/텍스트 민감정보 기본 제외·선택 포함 · **모임방 타인 카드 내보내기 제거·공유 카드 재공유 시 민감정보 강제 제외** · **기본/연락처/알레르기 분리 동의** · **비공개 알레르기 통계 제외/‘비공개’ 집계** · 철회 즉시 반영 · **모임 요약 이름+알레르기·초대 링크 기본 제외** · **알레르기 외부 공유 확인 모달** · 개인정보 안내 · 초안 민감정보 미저장/로컬 삭제 · **초대 토큰 주소창 제거** · **입장 전 미리보기(멤버가 되지 않음)** · 방장만 초대 패널 · 재발급/내보내기 시 토큰 회전·영구 차단·해제 · 종료 시 민감정보 삭제 · CSP/Referrer/SRI · **지연 인증(init 은 로그인 안 함)** · 세션 유실/멀티 탭 1회 로그인 · Realtime cards 구독·탭 복귀/온라인/20초 재조회 · 내부 오류 문구 숨김 · 공유 링크 자료형/길이 검증 · **v2.4: 외부 폰트·CDN 참조 0건(파일·CSP·실제 요청) · 네 폰트 로컬 로드 · SDK 무결성 해시 일치 · 원본/사본 저장 범위 기본값·선택 동작 · 다른 모임 교차 누수 0건 · 종료·나가기·강제 퇴장·익명 세션 초기화 뒤에도 개인 원본 유지**
 - **동시성 18** — 저장↔철회, 철회↔저장, **강제 퇴장↔입장(유령 멤버 없음)**, 정원 마지막 자리 경쟁, 토큰 재발급↔입장, 저장/철회 반복(교착 없음)
 - 콘솔/페이지 오류 0건
 

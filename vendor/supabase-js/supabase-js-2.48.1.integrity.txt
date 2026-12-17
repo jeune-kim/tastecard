@@ -1,0 +1,7 @@
+file: vendor/supabase-js/supabase-js-2.48.1.min.js
+package: @supabase/supabase-js@2.48.1 (UMD build, dist/umd/supabase.js)
+source: https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.48.1/dist/umd/supabase.js
+bytes: 112575
+sha256: 443c805c65c86df9177faf6281998fccb4314ea73afb10b9d41838f15d2d02ff
+sha384-base64: Tgoms7a53eyQOCcKXlBrA1X967mm3BHK43f3979dACl74tZlLW+O85pmfCuhfUtx
+sri: sha384-Tgoms7a53eyQOCcKXlBrA1X967mm3BHK43f3979dACl74tZlLW+O85pmfCuhfUtx
