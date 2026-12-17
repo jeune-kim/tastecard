@@ -7,9 +7,13 @@
    명함 5구획 : LIKES · AVOID · DINING NOTE · INTO · REGIONS
                 (주류는 LIKES 아래, 알레르기는 AVOID 아래에 구분 표기)
 
-   v2.3 개인정보 규칙
-     · 기본 명함 공유 / 연락처 공유 / 알레르기 공유를 따로 받습니다.
-       연락처·알레르기는 선택이며 기본 비공개입니다.
+   v2.4 개인정보 규칙
+     · 기본 명함 공유 / 연락처 공유 / 알레르기 수집·이용 / 알레르기 모임 내 공유를
+       각각 따로 받습니다. 모두 기본값은 꺼짐입니다.
+     · 알레르기는 수집 동의 없이는 서버에 저장되지 않고, 공유 동의 없이는 남에게 보이지 않습니다.
+     · 만 19세 이상 자기확인(신분증·생년월일 수집 없음) 후 Beta 모임에 참여할 수 있습니다.
+     · 카드를 처음 저장하면 '삭제 코드'가 한 번 발급됩니다. 익명 세션을 잃어도
+       모임 주소 + 코드로 내 카드 사본을 지울 수 있습니다.
      · 타인이 만든 명함은 모임방에서 PNG·링크·텍스트로 내보내지 않습니다.
        내 명함의 민감정보도 명시적으로 고를 때만 공유물에 들어갑니다.
      · 모임 요약 복사는 이름+알레르기 조합과 초대 링크를 기본으로 뺍니다.
@@ -22,11 +26,11 @@
   var CONFIG = Object.assign({
     SUPABASE_URL: '', SUPABASE_ANON_KEY: '', PUBLIC_BASE_URL: '',
     CITY: 'SEOUL', SAMPLE_CARD: null,
-    PRIVACY: { version: '2026-12-v2.3', contact: '', retentionDays: 30, graceDays: 7 }
+    PRIVACY: { version: '2026-12-v2.4', contact: '', retentionDays: 30, graceDays: 7 }
   }, global.TASTECARD_CONFIG || {});
   var PRIVACY = Object.assign({
-    version: '2026-12-v2.3', contact: '', retentionDays: 30, graceDays: 7,
-    legalReviewPending: true
+    version: '2026-12-v2.4', contact: '', retentionDays: 30, graceDays: 7,
+    legalReviewPending: true, anonCleanupDays: 90
   }, CONFIG.PRIVACY || {});
 
   var CITY = CONFIG.CITY || 'SEOUL';
@@ -35,7 +39,8 @@
   var CARD_RATIO = CARD_H / CARD_W;
 
   var MAX = { likes: 8, avoids: 8, notes: 5, into: 5, regions: 3, drinks: 4, allergies: 6 };
-  var CONSENT_VERSION = (Store && Store.consentVersion) || '2026-12-v2.3';
+  var CONSENT_VERSION = (Store && Store.consentVersion) || '2026-12-v2.4';
+  var ADULT_POLICY_VERSION = '2026-12-v2.4';
   var NON_ALCOHOL_LABEL = '논알코올';
 
   var PRESETS = {
@@ -913,13 +918,27 @@
           '</span>' +
         '</label>' +
         '<label class="consent-check consent-check-optional">' +
-          '<input type="checkbox" id="consentAllergy" data-consent="allergy">' +
+          '<input type="checkbox" id="consentAllergyCollect" data-consent="allergy_collect">' +
           '<span class="consent-track" aria-hidden="true"></span>' +
-          '<span class="consent-copy"><b>알레르기 공유 <span class="opt">선택 · 기본 비공개</span></b>' +
-            '<span>동의해야만 참석자가 내 알레르기를 보고 모임 알레르기 통계에 포함됩니다. 동의하지 않아도 참여할 수 있고, ‘미입력’과 ‘비공개’는 구분됩니다.</span>' +
+          '<span class="consent-copy"><b>알레르기 수집·이용 동의 <span class="opt">선택 · 기본 꺼짐</span></b>' +
+            '<span>동의해야만 내가 적은 알레르기가 서버에 저장됩니다. 동의하지 않으면 알레르기 항목과 ‘없음’ 표시 모두 저장하지 않습니다.</span>' +
           '</span>' +
         '</label>' +
-        '<p class="privacy-mini">동의는 언제든 철회할 수 있고, 철회하면 참석자 화면에서 즉시 사라집니다. 이미 복사·저장되어 외부로 전달될 수 있는 이미지나 링크까지 회수할 수는 없습니다. ' +
+        '<label class="consent-check consent-check-optional" data-needs-collect>' +
+          '<input type="checkbox" id="consentAllergy" data-consent="allergy" data-requires="allergy_collect">' +
+          '<span class="consent-track" aria-hidden="true"></span>' +
+          '<span class="consent-copy"><b>모임 안에서 알레르기 공유 <span class="opt">선택 · 기본 비공개</span></b>' +
+            '<span>수집·이용에 동의한 뒤에만 켤 수 있습니다. 켜면 같은 모임 참석자가 내 알레르기를 보고 모임 알레르기 통계에 포함됩니다. 끄면 즉시 다른 사람에게서 사라집니다.</span>' +
+          '</span>' +
+        '</label>' +
+        '<label class="consent-check consent-check-required-adult">' +
+          '<input type="checkbox" id="consentAdult" data-consent="adult" data-consent-required>' +
+          '<span class="consent-track" aria-hidden="true"></span>' +
+          '<span class="consent-copy"><b>만 19세 이상입니다 <span class="req">*</span> <span class="adult-badge mono">19+</span></b>' +
+            '<span>주류 취향을 함께 다루는 Beta 모임이라 스스로 확인합니다. 신분증이나 생년월일은 받지 않고, 확인했다는 사실만 기록합니다.</span>' +
+          '</span>' +
+        '</label>' +
+        '<p class="privacy-mini">동의는 언제든 철회할 수 있고, 철회하면 참석자 화면에서 즉시 사라집니다. 알레르기 수집을 철회하면 서버에 저장된 알레르기도 삭제됩니다. 이미 복사·저장되어 외부로 전달될 수 있는 이미지나 링크까지 회수할 수는 없습니다. ' +
           '<button class="link-btn" type="button" data-privacy>개인정보 안내</button></p>' +
       '</div>';
   }
@@ -932,12 +951,16 @@
       '<h3>무엇을 모으나요</h3>' +
       '<p>이름·취향·(선택) 연락처·(선택) 알레르기만 모임방 단위로 저장합니다. 회원가입이나 이메일 수집은 없습니다.</p>' +
       '<h3>누가 볼 수 있나요</h3>' +
-      '<p>같은 모임방에 초대 링크로 들어온 사람만 기본 명함을 볼 수 있습니다. 연락처와 알레르기는 내가 각각 동의한 경우에만 보입니다. 서버는 동의하지 않은 값을 API 응답에 담지 않습니다.</p>' +
+      '<p>같은 모임방에 초대 링크로 들어온 사람만 기본 명함을 볼 수 있습니다. 연락처는 내가 동의한 경우에만 보입니다.</p>' +
+      '<p>알레르기는 두 단계로 나뉩니다. <b>수집·이용 동의</b>가 없으면 서버에 아예 저장하지 않고(‘없음’ 표시도 저장하지 않습니다), <b>모임 안 공유 동의</b>가 없으면 나만 볼 수 있습니다. 수집을 철회하면 서버의 알레르기 데이터가 즉시 삭제되고 공유도 함께 꺼집니다.</p>' +
+      '<p>만 19세 이상인지는 스스로 확인합니다. 신분증이나 생년월일을 받지 않고, 확인했다는 사실과 문구 버전만 기록합니다.</p>' +
       '<p>익명 세션이라 브라우저를 바꾸거나 브라우저 데이터를 지우면 같은 사람으로 인식되지 않습니다. 이 경우 이전 카드는 수정할 수 없고, 새 익명 사용자로 다시 초대받아야 합니다.</p>' +
       '<h3>얼마나 보관하나요</h3>' +
       '<p>모임은 ' + PRIVACY.retentionDays + '일 뒤 만료되고, 만료 시 연락처·알레르기가 삭제됩니다. 만료 ' + PRIVACY.graceDays + '일 뒤에는 모임 데이터 전체가 삭제됩니다. 모임을 종료하면 민감정보는 즉시 삭제됩니다.</p>' +
       '<h3>어떻게 지우나요</h3>' +
       '<p>모임방에서 <b>카드 삭제</b> · <b>모임 나가기</b> · <b>공유 동의 철회</b>를 직접 할 수 있습니다. 방장은 모임을 종료하거나 삭제할 수 있습니다. 내 브라우저에 남은 카드·초안은 ‘내 카드’ 화면에서 지울 수 있습니다.</p>' +
+      '<p>카드를 처음 저장하면 <b>삭제 코드</b>가 한 번 발급됩니다. 익명 세션을 잃어도(브라우저 데이터 삭제·기기 변경) <b>모임 주소 + 삭제 코드</b>로 그 모임의 내 카드 사본을 지울 수 있습니다. 코드는 서버에 해시로만 저장되고, 조회·수정·참여 권한은 없습니다. 코드를 입력한 기록은 대입 공격을 막기 위해 모임 주소 단위로 시간당 10회로 제한됩니다.</p>' +
+      '<p>모임을 소유하지도, 참여하지도 않고 카드도 없는 <b>' + (PRIVACY.anonCleanupDays || 90) + '일 지난 익명 계정</b>은 주 1회 자동으로 정리됩니다. 정리 작업은 개인정보 없이 실행 시각·건수만 기록합니다.</p>' +
       '<h3>외부로 나갈 때</h3>' +
       '<p>공유 링크·텍스트·PNG 는 암호화가 아니며, 받은 사람이 다시 전달할 수 있습니다. 그래서 연락처·알레르기는 기본으로 빼고, 내보낼 때 직접 고른 경우에만 포함합니다. 모임 요약에는 이름+알레르기 조합과 초대 링크를 넣지 않습니다.</p>' +
       '<h3>문의</h3>' +
@@ -1133,8 +1156,36 @@
       });
     });
 
+    var shareAllergyEl = $('[data-consent="allergy"]', host);
+    var collectAllergyEl = $('[data-consent="allergy_collect"]', host);
+    var adultEl = $('[data-consent="adult"]', host);
+
+    /** 수집 동의가 꺼져 있으면 공유 토글을 잠급니다(서버 규칙과 같은 상태). */
+    function syncAllergyConsent(showToast) {
+      if (!shareAllergyEl || !collectAllergyEl) return;
+      var wrap = shareAllergyEl.closest('[data-needs-collect]');
+      var blocked = !collectAllergyEl.checked;
+      if (blocked && shareAllergyEl.checked) {
+        shareAllergyEl.checked = false;
+        if (showToast) toast('알레르기 수집·이용에 동의해야 모임 안 공유를 켤 수 있어요.');
+      }
+      shareAllergyEl.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+      if (wrap) wrap.classList.toggle('is-blocked', blocked);
+    }
+
     var consentEls = $$('[data-consent]', host);
-    consentEls.forEach(function (el) { el.addEventListener('change', function () { emit(); }); });
+    consentEls.forEach(function (el) {
+      el.addEventListener('change', function () {
+        if (el === shareAllergyEl && shareAllergyEl.checked && collectAllergyEl && !collectAllergyEl.checked) {
+          shareAllergyEl.checked = false;
+          toast('알레르기 수집·이용에 먼저 동의해 주세요.');
+        }
+        syncAllergyConsent(false);
+        emit();
+      });
+    });
+    if (collectAllergyEl) collectAllergyEl.addEventListener('change', function () { syncAllergyConsent(true); });
+    syncAllergyConsent(false);
     $$('[data-privacy]', host).forEach(function (el) {
       el.addEventListener('click', function (e) { e.preventDefault(); openPrivacyNotice(); });
     });
@@ -1183,24 +1234,38 @@
       consentValues: function () {
         var share = $('[data-consent="shared"]', host);
         var contact = $('[data-consent="contact"]', host);
-        var allergy = $('[data-consent="allergy"]', host);
         var shared = !!(share && share.checked);
+        var collect = shared && !!(collectAllergyEl && collectAllergyEl.checked);
+        var allergyShare = collect && !!(shareAllergyEl && shareAllergyEl.checked);
         return {
           shared: shared,
           contact: shared && !!(contact && contact.checked),
-          allergy: shared && !!(allergy && allergy.checked)
+          allergyCollect: collect,
+          allergyShare: allergyShare,
+          allergy: allergyShare,
+          adult: !!(adultEl && adultEl.checked)
         };
       },
       setConsent: function (v) {
         var share = $('[data-consent="shared"]', host);
         var contact = $('[data-consent="contact"]', host);
-        var allergy = $('[data-consent="allergy"]', host);
         var obj = (v && typeof v === 'object') ? v : { shared: !!v };
+        var shareVal = obj.allergyShare !== undefined ? obj.allergyShare : obj.allergy;
+        var collectVal = obj.allergyCollect;
+        if (share && !obj.shared && collectVal === undefined) collectVal = false;
         if (share) share.checked = !!obj.shared;
         if (contact) contact.checked = !!(obj.shared && obj.contact);
-        if (allergy) allergy.checked = !!(obj.shared && obj.allergy);
+        if (collectAllergyEl) collectAllergyEl.checked = !!(obj.shared && collectVal);
+        if (shareAllergyEl) shareAllergyEl.checked = !!(obj.shared && collectVal && shareVal);
+        if (adultEl && obj.adult !== undefined) adultEl.checked = !!obj.adult;
+        syncAllergyConsent(false);
         updateCounts();
       },
+      /** v2.4 — 개인 원본을 모임에 불러올 때 동의 상태를 '꺼짐'으로 되돌립니다. */
+      resetConsent: function () {
+        this.setConsent({ shared: false, contact: false, allergyCollect: false, allergyShare: false, adult: false });
+      },
+      refreshConsentUI: function () { syncAllergyConsent(false); },
       /** 'gathering'(기본) 또는 'personal'. 선택 UI가 없으면 언제나 'gathering'. */
       getScope: function () {
         var picked = $('[data-scope-choice] input[name="cardScope"]:checked', host);
@@ -1493,6 +1558,32 @@
     var name = $('#hostName');
     if (name && !name.value && state.myCard) name.value = state.myCard.nameKo;
     if (region && !region.value && state.myCard && state.myCard.regions.length) region.value = state.myCard.regions[0];
+    // v2.4: 방장 폼에서도 수집 동의 없이는 알레르기 공유를 켤 수 없습니다.
+    var hostCollect = $('#hostAllergyCollect');
+    var hostShare = $('#hostAllergyConsent');
+    if (hostCollect && hostShare && !hostShare.dataset.bound) {
+      hostShare.dataset.bound = '1';
+      var syncHostAllergy = function (announce) {
+        var blocked = !hostCollect.checked;
+        if (blocked && hostShare.checked) {
+          hostShare.checked = false;
+          if (announce) toast('알레르기 수집·이용에 먼저 동의해 주세요.');
+        }
+        hostShare.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+        var wrap = hostShare.closest('[data-needs-collect]');
+        if (wrap) wrap.classList.toggle('is-blocked', blocked);
+      };
+      hostCollect.addEventListener('change', function () { syncHostAllergy(true); });
+      hostShare.addEventListener('change', function () {
+        if (hostShare.checked && !hostCollect.checked) {
+          hostShare.checked = false;
+          toast('알레르기 수집·이용에 먼저 동의해 주세요.');
+        }
+        syncHostAllergy(false);
+      });
+      syncHostAllergy(false);
+    }
+
     var note = $('#hostModeNote');
     if (note) {
       note.textContent = Store.isDemo
@@ -1518,7 +1609,9 @@
     var needsConsent = !!(hostPreview && (hostPreview.nameKo || hostPreview.likes.length));
     var consentBox = $('#hostConsent');
     var contactBox = $('#hostContactConsent');
+    var allergyCollectBox = $('#hostAllergyCollect');
     var allergyBox = $('#hostAllergyConsent');
+    var adultBox = $('#hostAdult');
     if (needsConsent && (!consentBox || !consentBox.checked)) {
       toast('내 카드를 모임방에 공유하는 데 동의해 주세요.');
       if (consentBox) {
@@ -1528,6 +1621,11 @@
       }
       return;
     }
+    if (!adultBox || !adultBox.checked) {
+      toast('만 19세 이상 자기확인에 체크해 주세요.');
+      if (adultBox) adultBox.focus();
+      return;
+    }
     if (consentBox) {
       var wrapEl = consentBox.closest('.consent-box');
       if (wrapEl) wrapEl.classList.remove('is-invalid');
@@ -1535,13 +1633,15 @@
     var hostConsent = {
       shared: !!(consentBox && consentBox.checked),
       contact: !!(consentBox && consentBox.checked && contactBox && contactBox.checked),
-      allergy: !!(consentBox && consentBox.checked && allergyBox && allergyBox.checked)
+      allergyCollect: !!(consentBox && consentBox.checked && allergyCollectBox && allergyCollectBox.checked),
+      allergyShare: false
     };
+    hostConsent.allergyShare = !!(hostConsent.allergyCollect && allergyBox && allergyBox.checked);
 
     var btn = $('#hostForm button[type="submit"]');
     if (btn) { btn.disabled = true; btn.textContent = '모임방을 여는 중…'; }
 
-    Store.createGathering({ title: title, defaultRegion: regionInput ? regionInput.value.trim() : '' })
+    Store.createGathering({ title: title, defaultRegion: regionInput ? regionInput.value.trim() : '', adultConfirmed: true })
       .then(function (g) {
         var hostCard = state.myCard;
         if (!hostCard && nameInput && nameInput.value.trim()) {
@@ -1552,14 +1652,22 @@
           chain = Store.saveCard(g.id, hostCard, {
             consent: true,
             contactConsent: hostConsent.contact,
-            allergyConsent: hostConsent.allergy
+            allergyCollectConsent: hostConsent.allergyCollect,
+            allergyShareConsent: hostConsent.allergyShare
+          }).then(function (saved) {
+            if (saved && saved.deletionCode) {
+              Store.saveDeletionCode(g.id, g.slug, saved.deletionCode);
+              state.lastDeletionCode = saved.deletionCode;
+            }
+            return saved;
           }).catch(function (err) {
             toast('모임은 만들어졌지만 방장 카드는 저장하지 못했어요. 모임방에서 다시 입력할 수 있습니다.');
             if (global.console) console.warn(err);
           });
         }
         return chain.then(function () {
-          toast('모임방이 열렸어요. 초대 링크를 복사해 공유하세요.');
+          toast('모임방이 열렸어요.' + (state.lastDeletionCode ? ' 삭제 코드가 발급됐어요 — 아래에서 꼭 보관해 두세요.' : ' 초대 링크를 복사해 공유하세요.'));
+          state.lastDeletionCode = null;
           state.inviteToken = g.invite_token || '';
           // 방금 발급된 토큰을 같은 탭의 sessionStorage 에도 보관합니다.
           // (모임방으로 이동하면 주소에 토큰이 없을 때 renderGathering 이 상태를 비우므로, 초대 링크가 사라지지 않게 합니다.)
@@ -1953,11 +2061,17 @@
       var c = state.myConsent || {
         consent_shared: myCard.ownerConsentShared !== null ? myCard.ownerConsentShared : true,
         consent_contact: !!myCard.contactShared,
-        consent_allergy: !!myCard.allergyShared
+        consent_allergy: !!myCard.allergyShared,
+        allergy_collect_consent: myCard.ownerConsentAllergyCollect === null ? !!myCard.allergyShared : !!myCard.ownerConsentAllergyCollect,
+        allergy_share_consent: !!myCard.allergyShared,
+        adult_confirmed: true
       };
       var shared = !!c.consent_shared;
       var contactOn = shared && !!c.consent_contact;
-      var allergyOn = shared && !!c.consent_allergy;
+      var collectOn = shared && !!c.allergy_collect_consent;
+      var allergyOn = collectOn && !!c.allergy_share_consent;
+      var storedCodes = Store.storedDeletionCodes ? Store.storedDeletionCodes() : {};
+      var myCode = storedCodes[g.id] ? storedCodes[g.id].code : '';
       var host = isHost(g);
       var toggleBtn = function (act, on, onLabel, offLabel) {
         return '<button class="btn btn-sm btn-line" type="button" data-act="' + act + '">' + (on ? offLabel : onLabel) + '</button>';
@@ -1976,8 +2090,30 @@
                   : '<button class="btn btn-sm btn-line" type="button" data-act="card-on">다시 공유</button>') + '</div>' +
               '<div class="consent-row"><span><b>연락처</b> — ' + (contactOn ? '공유 중' : '비공개 (기본값)') + '</span>' +
                 (shared ? toggleBtn(contactOn ? 'contact-off' : 'contact-on', contactOn, '연락처 공유', '비공개로') : '') + '</div>' +
-              '<div class="consent-row"><span><b>알레르기</b> — ' + (allergyOn ? '공유 중 · 통계에 포함' : '비공개 (통계 제외)') + '</span>' +
-                (shared ? toggleBtn(allergyOn ? 'allergy-off' : 'allergy-on', allergyOn, '알레르기 공유', '비공개로') : '') + '</div>' +
+              '<div class="consent-row"><span><b>알레르기 수집·이용</b> — ' + (collectOn ? '동의함 · 서버에 저장 중' : '동의 안 함 (저장하지 않음)') + '</span>' +
+                (shared
+                  ? (collectOn
+                    ? '<button class="btn btn-sm btn-line btn-danger" type="button" data-act="allergy-collect-off">수집 철회 · 삭제</button>'
+                    : '<button class="btn btn-sm btn-line" type="button" data-act="allergy-collect-on">수집 동의</button>')
+                  : '') + '</div>' +
+              '<div class="consent-row"><span><b>모임 안 알레르기 공유</b> — ' + (allergyOn ? '공유 중 · 통계에 포함' : (collectOn ? '비공개 (통계 제외)' : '수집 동의 필요')) + '</span>' +
+                (shared && collectOn ? toggleBtn(allergyOn ? 'allergy-off' : 'allergy-on', allergyOn, '알레르기 공유', '비공개로') : '') + '</div>' +
+              '<div class="consent-row"><span><b>만 19세 자기확인</b> — 완료 <span class="mono muted">19+</span></span></div>' +
+            '</div>' +
+            '<div class="delete-code-box" data-deletion-code>' +
+              '<div class="delete-code-head"><span class="stat-label">삭제 코드</span><span class="mono muted">DELETE CODE</span></div>' +
+              (myCode
+                ? '<p class="delete-code-value" id="myDeletionCode">' + esc(myCode) + '</p>' +
+                  '<p class="delete-code-note">이 브라우저에만 보관된 코드입니다. 익명 세션을 잃어도 <b>모임 주소 + 이 코드</b>로 내 카드를 지울 수 있습니다.</p>' +
+                  '<div class="delete-code-actions">' +
+                    '<button class="btn btn-sm btn-line" type="button" data-act="code-copy">코드 복사</button>' +
+                    '<button class="btn btn-sm btn-line" type="button" data-act="code-rotate">코드 재발급</button>' +
+                    '<button class="btn btn-sm btn-line btn-danger" type="button" data-act="code-delete">이 코드로 카드 삭제</button>' +
+                  '</div>'
+                : '<p class="delete-code-note">이 브라우저에는 저장된 삭제 코드가 없습니다. 코드를 분실했다면 <b>익명 세션이 유지되는 동안</b> 위 ‘코드 재발급’으로 새 코드를 받을 수 있습니다.</p>' +
+                  '<div class="delete-code-actions">' +
+                    '<button class="btn btn-sm btn-line" type="button" data-act="code-rotate">코드 재발급</button>' +
+                  '</div>') +
             '</div>' +
             '<p class="joined-sub">동의를 철회하면 참석자 화면에서 즉시 사라지지만, 이미 복사·저장되어 외부로 전달될 수 있는 이미지나 링크까지 회수할 수는 없습니다.</p>' +
             '<div class="joined-actions">' +
@@ -2024,10 +2160,30 @@
             applyConsent({ contact: true }, '연락처를 공유했어요. 참석자가 내 연락처를 볼 수 있습니다.');
           } else if (action === 'contact-off') {
             applyConsent({ contact: false }, '연락처 공유를 껐어요.');
+          } else if (action === 'allergy-collect-on') {
+            applyConsent({ allergyCollect: true }, '알레르기 수집·이용에 동의했어요. 이제 모임 안 공유를 켤 수 있습니다.');
+          } else if (action === 'allergy-collect-off') {
+            openConfirm('알레르기 수집 철회', '수집·이용 동의를 철회하면 서버에 저장된 알레르기와 ‘없음’ 표시가 삭제되고, 모임 안 공유도 함께 꺼집니다. 카드의 다른 내용은 그대로 남습니다.', '삭제하고 철회', function () {
+              applyConsent({ allergyCollect: false }, '알레르기 수집을 철회했어요. 서버의 알레르기 데이터가 삭제되었습니다.');
+            });
           } else if (action === 'allergy-on') {
-            applyConsent({ allergy: true }, '알레르기를 공유했어요. 모임 통계에 포함됩니다.');
+            applyConsent({ allergyShare: true }, '알레르기를 공유했어요. 모임 통계에 포함됩니다.');
           } else if (action === 'allergy-off') {
-            applyConsent({ allergy: false }, '알레르기 공유를 껐어요. 통계에서 빠집니다.');
+            applyConsent({ allergyShare: false }, '알레르기 공유를 껐어요. 통계에서 빠집니다.');
+          } else if (action === 'code-copy') {
+            copyAndToast(myCode, '삭제 코드를 복사했어요. 익명 세션을 잃을 때를 대비해 안전한 곳에 보관해 주세요.');
+          } else if (action === 'code-rotate') {
+            openConfirm('삭제 코드 재발급', '지금 코드는 즉시 무효가 되고 새 코드가 한 번만 표시됩니다. 새 코드도 안전한 곳에 보관해 주세요.', '재발급', function () {
+              Store.rotateDeletionCode(g.id).then(function (out) {
+                var code = out && (out.deletion_code || out.deletionCode);
+                if (!code) { toast('코드를 재발급하지 못했습니다.'); return; }
+                Store.saveDeletionCode(g.id, g.slug, code);
+                showDeletionCodeModal(g, code, true);
+                paintJoinPanel(state.gathering || g, state.gatheringCards);
+              }).catch(function (err) { toast(err.message || '코드를 재발급하지 못했습니다.'); });
+            });
+          } else if (action === 'code-delete') {
+            openDeleteByCodeModal(g.slug, myCode);
           } else if (action === 'leave') {
             openConfirm('모임 나가기', '이 모임방에서 나가면 내 카드도 함께 삭제됩니다. 다시 참여하려면 초대 링크가 필요합니다.', '나가기', function () {
               Store.leaveGathering(g.id).then(function () {
@@ -2076,6 +2232,7 @@
       '<div class="join-form" id="joinFormHost"></div>';
 
     var initial = myCard ? myCard : (state.myCard ? state.myCard : (state.suggestedName ? normCard({ nameKo: state.suggestedName, theme: state.cardTheme }) : null));
+    // v2.4: 내 원본 카드의 내용은 채우되, 동의는 언제나 꺼진 상태에서 시작합니다(모임마다 독립).
     var alreadyConsented = !!(state.myConsent ? state.myConsent.consent_shared : (myCard && myCard.ownerConsentShared));
     var form = mountTasteForm($('#joinFormHost'), {
       initial: initial,
@@ -2096,7 +2253,9 @@
           ? {
               shared: true,
               contact: !!(state.myConsent && state.myConsent.consent_contact),
-              allergy: !!(state.myConsent && state.myConsent.consent_allergy)
+              allergyCollect: !!(state.myConsent && state.myConsent.allergy_collect_consent),
+              allergyShare: !!(state.myConsent && state.myConsent.allergy_share_consent),
+              adult: !!(state.myConsent && state.myConsent.adult_confirmed)
             }
           : form.consentValues();
         if (!consents.shared) {
@@ -2105,19 +2264,41 @@
           if (box) { box.focus(); box.closest('.consent-box').classList.add('is-invalid'); }
           return;
         }
+        if (!consents.adult) {
+          toast('만 19세 이상 자기확인에 체크해 주세요.');
+          var adultInput = $('[data-consent="adult"]', $('#joinFormHost'));
+          if (adultInput) { adultInput.focus(); adultInput.closest('.consent-box').classList.add('is-invalid'); }
+          return;
+        }
+        if ((values.allergies.length || values.allergy_none) && !consents.allergyCollect) {
+          openConfirm('알레르기는 저장되지 않습니다',
+            '알레르기 수집·이용에 동의하지 않아 입력한 알레르기는 서버에 저장되지 않습니다. 저장하려면 취소를 누르고 ‘알레르기 수집·이용 동의’를 켜 주세요.',
+            '동의 없이 저장', function () { runJoin(values, consents); });
+          return;
+        }
+        runJoin(values, consents);
+
+        function runJoin(vals, cns) {
         var btn = $('#joinFormHost button[type="submit"]');
         if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
 
         // 기본값은 모임 사본만. 'personal' 을 고른 경우에만 이 브라우저의 원본을 바꿉니다.
         var scope = form.getScope ? form.getScope() : 'gathering';
-        var job = Store.joinGathering(g.slug, state.inviteToken || Store.rememberedInvite(g.slug), consents);
+        var job = Store.joinGathering(g.slug, state.inviteToken || Store.rememberedInvite(g.slug), cns);
+        var values = vals;
         job.then(function () {
-          return Store.saveCard(g.id, values, {
+          return Store.saveCard(g.id, vals, {
             consent: true,
-            contactConsent: consents.contact,
-            allergyConsent: consents.allergy
+            contactConsent: cns.contact,
+            allergyCollectConsent: cns.allergyCollect,
+            allergyShareConsent: cns.allergyShare
           });
-        }).then(function () {
+        }).then(function (saved) {
+          if (saved && saved.deletionCode) {
+            // v2.4: 코드는 저장 직후 화면(참여 완료 패널)에 한 번 보여 주고, 이 브라우저에도 보관합니다.
+            Store.saveDeletionCode(g.id, g.slug, saved.deletionCode);
+            state.lastDeletionCode = saved.deletionCode;
+          }
           state.editingJoin = false;
           clearDraft();
           var scopeNote = '';
@@ -2129,7 +2310,9 @@
             syncHeaderCardLink();
             scopeNote = ' 내 TasteCard 원본도 이 내용으로 바꿨어요.';
           }
-          toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.' + scopeNote);
+          toast('모임에 참여했어요. 취향이 통계에 반영됐습니다.' + scopeNote +
+            (state.lastDeletionCode ? ' 삭제 코드가 발급됐어요 — 아래에서 꼭 보관해 두세요.' : ''));
+          state.lastDeletionCode = null;
           return refreshConsent(g).then(function () {
             return refreshCards(g, false).then(function () {
               state.joined = true;
@@ -2142,6 +2325,7 @@
         }).then(function () {
           if (btn) { btn.disabled = false; btn.textContent = '참여하고 내 카드 완성'; }
         });
+        }
       }
     });
 
@@ -3281,6 +3465,84 @@
     }
   }
 
+  /** 카드 저장 직후 — 삭제 코드를 한 번만 보여 줍니다(복사·보관 안내). */
+  function showDeletionCodeModal(g, code, rotated) {
+    if (!code) return;
+    openModal(rotated ? 'NEW DELETE CODE' : 'DELETE CODE · 삭제 코드', '' +
+      '<p class="delete-code-lead">' + (rotated ? '새 삭제 코드를 만들었어요. 이전 코드는 즉시 무효가 됐습니다.' : '모임에 내 카드가 저장됐어요. 이 코드는 <b>지금 한 번만</b> 보여 줍니다.') + '</p>' +
+      '<div class="delete-code-value" id="modalDeletionCode">' + esc(code) + '</div>' +
+      '<p class="delete-code-note">익명 세션이 바뀌어도(브라우저 데이터 삭제·기기 변경) <b>모임 주소(' + esc((g && g.slug) || '') + ') + 이 코드</b>로 내 카드 사본을 지울 수 있습니다. 카톡 ‘나에게 보내기’나 메모에 저장해 두세요.</p>' +
+      '<p class="delete-code-note">코드는 조회·수정·참여 권한이 없고, 서버에는 해시만 저장됩니다.</p>' +
+      '<div class="modal-actions">' +
+        '<button class="btn btn-sm btn-solid" type="button" id="copyDeletionCode">코드 복사</button>' +
+        '<button class="btn btn-sm btn-line" type="button" data-close>저장했어요</button>' +
+      '</div>');
+    var copyBtn = $('#copyDeletionCode');
+    if (copyBtn) copyBtn.addEventListener('click', function () {
+      copyAndToast(code, '삭제 코드를 복사했어요. 안전한 곳에 보관해 주세요.');
+    });
+  }
+
+  /** 모임 주소 + 삭제 코드로 내 명함 지우기 — 익명 세션이 없는 새 창에서도 동작합니다. */
+  function openDeleteByCodeModal(prefillSlug, prefillCode) {
+    openModal('DELETE MY CARD · 삭제 코드', '' +
+      '<form class="modal-form" id="deleteCodeForm" novalidate>' +
+        '<div class="field">' +
+          '<label class="field-label" for="deleteSlug">모임 주소 <span class="req">*</span></label>' +
+          '<input class="input" id="deleteSlug" type="text" autocomplete="off" placeholder="예: ab3k9xm2 또는 초대 링크">' +
+          '<p class="field-help">카드를 저장했던 모임의 주소(슬러그)나 초대 링크를 붙여넣어도 됩니다.</p>' +
+        '</div>' +
+        '<div class="field">' +
+          '<label class="field-label" for="deleteCodeInput">삭제 코드 <span class="req">*</span></label>' +
+          '<input class="input" id="deleteCodeInput" type="text" autocomplete="off" placeholder="예: 3f9a-1c2b-77de-40aa-8b51-90cc">' +
+          '<p class="field-help">카드를 처음 저장할 때 한 번 보여 준 코드입니다. 로그인이나 초대 링크는 필요 없습니다.</p>' +
+        '</div>' +
+        '<button class="btn btn-solid btn-block" type="submit">내 카드 삭제</button>' +
+        '<p class="delete-code-note">이 모임의 내 카드 사본과 연락처·알레르기만 삭제됩니다. 다른 모임의 카드와 내 브라우저의 원본 카드는 그대로입니다.</p>' +
+      '</form>');
+    var slugInput = $('#deleteSlug');
+    var codeInput = $('#deleteCodeInput');
+    if (slugInput) slugInput.value = prefillSlug || '';
+    if (codeInput) codeInput.value = prefillCode || '';
+    setTimeout(function () { (prefillCode ? slugInput : codeInput) && (prefillCode ? slugInput : codeInput).focus(); }, 60);
+
+    var form = $('#deleteCodeForm');
+    if (!form) return;
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var raw = slugInput ? slugInput.value.trim() : '';
+      var parsed = parseInviteInput(raw);
+      var slug = parsed && parsed.slug ? parsed.slug : raw.toLowerCase();
+      var code = codeInput ? codeInput.value.trim() : '';
+      if (!slug) { toast('모임 주소를 입력해 주세요.'); if (slugInput) slugInput.focus(); return; }
+      if (!code) { toast('삭제 코드를 입력해 주세요.'); if (codeInput) codeInput.focus(); return; }
+      openConfirm('내 카드 삭제', '이 모임의 내 카드 사본과 연락처·알레르기를 삭제합니다. 삭제 코드는 즉시 무효가 되고 되돌릴 수 없습니다.', '삭제', function () {
+        Store.deleteCardByCode(slug, code).then(function (out) {
+          toast('내 카드를 삭제했어요. 삭제 코드도 무효가 됐습니다.');
+          try {
+            var all = Store.storedDeletionCodes ? Store.storedDeletionCodes() : {};
+            Object.keys(all).forEach(function (gid) {
+              if (all[gid] && all[gid].code === code) Store.forgetDeletionCode(gid);
+            });
+          } catch (err) { /* ignore */ }
+          if (state.gathering && state.gathering.slug === slug) {
+            state.myConsent = null;
+            state.editingJoin = false;
+            refreshCards(state.gathering, false);
+            paintJoinPanel(state.gathering, state.gatheringCards);
+          }
+          return out;
+        }).catch(function (err) {
+          var hint = err && err.hint;
+          if (hint === 'code_invalid') toast('삭제 코드가 올바르지 않습니다. 코드를 다시 확인해 주세요.');
+          else if (hint === 'rate_limited') toast('시도가 너무 많습니다. 1시간 뒤에 다시 시도해 주세요.');
+          else if (hint === 'not_found') toast('그 주소의 모임을 찾을 수 없습니다.');
+          else toast(err.message || '카드를 삭제하지 못했습니다.');
+        });
+      });
+    });
+  }
+
   function openJoinModal() {
     var html = '' +
       '<form class="modal-form" id="joinCodeForm" novalidate>' +
@@ -3392,6 +3654,9 @@
 
     var joinBtn = $('#joinByCode');
     if (joinBtn) joinBtn.addEventListener('click', openJoinModal);
+
+    var deleteBtn = $('#deleteByCode');
+    if (deleteBtn) deleteBtn.addEventListener('click', function () { openDeleteByCodeModal('', ''); });
 
     var sampleDots = $('#sampleThemeDots');
     if (sampleDots) {

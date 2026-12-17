@@ -264,6 +264,10 @@ window.TC = {
     if (!uid) {
       return this.exec(`reset role; select set_config('request.jwt.claims', '', false); begin; set local role anon; commit;`);
     }
+    // Supabase 에서는 로그인한 사용자가 auth.users 에 존재합니다.
+    // v2.4 삭제 코드·익명 계정 정리 검증을 위해 같은 조건을 만들어 둡니다.
+    await this.exec(`reset role`);
+    await this.exec(`insert into auth.users (id, is_anonymous) values ('${uid}', true) on conflict (id) do nothing`);
     const r1 = await this.exec(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: uid, role: 'authenticated' })}', false);`);
     const r2 = await this.exec(`set role authenticated;`);
     return { ok: r1.ok && r2.ok, error: r1.error || r2.error };

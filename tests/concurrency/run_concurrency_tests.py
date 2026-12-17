@@ -132,6 +132,11 @@ class Session:
                          (json.dumps({"sub": uid, "role": "authenticated"}),))
         self.cur.execute("set local role authenticated")
 
+    def begin_service(self):
+        """pg_cron·운영 작업처럼 service_role 로 실행합니다."""
+        self.cur.execute("select set_config('request.jwt.claims', '', true)")
+        self.cur.execute("set local role service_role")
+
     def rpc(self, name, args=None):
         args = args or {}
         keys = list(args.keys())
@@ -164,7 +169,7 @@ def setup(dsn, dbname):
 
     s = Session(dsn, dbname)
     s.begin(U1)
-    g = s.rpc("tastecard_create_gathering", {"p_title": "동시성 모임", "p_max_members": 10})
+    g = s.rpc("tastecard_create_gathering", {"p_title": "동시성 모임", "p_max_members": 10, "p_adult_confirmed": True})
     s.commit()
     s.close()
     return g
@@ -185,7 +190,8 @@ def add_member(dsn, dbname, uid, slug, token, consent=True, contact=False, aller
     s.begin(uid)
     r = s.rpc("tastecard_join_gathering", {
         "p_slug": slug, "p_invite_token": token, "p_consent": consent,
-        "p_contact_consent": contact, "p_allergy_consent": allergy, "p_attempt_id": aid
+        "p_contact_consent": contact, "p_allergy_consent": allergy, "p_attempt_id": aid,
+        "p_allergy_collect": bool(allergy), "p_adult_confirmed": True
     })
     s.commit()
     s.close()
@@ -346,6 +352,7 @@ def main():
                 s3.rpc("tastecard_join_gathering", {
                     "p_slug": slug, "p_invite_token": token, "p_consent": True,
                     "p_contact_consent": True, "p_allergy_consent": True,
+                    "p_allergy_collect": True, "p_adult_confirmed": True,
                     "p_attempt_id": aid3
                 })
                 join_out["result"] = "ok"
@@ -370,7 +377,7 @@ def main():
         r.section("정원 경쟁 — 마지막 한 자리")
         sg = Session(dsn, dbname)
         sg.begin(U1)
-        small = sg.rpc("tastecard_create_gathering", {"p_title": "정원 2명 경쟁", "p_max_members": 2})
+        small = sg.rpc("tastecard_create_gathering", {"p_title": "정원 2명 경쟁", "p_max_members": 2, "p_adult_confirmed": True})
         sg.commit()
         sg.close()
         small_id, small_slug, small_tok = small["id"], small["slug"], small["invite_token"]
@@ -384,7 +391,7 @@ def main():
             try:
                 s4.rpc("tastecard_join_gathering", {
                     "p_slug": small_slug, "p_invite_token": small_tok, "p_consent": True,
-                    "p_contact_consent": False, "p_allergy_consent": False, "p_attempt_id": aid
+                    "p_contact_consent": False, "p_allergy_consent": False, "p_adult_confirmed": True, "p_attempt_id": aid
                 })
                 cap[key] = "ok"
                 s4.commit()
@@ -423,7 +430,7 @@ def main():
             try:
                 s5.rpc("tastecard_join_gathering", {
                     "p_slug": slug, "p_invite_token": token, "p_consent": True,
-                    "p_contact_consent": False, "p_allergy_consent": False, "p_attempt_id": a5b
+                    "p_contact_consent": False, "p_allergy_consent": False, "p_adult_confirmed": True, "p_attempt_id": a5b
                 })
                 old_join["result"] = "ok"
                 s5.commit()
@@ -478,6 +485,150 @@ def main():
         r.check("반복 실행 뒤 카드가 하나만 남는다(중복 없음)", row[0] == 1, row)
         row = fetch1(dsn, dbname, "select count(*) from public.card_contact where gathering_id=%s and owner_id=%s", [GID, U2])
         r.check("민감정보 행도 중복되지 않는다", row[0] == 1, row)
+
+        # ──────────────────────────────────────────────
+        r.section("v2.4 — 삭제 코드 생성 경쟁 · 익명 정리 경쟁")
+        # 앞선 반복 테스트로 쌓인 Rate Limit 기록을 비웁니다(같은 사용자로 계속 실행).
+        admin0 = connect(dsn, dbname, True)
+        acur0 = admin0.cursor()
+        acur0.execute("delete from public.tastecard_events where user_id = %s", (U2,))
+        admin0.commit()
+        admin0.close()
+
+        # (1) 같은 카드를 동시에 처음 저장 — 코드는 정확히 하나만 발급되어야 합니다
+        s = Session(dsn, dbname)
+        s.begin(U2)
+        s.rpc("tastecard_delete_card", {"p_id": fetch1(dsn, dbname,
+              "select id from public.cards where gathering_id=%s and owner_id=%s", [GID, U2])[0]})
+        s.commit()
+        s.close()
+
+        codes = []
+        lock = threading.Lock()
+
+        def first_save(tag):
+            s2 = Session(dsn, dbname)
+            s2.begin(U2)
+            out = s2.rpc("tastecard_save_card", {
+                "p_gathering": GID, "p_payload": {"name_ko": "동시" + tag},
+                "p_consent": True, "p_allergy_collect": True, "p_allergy_consent": False
+            })
+            s2.commit()
+            s2.close()
+            with lock:
+                codes.append((out or {}).get("deletion_code"))
+            return out
+
+        res, errs = run_threads([lambda: first_save("A"), lambda: first_save("B")])
+        r.check("동시 첫 저장이 모두 오류 없이 끝난다", not any(errs), [str(e) for e in errs if e])
+        issued = [c for c in codes if c]
+        r.check("동시 저장에서 삭제 코드는 한 번만 발급된다", len(issued) == 1, codes)
+        row = fetch1(dsn, dbname, "select count(*) from public.card_deletion_codes where gathering_id=%s", [GID])
+        r.check("코드 행도 카드당 하나만 남는다", row[0] == 1, row)
+
+        # (3) 수집 철회 ↔ 알레르기 포함 저장 — 마지막 상태에 알레르기가 남지 않아야 합니다
+        locked3 = threading.Event()
+
+        def save_with_allergy():
+            s4 = Session(dsn, dbname)
+            s4.begin(U2)
+            s4.rpc("tastecard_save_card", {
+                "p_gathering": GID, "p_payload": {"name_ko": "알레르기저장", "allergies": ["땅콩"]},
+                "p_consent": True, "p_allergy_collect": True, "p_allergy_consent": False
+            })
+            locked3.set()
+            time.sleep(0.4)
+            s4.commit()
+            s4.close()
+            return "saved"
+
+        def withdraw_collect():
+            locked3.wait(10)
+            s5 = Session(dsn, dbname)
+            s5.begin(U2)
+            s5.rpc("tastecard_set_consent", {"p_gathering": GID, "p_allergy_collect": False})
+            s5.commit()
+            s5.close()
+            return "withdrawn"
+
+        res, errs = run_threads([save_with_allergy, withdraw_collect])
+        r.check("수집 철회와 저장이 모두 오류 없이 끝난다", not any(errs), [str(e) for e in errs if e])
+        row = fetch1(dsn, dbname, "select count(*) from public.card_allergy where gathering_id=%s and owner_id=%s", [GID, U2])
+        r.check("수집 철회가 이기면 알레르기 행이 남지 않는다", row[0] == 0, row)
+        row = fetch1(dsn, dbname, "select allergy_collect_consent, allergy_share_consent from public.gathering_members where gathering_id=%s and user_id=%s", [GID, U2])
+        r.check("수집·공유 동의도 함께 꺼진 상태로 끝난다", row and row[0] is False and row[1] is False, row)
+
+        # (4) 삭제 시도 등록 제한 — 동시에 몰려도 시간당 10회를 넘지 않습니다
+        ok_begins = []
+        lock2 = threading.Lock()
+
+        def begin_del(tag):
+            s6 = Session(dsn, dbname)
+            s6.begin(U2)
+            try:
+                out = s6.rpc("tastecard_begin_delete_attempt", {"p_slug": slug})
+                s6.commit()
+                with lock2:
+                    ok_begins.append(out)
+                return "ok"
+            except Exception as e:
+                s6.rollback()
+                with lock2:
+                    ok_begins.append({"error": plain_err(e).get("hint", "")})
+                return "err"
+            finally:
+                s6.close()
+
+        run_threads([lambda i=i: begin_del(str(i)) for i in range(14)])
+        ok_count = len([x for x in ok_begins if not (isinstance(x, dict) and x.get("error"))])
+        limited = len([x for x in ok_begins if isinstance(x, dict) and x.get("error") == "rate_limited"])
+        r.check("동시 삭제 시도도 시간당 10회에서 막힌다", ok_count <= 10 and limited >= 4, f"ok={ok_count} limited={limited}")
+
+        # (5) 90일 익명 계정 정리 ↔ 모임 개설 — 살아 있는 사용자를 지우지 않습니다
+        old_uid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        admin = connect(dsn, dbname, True)
+        acur = admin.cursor()
+        acur.execute("""insert into auth.users (id, is_anonymous, created_at)
+                        values (%s, true, now() - interval '120 days')
+                        on conflict (id) do nothing""", (old_uid,))
+        admin.commit()
+        admin.close()
+
+        raced = {}
+
+        def cleanup_run():
+            s7 = Session(dsn, dbname)
+            s7.begin_service()
+            s7.cur.execute("select public.tastecard_cleanup_orphan_anon_users(false)")
+            raced["cleanup"] = s7.cur.fetchone()[0]
+            s7.commit()
+            s7.close()
+            return "cleanup"
+
+        def create_run():
+            s8 = Session(dsn, dbname)
+            s8.begin(old_uid)
+            try:
+                out = s8.rpc("tastecard_create_gathering", {"p_title": "정리 경쟁", "p_adult_confirmed": True})
+                s8.commit()
+                raced["created"] = out
+                return "created"
+            except Exception as e:
+                raced["create_error"] = plain_err(e)
+                s8.rollback()
+                return "error"
+            finally:
+                s8.close()
+
+        run_threads([cleanup_run, create_run])
+        user_row = fetch1(dsn, dbname, "select count(*) from auth.users where id=%s", [old_uid])
+        gathering_row = fetch1(dsn, dbname, "select count(*) from public.gatherings where owner_id=%s", [old_uid])
+        r.check("정리와 개설이 동시에 일어나도 고아 모임을 만들지 않는다",
+                not (gathering_row[0] > 0 and user_row[0] == 0),
+                json.dumps({"user": user_row[0], "gatherings": gathering_row[0], "raced": {k: (v if k != 'created' else 'ok') for k, v in raced.items()}}, ensure_ascii=False, default=str)[:400])
+        r.check("경쟁 뒤에도 결과가 일관된다(개설 성공 시 계정 유지 / 실패 시 계정 삭제)",
+                (user_row[0] == 1 and gathering_row[0] == 1) or (user_row[0] == 0 and gathering_row[0] == 0),
+                json.dumps({"user": user_row[0], "gatherings": gathering_row[0]}, default=str))
 
     finally:
         try:

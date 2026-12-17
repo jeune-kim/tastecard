@@ -1073,3 +1073,41 @@ body.is-locked .toast.is-on{ transform:translate(-50%,0); }
   .consent-row{ align-items:flex-start; flex-direction:column; gap:8px; }
   .consent-row .btn{ width:100%; }
 }
+
+/* ── v2.4 · 19세 자기확인 · 알레르기 동의 분리 · 삭제 코드 ── */
+.adult-badge{
+  display:inline-block; padding:1px 6px; margin-left:4px;
+  border:1px solid var(--line, rgba(0,0,0,.18)); border-radius:999px;
+  font-size:10px; letter-spacing:.06em; color:var(--ink-2); vertical-align:middle;
+}
+.consent-check-required-adult .consent-copy b{ color:var(--ink); }
+.consent-check.is-blocked{ opacity:.55; }
+.consent-check.is-blocked .consent-copy span{ color:var(--ink-3); }
+.hero-fineprint{
+  margin:22px 0 0; display:flex; flex-wrap:wrap; align-items:center; gap:10px;
+  font-size:12px; color:var(--ink-3);
+}
+.hero-fineprint .link-btn{ font-size:12px; }
+.delete-code-box{
+  margin:18px 0 6px; padding:16px 18px;
+  border:1px solid var(--line, rgba(0,0,0,.14)); border-radius:14px;
+  background:color-mix(in srgb, var(--ink) 3%, transparent);
+}
+.delete-code-head{
+  display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin-bottom:10px;
+}
+.delete-code-value{
+  margin:0 0 10px; font-family:var(--mono, monospace); font-size:17px; letter-spacing:.11em;
+  word-break:break-all; color:var(--ink);
+}
+.delete-code-note{
+  margin:0 0 12px; font-size:11.5px; line-height:1.7; color:var(--ink-3);
+}
+.delete-code-note b{ color:var(--ink-2); font-weight:600; }
+.delete-code-actions{ display:flex; flex-wrap:wrap; gap:8px; }
+.delete-code-lead{
+  margin:0 0 12px; font-size:13px; line-height:1.7; color:var(--ink-2);
+}
+@media (max-width:640px){
+  .delete-code-actions .btn{ width:100%; }
+}

@@ -63,6 +63,10 @@
             <li>15 SECONDS</li>
             <li>PNG READY</li>
           </ul>
+          <p class="hero-fineprint">
+            <button class="link-btn" type="button" id="deleteByCode">삭제 코드로 내 명함 지우기</button>
+            <span class="mono muted">익명 세션을 잃어도 삭제할 수 있습니다</span>
+          </p>
         </div>
 
         <div class="hero-visual">
@@ -286,10 +290,24 @@
             </span>
           </label>
           <label class="consent-check consent-check-optional">
-            <input type="checkbox" id="hostAllergyConsent">
+            <input type="checkbox" id="hostAllergyCollect">
             <span class="consent-track" aria-hidden="true"></span>
-            <span class="consent-copy"><b>알레르기 공유 <span class="opt">선택 · 기본 비공개</span></b>
-              <span>동의해야만 참석자가 내 알레르기를 보고 통계에 포함됩니다.</span>
+            <span class="consent-copy"><b>알레르기 수집·이용 동의 <span class="opt">선택 · 기본 꺼짐</span></b>
+              <span>동의해야만 내가 적은 알레르기가 서버에 저장됩니다. 동의하지 않으면 알레르기 항목과 ‘없음’ 표시를 저장하지 않습니다.</span>
+            </span>
+          </label>
+          <label class="consent-check consent-check-optional" data-needs-collect>
+            <input type="checkbox" id="hostAllergyConsent" data-requires="hostAllergyCollect">
+            <span class="consent-track" aria-hidden="true"></span>
+            <span class="consent-copy"><b>모임 안에서 알레르기 공유 <span class="opt">선택 · 기본 비공개</span></b>
+              <span>수집·이용에 동의한 뒤에만 켤 수 있습니다. 켜면 참석자가 내 알레르기를 보고 통계에 포함됩니다.</span>
+            </span>
+          </label>
+          <label class="consent-check consent-check-required-adult">
+            <input type="checkbox" id="hostAdult">
+            <span class="consent-track" aria-hidden="true"></span>
+            <span class="consent-copy"><b>만 19세 이상입니다 <span class="req">*</span> <span class="adult-badge mono">19+</span></b>
+              <span>주류 취향을 함께 다루는 Beta 모임이라 스스로 확인합니다. 신분증·생년월일은 받지 않습니다.</span>
             </span>
           </label>
           <p class="privacy-mini">동의는 언제든 철회할 수 있습니다. <button class="link-btn" type="button" id="hostPrivacy">개인정보 안내</button></p>

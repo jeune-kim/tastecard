@@ -1,11 +1,48 @@
 -- ============================================================
---  TasteCard — Supabase schema  ·  v2.3 (PRIVATE PALATE)
+--  TasteCard — Supabase schema  ·  v2.4 (PRIVATE PALATE)
 --  ------------------------------------------------------------
 --  Supabase Dashboard → SQL Editor 에 이 파일 전체를 붙여넣고 실행하세요.
 --  여러 번 다시 실행해도 안전하도록 작성했습니다(idempotent).
 --
 --  v2.3 은 v2.2 위에 "보안·개인정보·운영 안정성"을 올린 버전입니다.
 --  제품(명함 디자인·7개 입력·5개 구획·회원가입 없는 UX)은 바꾸지 않습니다.
+--
+--  v2.4 는 3단계 — 동의 분리 · 19세 자기확인 · 삭제 코드 · 익명 계정 자동 정리.
+--
+--  v2.4-1  알레르기 동의를 두 가지로 나눕니다.
+--          · allergy_collect_consent — 알레르기 정보의 수집·이용 동의
+--          · allergy_share_consent   — 같은 모임방 안에서의 공유 동의
+--          서버(RPC)가 네 가지 조합을 강제합니다.
+--            수집 X + 공유 X → 저장하지 않음("알레르기 없음" 플래그도 저장 안 함)
+--            수집 O + 공유 X → 저장. 나만 볼 수 있음
+--            수집 O + 공유 O → 모임방 참석자가 볼 수 있음
+--            수집 X + 공유 O → RPC 가 거부(22023 / allergy_consent_invalid)
+--          · 공유를 철회하면 즉시 다른 사람에게서 사라집니다(RLS 가 공유 동의만 봄).
+--          · 수집을 철회하면 서버의 알레르기 데이터를 삭제하고 공유 동의도 함께 끕니다.
+--          · 동의 버전을 v2.4 로 올리고, 부여·철회를 tastecard_consent_events 에 남깁니다.
+--          · v2.3 의 consent_allergy 는 두 값의 호환용 미러(수집 AND 공유)로만 유지합니다.
+--
+--  v2.4-2  19세 이상 자기확인 — adult_confirmed / adult_policy_version.
+--          · 신분증·생년월일을 수집하지 않습니다. 서버는 "스스로 확인했다"는 사실만 기록합니다.
+--          · Beta 모임 개설·신규 참여 RPC 는 adult_confirmed=true 가 아니면 거부합니다.
+--
+--  v2.4-3  개인정보 삭제 코드.
+--          · 카드를 처음 저장할 때 서버가 고엔트로피 코드를 만들어 한 번만 돌려줍니다
+--            (96비트 · gen_random_uuid 기반 · 예: 3f9a-1c2b-77de-40aa-8b51-90cc).
+--          · 서버는 코드 원문을 저장하지 않고 salt + SHA-256 해시만 저장합니다.
+--          · 코드는 조회·수정·참여 권한을 주지 않습니다. 오직 "이 모임의 내 카드 사본 삭제"만.
+--          · 익명 세션을 잃어도 (slug + 코드)로 삭제할 수 있습니다.
+--          · 공유 링크·초대 토큰·QR·PNG·응답 로그 어디에도 코드를 넣지 않습니다.
+--          · 성공 즉시 코드를 무효화하고, 카드·모임이 삭제되면 함께 사라집니다.
+--          · slug 단위 Rate Limit 으로 대입 공격을 늦춥니다.
+--
+--  v2.4-4  90일 지난 익명 계정 정리 + pg_cron 운영 로그.
+--          · tastecard_cron_runs — 작업 이름·시각·상태·삭제 건수·오류 문구만. 개인정보 0.
+--          · 모임을 소유하지도, 어떤 모임의 멤버도 아니고, 카드도 없는 90일 지난 익명 계정만.
+--          · 모임 개설·입장 RPC 가 auth.users 행에 공유 잠금을 잡아, 정리와 겹쳐도
+--            살아 있는 사용자를 지우지 않습니다(for share ↔ for update).
+--          · dry-run 을 먼저 돌려 확인한 뒤 실제 삭제를 켭니다.
+--          · 매주 월요일 04:27 KST (UTC 일요일 19:27) 실행.
 --
 --  P0-1  함수 권한을 함수별로 명시합니다.
 --        · public 스키마 전체 함수 권한을 일괄 회수하던 코드를 없앴습니다.
@@ -88,7 +125,12 @@ drop function if exists public.tastecard_save_card(uuid, jsonb);
 -- 구버전 입장/저장 시그니처. (v2.3 은 인자 기본값으로 3인자 호출도 받습니다)
 drop function if exists public.tastecard_join_gathering(text, text, boolean);
 drop function if exists public.tastecard_save_card(uuid, jsonb, boolean);
+
+-- v2.4 시그니처 변경 — 예전 시그니처를 남기면 PostgREST 가 어느 함수를 부를지 모호해집니다.
 drop function if exists public.tastecard_set_consent(uuid, boolean, boolean, boolean);
+drop function if exists public.tastecard_save_card(uuid, jsonb, boolean, boolean, boolean);
+drop function if exists public.tastecard_join_gathering(text, text, boolean, boolean, boolean, uuid);
+drop function if exists public.tastecard_create_gathering(text, text, int);
 
 alter table if exists public.cards drop column if exists client_id;
 
@@ -161,6 +203,15 @@ create table if not exists public.gathering_members (
   consent_shared boolean not null default false,
   consent_contact boolean not null default false,
   consent_allergy boolean not null default false,
+  -- v2.4: 알레르기 동의를 수집/이용(collect)과 모임 내 공유(share)로 나뉩니다.
+  allergy_collect_consent boolean not null default false,
+  allergy_share_consent   boolean not null default false,
+  allergy_collect_consented_at timestamptz,
+  allergy_share_consented_at   timestamptz,
+  -- v2.4: 19세 이상 자기확인(신분증·생년월일 수집 없음)
+  adult_confirmed     boolean not null default false,
+  adult_confirmed_at  timestamptz,
+  adult_policy_version text,
   consent_version text,
   policy_version  text,
   consented_at    timestamptz,
@@ -232,6 +283,52 @@ create table if not exists public.tastecard_consent_migrations (
   at           timestamptz not null default now()
 );
 
+-- v2.4: 개인정보 삭제 코드 — 코드 원문은 저장하지 않습니다(salt + SHA-256 해시만).
+--   · 카드 1장에 코드 1개. 카드·모임이 삭제되면 FK CASCADE 로 함께 사라집니다.
+--   · 코드는 조회·수정·참여 권한이 없습니다. 오직 이 카드 사본 삭제에만 쓰입니다.
+create table if not exists public.card_deletion_codes (
+  card_id      uuid primary key references public.cards(id) on delete cascade,
+  gathering_id uuid not null references public.gatherings(id) on delete cascade,
+  owner_id     uuid not null,
+  code_hash    text not null,
+  salt         text not null,
+  created_at   timestamptz not null default now(),
+  rotated_at   timestamptz,
+  constraint card_deletion_codes_code_hash_key unique (code_hash)
+);
+
+create index if not exists card_deletion_codes_gathering_idx
+  on public.card_deletion_codes (gathering_id);
+
+-- v2.4: 삭제 코드 시도 기록 — 실패한 대입도 제한 횟수에 포함합니다.
+--   · 코드 원문·카드 내용은 남기지 않습니다. slug 와 시각, 소비 여부만.
+create table if not exists public.tastecard_delete_attempts (
+  id      uuid primary key default gen_random_uuid(),
+  user_id uuid,
+  slug    text not null default '',
+  at      timestamptz not null default now(),
+  used_at timestamptz,
+  result  text not null default 'pending'
+);
+
+create index if not exists tastecard_delete_attempts_slug_idx
+  on public.tastecard_delete_attempts (slug, at desc);
+
+-- v2.4: pg_cron 운영 로그 — 개인정보를 담지 않습니다.
+--   작업 이름 · 실행 시각 · 상태 · 삭제 건수 · 오류 문구뿐입니다.
+create table if not exists public.tastecard_cron_runs (
+  id            bigserial primary key,
+  job           text not null,
+  run_at        timestamptz not null default now(),
+  status        text not null default 'ok',
+  dry_run       boolean not null default false,
+  deleted_count int not null default 0,
+  error_message text not null default ''
+);
+
+create index if not exists tastecard_cron_runs_run_at_idx
+  on public.tastecard_cron_runs (run_at desc);
+
 -- ------------------------------------------------------------
 -- 2. v1/v2 → v2.3 컬럼 보강 (기존 데이터가 있는 경우)
 -- ------------------------------------------------------------
@@ -266,6 +363,15 @@ begin
   alter table public.gathering_members add column if not exists contact_consented_at timestamptz;
   alter table public.gathering_members add column if not exists allergy_consented_at timestamptz;
   alter table public.gathering_members add column if not exists revoked_at timestamptz;
+
+  -- v2.4: 알레르기 동의 분리 · 19세 자기확인
+  alter table public.gathering_members add column if not exists allergy_collect_consent boolean not null default false;
+  alter table public.gathering_members add column if not exists allergy_share_consent boolean not null default false;
+  alter table public.gathering_members add column if not exists allergy_collect_consented_at timestamptz;
+  alter table public.gathering_members add column if not exists allergy_share_consented_at timestamptz;
+  alter table public.gathering_members add column if not exists adult_confirmed boolean not null default false;
+  alter table public.gathering_members add column if not exists adult_confirmed_at timestamptz;
+  alter table public.gathering_members add column if not exists adult_policy_version text;
 
   -- tastecard_events
   alter table public.tastecard_events add column if not exists subject_key text not null default '';
@@ -551,6 +657,58 @@ create index if not exists tastecard_join_attempts_slug_idx on public.tastecard_
 create index if not exists tastecard_consent_events_user_idx on public.tastecard_consent_events (user_id, at desc);
 
 -- ------------------------------------------------------------
+-- 2-f. v2.3 → v2.4 마이그레이션
+--    · v2.3 의 알레르기 공유 동의(consent_allergy=true)는 이미 "모임 안에서 보이는"
+--      동의였으므로 수집·이용과 모임 내 공유 둘 다로 옮깁니다(보수적으로 넓히지 않음).
+--    · 19세 자기확인은 기존 행에 소급하지 않습니다(false 유지 — Beta 이전 데이터는 테스트뿐).
+-- ------------------------------------------------------------
+update public.gathering_members
+   set allergy_collect_consent = true,
+       allergy_share_consent = true,
+       allergy_collect_consented_at = coalesce(allergy_collect_consented_at, allergy_consented_at, now()),
+       allergy_share_consented_at = coalesce(allergy_share_consented_at, allergy_consented_at, now())
+ where coalesce(consent_allergy, false) = true
+   and coalesce(allergy_collect_consent, false) = false
+   and coalesce(allergy_share_consent, false) = false;
+
+-- 수집 동의가 없는 행은 공유 동의도 가질 수 없습니다(서버 규칙과 같은 상태로 맞춥니다).
+update public.gathering_members
+   set allergy_share_consent = false,
+       consent_allergy = false
+ where coalesce(allergy_collect_consent, false) = false
+   and (coalesce(allergy_share_consent, false) = true or coalesce(consent_allergy, false) = true);
+
+-- 호환용 미러: consent_allergy = 수집 AND 공유.
+create or replace function public.tastecard_sync_allergy_consent()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if coalesce(new.allergy_share_consent, false) and not coalesce(new.allergy_collect_consent, false) then
+    raise exception '알레르기 수집·이용 동의 없이 모임 내 공유 동의만 켤 수 없습니다'
+      using errcode = '22023', hint = 'allergy_consent_invalid';
+  end if;
+  new.consent_allergy := coalesce(new.allergy_collect_consent, false) and coalesce(new.allergy_share_consent, false);
+  new.allergy_consented_at := case when coalesce(new.allergy_share_consent, false) then coalesce(new.allergy_share_consented_at, now()) else null end;
+  new.allergy_collect_consented_at := case when coalesce(new.allergy_collect_consent, false) then coalesce(new.allergy_collect_consented_at, now()) else null end;
+  return new;
+end;
+$$;
+
+drop trigger if exists tastecard_sync_allergy_consent_trg on public.gathering_members;
+create trigger tastecard_sync_allergy_consent_trg
+  before insert or update of allergy_collect_consent, allergy_share_consent, allergy_collect_consented_at, allergy_share_consented_at
+  on public.gathering_members
+  for each row execute function public.tastecard_sync_allergy_consent();
+
+-- 기존 행의 미러도 한 번 맞춥니다(트리거 생성 전 상태 정리).
+update public.gathering_members
+   set consent_allergy = coalesce(allergy_collect_consent, false) and coalesce(allergy_share_consent, false)
+ where coalesce(consent_allergy, false) is distinct from (coalesce(allergy_collect_consent, false) and coalesce(allergy_share_consent, false));
+
+-- ------------------------------------------------------------
 -- 3. 공통 헬퍼 — 입력 정제 / 동의 / 쓰기 가능 여부 / Rate Limit
 --    내부 전용 함수는 아래 6번 권한 절에서 외부 실행을 막습니다.
 -- ------------------------------------------------------------
@@ -561,7 +719,75 @@ returns text
 language sql
 immutable
 set search_path = public, pg_temp
-as $$ select '2026-12-v2.3'::text $$;
+as $$ select '2026-12-v2.4'::text $$;
+
+-- 19세 자기확인 문구 버전. 문구를 바꾸면 이 값을 올려 다시 확인받으세요.
+create or replace function public.tastecard_adult_policy_version()
+returns text
+language sql
+immutable
+set search_path = public, pg_temp
+as $$ select '2026-12-v2.4'::text $$;
+
+/**
+ * 삭제 코드 해시 — 서버는 코드 원문을 저장하지 않습니다.
+ *   · salt 는 행마다 다른 값이고, 사용자는 대소문자·하이픈을 달리 적어도 됩니다.
+ *   · SHA-256 은 PostgreSQL 11+ 내장 함수입니다(pgcrypto 없이도 동작).
+ */
+create or replace function public.tastecard_code_hash(p_code text, p_salt text)
+returns text
+language sql
+immutable
+set search_path = public, pg_temp
+as $$
+  select encode(
+           sha256(convert_to(coalesce(p_salt, '') || ':' || replace(lower(btrim(coalesce(p_code, ''))), '-', ''), 'UTF8')),
+           'hex'
+         );
+$$;
+
+/**
+ * 삭제 코드 생성 — gen_random_uuid() 는 PostgreSQL 내부의 암호학적 난수입니다.
+ * 24자리 hex(96비트)를 4자씩 묶어 사람이 옮겨 적기 쉽게 만듭니다.
+ * 이 함수는 내부 전용이며, 반환값은 RPC 응답으로 한 번만 나갑니다.
+ */
+create or replace function public.tastecard_new_deletion_code()
+returns text
+language plpgsql
+volatile
+set search_path = public, pg_temp
+as $$
+declare
+  v_hex text;
+begin
+  v_hex := substr(replace(gen_random_uuid()::text || replace(gen_random_uuid()::text, '-', ''), '-', ''), 1, 24);
+  return substr(v_hex, 1, 4) || '-' || substr(v_hex, 5, 4) || '-' || substr(v_hex, 9, 4) || '-' ||
+         substr(v_hex, 13, 4) || '-' || substr(v_hex, 17, 4) || '-' || substr(v_hex, 21, 4);
+end;
+$$;
+
+/** pg_cron·운영 작업 로그 — 개인정보가 아닌 건수·상태만 남깁니다. */
+create or replace function public.tastecard_log_cron(
+  p_job text,
+  p_status text,
+  p_dry_run boolean,
+  p_deleted int,
+  p_error text default ''
+)
+returns void
+language sql
+security definer
+set search_path = public, pg_temp
+as $$
+  insert into public.tastecard_cron_runs (job, status, dry_run, deleted_count, error_message)
+  values (
+    left(coalesce(p_job, 'unknown'), 40),
+    left(coalesce(p_status, 'ok'), 20),
+    coalesce(p_dry_run, false),
+    coalesce(p_deleted, 0),
+    left(coalesce(p_error, ''), 300)
+  );
+$$;
 
 create or replace function public.tastecard_clean_text(p_value text, p_max int default 50)
 returns text
@@ -841,8 +1067,9 @@ as $$
              and gg.status = 'active'
              and gg.expires_at > now()
         )
+        -- v2.4: 수집 동의와 모임 내 공유 동의가 모두 있어야 다른 사람이 볼 수 있습니다.
         and coalesce(
-          (select o.consent_allergy from public.gathering_members o
+          (select (o.allergy_collect_consent and o.allergy_share_consent) from public.gathering_members o
             where o.gathering_id = p_gathering and o.user_id = p_owner),
           false
         )
@@ -889,12 +1116,15 @@ immutable
 set search_path = public, pg_temp
 as $$
   select jsonb_build_object(
-    'version', '2026-12-v2.3',
+    'version', '2026-12-v2.4',
+    'adult_policy_version', '2026-12-v2.4',
     'retention_days', 30,
     'grace_days', 7,
     'operator_contact', '',
     'legal_review_pending', true,
-    'updated_at', '2026-12-15T00:00:00Z'
+    'anon_cleanup_days', 90,
+    'deletion_code_enabled', true,
+    'updated_at', '2026-12-17T00:00:00Z'
   );
 $$;
 
@@ -915,6 +1145,9 @@ alter table public.tastecard_events          enable row level security;
 alter table public.tastecard_join_attempts   enable row level security;
 alter table public.tastecard_consent_events  enable row level security;
 alter table public.tastecard_consent_migrations enable row level security;
+alter table public.card_deletion_codes enable row level security;
+alter table public.tastecard_delete_attempts enable row level security;
+alter table public.tastecard_cron_runs enable row level security;
 
 -- v1 공개 정책 제거
 drop policy if exists "gatherings are public readable" on public.gatherings;
@@ -990,6 +1223,10 @@ revoke all on public.tastecard_events  from anon, authenticated;
 revoke all on public.tastecard_join_attempts from anon, authenticated;
 revoke all on public.tastecard_consent_events from anon, authenticated;
 revoke all on public.tastecard_consent_migrations from anon, authenticated;
+revoke all on public.card_deletion_codes from anon, authenticated;
+revoke all on public.tastecard_delete_attempts from anon, authenticated;
+revoke all on public.tastecard_cron_runs from anon, authenticated;
+revoke all on sequence public.tastecard_cron_runs_id_seq from anon, authenticated;
 revoke all on sequence public.tastecard_events_id_seq from anon, authenticated;
 revoke all on sequence public.tastecard_consent_events_id_seq from anon, authenticated;
 revoke all on sequence public.tastecard_consent_migrations_id_seq from anon, authenticated;
@@ -1041,8 +1278,12 @@ select
     where m.gathering_id = c.gathering_id and m.user_id = c.owner_id) as owner_consent_shared,
   (select m.consent_contact from public.gathering_members m
     where m.gathering_id = c.gathering_id and m.user_id = c.owner_id) as owner_consent_contact,
-  (select m.consent_allergy from public.gathering_members m
+  (select (m.allergy_collect_consent and m.allergy_share_consent) from public.gathering_members m
     where m.gathering_id = c.gathering_id and m.user_id = c.owner_id) as owner_consent_allergy,
+  (select m.allergy_collect_consent from public.gathering_members m
+    where m.gathering_id = c.gathering_id and m.user_id = c.owner_id) as owner_consent_allergy_collect,
+  (select m.allergy_share_consent from public.gathering_members m
+    where m.gathering_id = c.gathering_id and m.user_id = c.owner_id) as owner_consent_allergy_share,
   c.role,
   c.theme,
   c.created_at,
@@ -1063,7 +1304,8 @@ grant select on public.cards_view to authenticated;
 create or replace function public.tastecard_create_gathering(
   p_title text,
   p_default_region text default '',
-  p_max_members int default 30
+  p_max_members int default 30,
+  p_adult_confirmed boolean default false
 )
 returns jsonb
 language plpgsql
@@ -1077,9 +1319,23 @@ declare
   v_slug text;
   v_token text;
   v_limit int := least(greatest(coalesce(p_max_members, 30), 2), 200);
+  v_adult_policy text := public.tastecard_adult_policy_version();
   g public.gatherings;
   i int;
 begin
+  -- v2.4: 90일 익명 계정 정리와 동시에 실행되어도 살아 있는 계정을 지우지 않습니다.
+  --   정리 작업은 auth.users 행에 FOR UPDATE, 여기서는 FOR SHARE 를 잡습니다.
+  if not exists (select 1 from auth.users u where u.id = v_uid for share) then
+    raise exception '익명 세션이 만료되었습니다. 페이지를 새로고침해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
+  end if;
+
+  -- v2.4: Beta 모임 개설은 19세 이상 자기확인이 필요합니다(신분증·생년월일 수집 없음).
+  if not coalesce(p_adult_confirmed, false) then
+    raise exception '만 19세 이상 자기확인이 필요합니다.'
+      using errcode = '22023', hint = 'adult_required';
+  end if;
+
   perform public.tastecard_rate_check(v_uid, 'create_gathering', 5, interval '24 hours');
 
   v_title := public.tastecard_clean_text(p_title, 80);
@@ -1106,9 +1362,15 @@ begin
   insert into public.gathering_invites (gathering_id, invite_token)
   values (g.id, v_token);
 
-  insert into public.gathering_members (gathering_id, user_id, role, consent_shared)
-  values (g.id, v_uid, 'host', false)
-  on conflict (gathering_id, user_id) do update set role = 'host';
+  insert into public.gathering_members (
+    gathering_id, user_id, role, consent_shared,
+    adult_confirmed, adult_confirmed_at, adult_policy_version
+  ) values (g.id, v_uid, 'host', false, true, now(), v_adult_policy)
+  on conflict (gathering_id, user_id) do update
+    set role = 'host',
+        adult_confirmed = true,
+        adult_confirmed_at = coalesce(public.gathering_members.adult_confirmed_at, now()),
+        adult_policy_version = v_adult_policy;
 
   return jsonb_build_object(
     'id', g.id,
@@ -1125,6 +1387,10 @@ begin
     'consent_shared', false,
     'consent_contact', false,
     'consent_allergy', false,
+    'allergy_collect_consent', false,
+    'allergy_share_consent', false,
+    'adult_confirmed', true,
+    'adult_policy_version', v_adult_policy,
     'policy_version', public.tastecard_consent_version()
   );
 end;
@@ -1174,7 +1440,9 @@ create or replace function public.tastecard_join_gathering(
   p_consent boolean default false,
   p_contact_consent boolean default null,
   p_allergy_consent boolean default null,
-  p_attempt_id uuid default null
+  p_attempt_id uuid default null,
+  p_allergy_collect boolean default null,
+  p_adult_confirmed boolean default false
 )
 returns jsonb
 language plpgsql
@@ -1192,11 +1460,20 @@ declare
   v_role text;
   v_m public.gathering_members;
   v_policy text := public.tastecard_consent_version();
+  v_adult_policy text := public.tastecard_adult_policy_version();
   v_card_consent boolean;
   v_contact_consent boolean;
   v_allergy_consent boolean;
+  v_allergy_collect boolean;
+  v_no_allergy_row int := 0;
   g public.gatherings;
 begin
+  -- v2.4: 90일 익명 계정 정리와 동시에 실행되어도 살아 있는 계정을 지우지 않습니다.
+  if not exists (select 1 from auth.users u where u.id = v_uid for share) then
+    raise exception '익명 세션이 만료되었습니다. 페이지를 새로고침해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
+  end if;
+
   if v_slug = '' then
     raise exception '초대 링크가 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_link';
   end if;
@@ -1235,7 +1512,8 @@ begin
 
     v_card_consent := coalesce(v_m.consent_shared, false);
     v_contact_consent := coalesce(v_m.consent_contact, false);
-    v_allergy_consent := coalesce(v_m.consent_allergy, false);
+    v_allergy_collect := coalesce(v_m.allergy_collect_consent, false);
+    v_allergy_consent := coalesce(v_m.allergy_share_consent, false);
 
     if coalesce(p_consent, false) and v_card_consent is not true then
       if not public.tastecard_gathering_writable(g.status, g.expires_at) then
@@ -1247,13 +1525,23 @@ begin
     end if;
 
     if p_contact_consent is not null then v_contact_consent := coalesce(p_contact_consent, false); end if;
+    -- v2.4: 알레르기 수집(collect)과 모임 내 공유(share)를 따로 받습니다.
+    if p_allergy_collect is not null then v_allergy_collect := coalesce(p_allergy_collect, false); end if;
     if p_allergy_consent is not null then v_allergy_consent := coalesce(p_allergy_consent, false); end if;
+    if v_allergy_consent and not v_allergy_collect then
+      raise exception '알레르기 수집·이용 동의 없이 모임 내 공유 동의만 켤 수 없습니다'
+        using errcode = '22023', hint = 'allergy_consent_invalid';
+    end if;
     if not v_card_consent then
       v_contact_consent := false;
+      v_allergy_collect := false;
+      v_allergy_consent := false;
+    end if;
+    if not v_allergy_collect then
       v_allergy_consent := false;
     end if;
 
-    if (v_contact_consent or v_allergy_consent) and not public.tastecard_gathering_writable(g.status, g.expires_at) then
+    if (v_contact_consent or v_allergy_collect or v_allergy_consent) and not public.tastecard_gathering_writable(g.status, g.expires_at) then
       raise exception '종료되었거나 만료된 모임방에서는 공유 범위를 넓힐 수 없습니다.'
         using errcode = 'P0001', hint = 'gathering_closed';
     end if;
@@ -1261,7 +1549,8 @@ begin
     update public.gathering_members
        set consent_shared = v_card_consent,
            consent_contact = v_contact_consent,
-           consent_allergy = v_allergy_consent,
+           allergy_collect_consent = v_allergy_collect,
+           allergy_share_consent = v_allergy_consent,
            consent_version = case when v_card_consent then coalesce(consent_version, v_policy) else consent_version end,
            policy_version = v_policy,
            consented_at = case
@@ -1272,11 +1561,39 @@ begin
              when v_contact_consent and not coalesce(consent_contact, false) then now()
              when v_contact_consent then coalesce(contact_consented_at, now())
              else null end,
-           allergy_consented_at = case
-             when v_allergy_consent and not coalesce(consent_allergy, false) then now()
-             when v_allergy_consent then coalesce(allergy_consented_at, now())
-             else null end
+           allergy_collect_consented_at = case
+             when v_allergy_collect and not coalesce(allergy_collect_consent, false) then now()
+             when v_allergy_collect then coalesce(allergy_collect_consented_at, now())
+             else null end,
+           allergy_share_consented_at = case
+             when v_allergy_consent and not coalesce(allergy_share_consent, false) then now()
+             when v_allergy_consent then coalesce(allergy_share_consented_at, now())
+             else null end,
+           adult_confirmed = case when coalesce(p_adult_confirmed, false) then true else adult_confirmed end,
+           adult_confirmed_at = case when coalesce(p_adult_confirmed, false) then coalesce(adult_confirmed_at, now()) else adult_confirmed_at end,
+           adult_policy_version = case when coalesce(p_adult_confirmed, false) then v_adult_policy else adult_policy_version end
      where gathering_id = g.id and user_id = v_uid;
+
+    -- 수집 동의를 철회한 경우 서버의 알레르기 데이터를 삭제합니다(카드 본문은 남깁니다).
+    if not v_allergy_collect then
+      delete from public.card_allergy ca
+       using public.cards c
+       where ca.card_id = c.id
+         and c.gathering_id = g.id
+         and c.owner_id = v_uid;
+      get diagnostics v_no_allergy_row = row_count;
+    end if;
+
+    if coalesce(v_m.allergy_collect_consent, false) is distinct from v_allergy_collect then
+      perform public.tastecard_log_consent(g.id, v_uid,
+        case when v_allergy_collect then 'grant' else 'revoke' end, 'allergy_collect',
+        v_m.allergy_collect_consent, v_allergy_collect, v_policy);
+    end if;
+    if coalesce(v_m.allergy_share_consent, false) is distinct from v_allergy_consent then
+      perform public.tastecard_log_consent(g.id, v_uid,
+        case when v_allergy_consent then 'grant' else 'revoke' end, 'allergy_share',
+        v_m.allergy_share_consent, v_allergy_consent, v_policy);
+    end if;
 
     return jsonb_build_object(
       'id', g.id, 'slug', g.slug, 'title', g.title,
@@ -1286,7 +1603,12 @@ begin
       'role', v_m.role,
       'consent_shared', v_card_consent,
       'consent_contact', v_contact_consent,
-      'consent_allergy', v_allergy_consent,
+      'consent_allergy', (v_allergy_collect and v_allergy_consent),
+      'allergy_collect_consent', v_allergy_collect,
+      'allergy_share_consent', v_allergy_consent,
+      'allergy_deleted', v_no_allergy_row,
+      'adult_confirmed', (coalesce(v_m.adult_confirmed, false) or coalesce(p_adult_confirmed, false)),
+      'adult_policy_version', v_adult_policy,
       'policy_version', v_policy
     );
   end if;
@@ -1357,25 +1679,38 @@ begin
     raise exception '모임방 정원(%명)이 가득 찼습니다.', g.max_members using errcode = 'P0001', hint = 'gathering_full';
   end if;
 
+  -- v2.4: 신규 참여는 19세 이상 자기확인이 필요합니다(신분증·생년월일 수집 없음).
+  if not coalesce(p_adult_confirmed, false) then
+    raise exception '만 19세 이상 자기확인이 필요합니다.'
+      using errcode = '22023', hint = 'adult_required';
+  end if;
+
   perform public.tastecard_rate_check(v_uid, 'join_gathering', 20, interval '1 hour');
 
   v_card_consent := coalesce(p_consent, false);
   v_contact_consent := v_card_consent and coalesce(p_contact_consent, false);
-  v_allergy_consent := v_card_consent and coalesce(p_allergy_consent, false);
+  v_allergy_collect := v_card_consent and coalesce(p_allergy_collect, p_allergy_consent, false);
+  v_allergy_consent := v_card_consent and v_allergy_collect and coalesce(p_allergy_consent, false);
 
   insert into public.gathering_members (
     gathering_id, user_id, role,
-    consent_shared, consent_contact, consent_allergy,
+    consent_shared, consent_contact,
+    allergy_collect_consent, allergy_share_consent,
     consent_version, policy_version, consented_at,
-    contact_consented_at, allergy_consented_at
+    contact_consented_at,
+    allergy_collect_consented_at, allergy_share_consented_at,
+    adult_confirmed, adult_confirmed_at, adult_policy_version
   ) values (
     g.id, v_uid, 'guest',
-    v_card_consent, v_contact_consent, v_allergy_consent,
+    v_card_consent, v_contact_consent,
+    v_allergy_collect, v_allergy_consent,
     case when v_card_consent then v_policy else null end,
     v_policy,
     case when v_card_consent then now() else null end,
     case when v_contact_consent then now() else null end,
-    case when v_allergy_consent then now() else null end
+    case when v_allergy_collect then now() else null end,
+    case when v_allergy_consent then now() else null end,
+    true, now(), v_adult_policy
   )
   on conflict (gathering_id, user_id) do nothing;
 
@@ -1383,8 +1718,11 @@ begin
   if v_contact_consent then
     perform public.tastecard_log_consent(g.id, v_uid, 'join', 'contact', null, true, v_policy);
   end if;
+  if v_allergy_collect then
+    perform public.tastecard_log_consent(g.id, v_uid, 'join', 'allergy_collect', null, true, v_policy);
+  end if;
   if v_allergy_consent then
-    perform public.tastecard_log_consent(g.id, v_uid, 'join', 'allergy', null, true, v_policy);
+    perform public.tastecard_log_consent(g.id, v_uid, 'join', 'allergy_share', null, true, v_policy);
   end if;
 
   return jsonb_build_object(
@@ -1395,7 +1733,11 @@ begin
     'role', 'guest',
     'consent_shared', v_card_consent,
     'consent_contact', v_contact_consent,
-    'consent_allergy', v_allergy_consent,
+    'consent_allergy', (v_allergy_collect and v_allergy_consent),
+    'allergy_collect_consent', v_allergy_collect,
+    'allergy_share_consent', v_allergy_consent,
+    'adult_confirmed', true,
+    'adult_policy_version', v_adult_policy,
     'policy_version', v_policy
   );
 end;
@@ -1408,7 +1750,8 @@ create or replace function public.tastecard_set_consent(
   p_gathering uuid,
   p_card boolean default null,
   p_contact boolean default null,
-  p_allergy boolean default null
+  p_allergy boolean default null,
+  p_allergy_collect boolean default null
 )
 returns jsonb
 language plpgsql
@@ -1422,6 +1765,8 @@ declare
   v_card boolean;
   v_contact boolean;
   v_allergy boolean;
+  v_allergy_collect boolean;
+  v_no_allergy_row int := 0;
   v_policy text := public.tastecard_consent_version();
   v_writable boolean;
 begin
@@ -1440,9 +1785,18 @@ begin
 
   v_card := coalesce(p_card, m.consent_shared);
   v_contact := coalesce(p_contact, m.consent_contact);
-  v_allergy := coalesce(p_allergy, m.consent_allergy);
+  v_allergy_collect := coalesce(p_allergy_collect, m.allergy_collect_consent, false);
+  v_allergy := coalesce(p_allergy, m.allergy_share_consent, false);
+  if v_allergy and not v_allergy_collect then
+    raise exception '알레르기 수집·이용 동의 없이 모임 내 공유 동의만 켤 수 없습니다'
+      using errcode = '22023', hint = 'allergy_consent_invalid';
+  end if;
   if not v_card then
     v_contact := false;
+  end if;
+  -- 카드 공유만 끄는 경우에는 알레르기 '수집' 동의를 유지합니다(데이터 보존).
+  -- 데이터를 지우는 것은 수집 동의를 직접 철회했을 때뿐입니다.
+  if not v_allergy_collect or not v_card then
     v_allergy := false;
   end if;
 
@@ -1450,7 +1804,8 @@ begin
   if not v_writable and (
        (v_card and not coalesce(m.consent_shared, false))
     or (v_contact and not coalesce(m.consent_contact, false))
-    or (v_allergy and not coalesce(m.consent_allergy, false))
+    or (v_allergy_collect and not coalesce(m.allergy_collect_consent, false))
+    or (v_allergy and not coalesce(m.allergy_share_consent, false))
   ) then
     raise exception '종료되었거나 만료된 모임방에서는 공유 범위를 넓힐 수 없습니다.'
       using errcode = 'P0001', hint = 'gathering_closed';
@@ -1459,7 +1814,8 @@ begin
   update public.gathering_members
      set consent_shared = v_card,
          consent_contact = v_contact,
-         consent_allergy = v_allergy,
+         allergy_collect_consent = v_allergy_collect,
+         allergy_share_consent = v_allergy,
          consent_version = case when v_card then coalesce(consent_version, v_policy) else consent_version end,
          policy_version = v_policy,
          consented_at = case
@@ -1470,12 +1826,26 @@ begin
            when v_contact and not coalesce(consent_contact, false) then now()
            when v_contact then coalesce(contact_consented_at, now())
            else null end,
-         allergy_consented_at = case
-           when v_allergy and not coalesce(consent_allergy, false) then now()
-           when v_allergy then coalesce(allergy_consented_at, now())
+         allergy_collect_consented_at = case
+           when v_allergy_collect and not coalesce(allergy_collect_consent, false) then now()
+           when v_allergy_collect then coalesce(allergy_collect_consented_at, now())
+           else null end,
+         allergy_share_consented_at = case
+           when v_allergy and not coalesce(allergy_share_consent, false) then now()
+           when v_allergy then coalesce(allergy_share_consented_at, now())
            else null end,
          revoked_at = case when not v_card and coalesce(consent_shared, false) then now() else revoked_at end
    where gathering_id = g.id and user_id = v_uid;
+
+  -- 수집 동의를 철회하면 서버의 알레르기 데이터를 삭제합니다(삭제권 행사).
+  if not v_allergy_collect then
+    delete from public.card_allergy ca
+     using public.cards c
+     where ca.card_id = c.id
+       and c.gathering_id = g.id
+       and c.owner_id = v_uid;
+    get diagnostics v_no_allergy_row = row_count;
+  end if;
 
   if coalesce(m.consent_shared, false) is distinct from v_card then
     perform public.tastecard_log_consent(g.id, v_uid, case when v_card then 'grant' else 'revoke' end, 'shared', m.consent_shared, v_card, v_policy);
@@ -1483,15 +1853,21 @@ begin
   if coalesce(m.consent_contact, false) is distinct from v_contact then
     perform public.tastecard_log_consent(g.id, v_uid, case when v_contact then 'grant' else 'revoke' end, 'contact', m.consent_contact, v_contact, v_policy);
   end if;
-  if coalesce(m.consent_allergy, false) is distinct from v_allergy then
-    perform public.tastecard_log_consent(g.id, v_uid, case when v_allergy then 'grant' else 'revoke' end, 'allergy', m.consent_allergy, v_allergy, v_policy);
+  if coalesce(m.allergy_collect_consent, false) is distinct from v_allergy_collect then
+    perform public.tastecard_log_consent(g.id, v_uid, case when v_allergy_collect then 'grant' else 'revoke' end, 'allergy_collect', m.allergy_collect_consent, v_allergy_collect, v_policy);
+  end if;
+  if coalesce(m.allergy_share_consent, false) is distinct from v_allergy then
+    perform public.tastecard_log_consent(g.id, v_uid, case when v_allergy then 'grant' else 'revoke' end, 'allergy_share', m.allergy_share_consent, v_allergy, v_policy);
   end if;
 
   return jsonb_build_object(
     'gathering_id', g.id,
     'consent_shared', v_card,
     'consent_contact', v_contact,
-    'consent_allergy', v_allergy,
+    'consent_allergy', (v_allergy_collect and v_allergy),
+    'allergy_collect_consent', v_allergy_collect,
+    'allergy_share_consent', v_allergy,
+    'allergy_deleted', v_no_allergy_row,
     'policy_version', v_policy,
     'revoked_at', case when v_card then null else now() end
   );
@@ -1506,7 +1882,8 @@ create or replace function public.tastecard_save_card(
   p_payload jsonb,
   p_consent boolean default false,
   p_contact_consent boolean default null,
-  p_allergy_consent boolean default null
+  p_allergy_consent boolean default null,
+  p_allergy_collect boolean default null
 )
 returns jsonb
 language plpgsql
@@ -1526,7 +1903,12 @@ declare
   v_card_consent boolean;
   v_contact_consent boolean;
   v_allergy_consent boolean;
+  v_allergy_collect boolean;
+  v_allergy_deleted int := 0;
   v_policy text := public.tastecard_consent_version();
+  v_code text := null;
+  v_salt text;
+  v_code_rows int := 0;
   g public.gatherings;
   m public.gathering_members;
   r public.cards;
@@ -1572,7 +1954,22 @@ begin
   end if;
 
   v_contact_consent := coalesce(p_contact_consent, m.consent_contact, false);
-  v_allergy_consent := coalesce(p_allergy_consent, m.consent_allergy, false);
+  -- v2.4: 수집 동의와 모임 내 공유 동의를 따로 계산합니다.
+  --   · 예전 호출(p_allergy_consent 만 주는 경우)은 그 값을 수집 동의의 기본값으로도 씁니다.
+  v_allergy_collect := coalesce(p_allergy_collect, p_allergy_consent, m.allergy_collect_consent, false);
+  v_allergy_consent := coalesce(p_allergy_consent, m.allergy_share_consent, false);
+  if v_allergy_consent and not v_allergy_collect then
+    raise exception '알레르기 수집·이용 동의 없이 모임 내 공유 동의만 켤 수 없습니다'
+      using errcode = '22023', hint = 'allergy_consent_invalid';
+  end if;
+  if not v_card_consent then
+    v_contact_consent := false;
+    v_allergy_collect := false;
+    v_allergy_consent := false;
+  end if;
+  if not v_allergy_collect then
+    v_allergy_consent := false;
+  end if;
 
   perform public.tastecard_rate_check(v_uid, 'save_card', 10, interval '1 minute');
 
@@ -1637,7 +2034,8 @@ begin
   update public.gathering_members
      set consent_shared = v_card_consent,
          consent_contact = v_contact_consent,
-         consent_allergy = v_allergy_consent,
+         allergy_collect_consent = v_allergy_collect,
+         allergy_share_consent = v_allergy_consent,
          consent_version = coalesce(consent_version, v_policy),
          policy_version = v_policy,
          consented_at = case when coalesce(consented_at, null) is null then now() else consented_at end,
@@ -1645,9 +2043,13 @@ begin
            when v_contact_consent and coalesce(contact_consented_at, null) is null then now()
            when v_contact_consent then contact_consented_at
            else null end,
-         allergy_consented_at = case
-           when v_allergy_consent and coalesce(allergy_consented_at, null) is null then now()
-           when v_allergy_consent then allergy_consented_at
+         allergy_collect_consented_at = case
+           when v_allergy_collect and coalesce(allergy_collect_consented_at, null) is null then now()
+           when v_allergy_collect then allergy_collect_consented_at
+           else null end,
+         allergy_share_consented_at = case
+           when v_allergy_consent and coalesce(allergy_share_consented_at, null) is null then now()
+           when v_allergy_consent then allergy_share_consented_at
            else null end
    where gathering_id = g.id and user_id = v_uid;
 
@@ -1657,8 +2059,11 @@ begin
   if coalesce(m.consent_contact, false) is distinct from v_contact_consent then
     perform public.tastecard_log_consent(g.id, v_uid, 'save', 'contact', m.consent_contact, v_contact_consent, v_policy);
   end if;
-  if coalesce(m.consent_allergy, false) is distinct from v_allergy_consent then
-    perform public.tastecard_log_consent(g.id, v_uid, 'save', 'allergy', m.consent_allergy, v_allergy_consent, v_policy);
+  if coalesce(m.allergy_collect_consent, false) is distinct from v_allergy_collect then
+    perform public.tastecard_log_consent(g.id, v_uid, 'save', 'allergy_collect', m.allergy_collect_consent, v_allergy_collect, v_policy);
+  end if;
+  if coalesce(m.allergy_share_consent, false) is distinct from v_allergy_consent then
+    perform public.tastecard_log_consent(g.id, v_uid, 'save', 'allergy_share', m.allergy_share_consent, v_allergy_consent, v_policy);
   end if;
 
   -- 민감정보는 각각의 테이블에만 저장합니다(RLS 로 보호).
@@ -1666,12 +2071,39 @@ begin
   values (r.id, g.id, v_uid, v_contact, now())
   on conflict (card_id) do update set contact = excluded.contact, updated_at = now();
 
-  insert into public.card_allergy (card_id, gathering_id, owner_id, allergies, allergy_none, updated_at)
-  values (r.id, g.id, v_uid, v_allergies, v_allergy_none, now())
-  on conflict (card_id) do update set
-    allergies = excluded.allergies,
-    allergy_none = excluded.allergy_none,
-    updated_at = now();
+  if v_allergy_collect then
+    insert into public.card_allergy (card_id, gathering_id, owner_id, allergies, allergy_none, updated_at)
+    values (r.id, g.id, v_uid, v_allergies, v_allergy_none, now())
+    on conflict (card_id) do update set
+      allergies = excluded.allergies,
+      allergy_none = excluded.allergy_none,
+      updated_at = now();
+  else
+    -- v2.4: 수집 동의가 없으면 알레르기(그리고 "없음" 플래그)를 저장하지 않습니다.
+    delete from public.card_allergy where card_id = r.id;
+    get diagnostics v_allergy_deleted = row_count;
+    v_allergies := '{}'::text[];
+    v_allergy_none := false;
+  end if;
+
+  -- v2.4: 카드가 처음 만들어질 때 삭제 코드를 한 번만 돌려줍니다.
+  --   서버는 코드 원문을 저장하지 않고 salt + SHA-256 해시만 남깁니다.
+  if not exists (select 1 from public.card_deletion_codes dc where dc.card_id = r.id) then
+    v_salt := replace(gen_random_uuid()::text, '-', '');
+    v_code := public.tastecard_new_deletion_code();
+    begin
+      insert into public.card_deletion_codes (card_id, gathering_id, owner_id, code_hash, salt)
+      values (r.id, g.id, v_uid, public.tastecard_code_hash(v_code, v_salt), v_salt)
+      on conflict (card_id) do nothing;
+      get diagnostics v_code_rows = row_count;
+    exception when unique_violation then
+      v_code_rows := 0;
+    end;
+    -- 동시 저장 경쟁에서 다른 요청이 먼저 코드를 만들었으면 새 코드는 버립니다.
+    if v_code_rows = 0 then
+      v_code := null;
+    end if;
+  end if;
 
   return to_jsonb(r) || jsonb_build_object(
     'contact', v_contact,
@@ -1679,7 +2111,11 @@ begin
     'allergy_none', v_allergy_none,
     'consent_shared', v_card_consent,
     'consent_contact', v_contact_consent,
-    'consent_allergy', v_allergy_consent,
+    'consent_allergy', (v_allergy_collect and v_allergy_consent),
+    'allergy_collect_consent', v_allergy_collect,
+    'allergy_share_consent', v_allergy_consent,
+    'allergy_deleted', v_allergy_deleted,
+    'deletion_code', v_code,
     'policy_version', v_policy
   );
 end;
@@ -1711,6 +2147,195 @@ begin
 end;
 $$;
 
+-- 5-6-a. 삭제 코드 시도 기록 — 별도 트랜잭션으로 먼저 커밋됩니다.
+--    · 코드 대입이 틀려도 이 기록은 남으므로 실패한 시도도 제한에 포함됩니다.
+--    · 익명 세션이 없어도(anon) 호출할 수 있습니다.
+create or replace function public.tastecard_begin_delete_attempt(p_slug text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_slug text := lower(btrim(coalesce(p_slug, '')));
+  v_attempt public.tastecard_delete_attempts;
+begin
+  if v_slug = '' then
+    raise exception '모임 주소를 입력해 주세요.' using errcode = '22023', hint = 'invalid_link';
+  end if;
+
+  -- 모임 주소 단위: 1시간에 10회. (코드는 96비트라 이 제한으로 충분히 늦춥니다.)
+  perform public.tastecard_rate_check_key('slug:' || v_slug, 'delete_code', 10, interval '1 hour');
+  if v_uid is not null then
+    perform public.tastecard_rate_check_key('user:' || v_uid::text, 'delete_code', 10, interval '1 hour');
+  end if;
+
+  insert into public.tastecard_delete_attempts (user_id, slug)
+  values (v_uid, v_slug)
+  returning * into v_attempt;
+
+  delete from public.tastecard_delete_attempts where at < now() - interval '2 days';
+
+  return jsonb_build_object(
+    'attempt_id', v_attempt.id,
+    'expires_at', now() + interval '5 minutes'
+  );
+end;
+$$;
+
+-- 5-6-b. v2.4 삭제 코드로 내 카드 사본 삭제
+--    · 익명 세션을 잃어도 (모임 주소 + 삭제 코드)만으로 지울 수 있습니다.
+--    · 코드는 조회·수정·참여 권한이 없습니다. 오직 이 모임의 내 카드 사본 삭제만.
+--    · 모임 주소 단위 Rate Limit 으로 대입 공격을 늦춥니다(코드는 96비트).
+--    · 성공 즉시 코드를 무효화하고, 연락처·알레르기는 카드 삭제와 함께 CASCADE 로 사라집니다.
+create or replace function public.tastecard_delete_card_with_code(
+  p_slug text,
+  p_code text,
+  p_attempt_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_slug text := lower(btrim(coalesce(p_slug, '')));
+  v_code text := replace(lower(btrim(coalesce(p_code, ''))), '-', '');
+  g public.gatherings;
+  dc public.card_deletion_codes;
+  v_hit public.card_deletion_codes;
+  v_target_hash text;
+  v_deleted_cards int := 0;
+  v_sensitive int := 0;
+  v_part int := 0;
+begin
+  if v_slug = '' then
+    raise exception '모임 주소를 입력해 주세요.' using errcode = '22023', hint = 'invalid_link';
+  end if;
+  if v_code !~ '^[0-9a-f]{24}$' then
+    raise exception '삭제 코드가 올바르지 않습니다.' using errcode = '22023', hint = 'code_invalid';
+  end if;
+
+  -- 시도 기록 소비 — begin_delete_attempt 를 거치지 않은 직접 호출은 통과하지 못합니다.
+  --   (기록은 별도 트랜잭션이라 코드가 틀려도 제한 횟수에 포함됩니다.)
+  if p_attempt_id is null then
+    raise exception '삭제 요청을 먼저 등록해야 합니다. 페이지를 새로고침해 주세요.'
+      using errcode = '22023', hint = 'delete_attempt_required';
+  end if;
+  update public.tastecard_delete_attempts
+     set used_at = now(), result = 'consumed'
+   where id = p_attempt_id
+     and user_id is not distinct from v_uid
+     and slug = v_slug
+     and used_at is null
+     and at > now() - interval '5 minutes';
+  if not found then
+    raise exception '삭제 요청이 만료되었습니다. 다시 시도해 주세요.'
+      using errcode = '22023', hint = 'invalid_attempt';
+  end if;
+
+  select * into g from public.gatherings where slug = v_slug;
+  if not found then
+    raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
+  end if;
+
+  -- 이 모임의 코드 후보들과 비교합니다(행마다 salt 가 다릅니다).
+  for dc in select * from public.card_deletion_codes where gathering_id = g.id loop
+    v_target_hash := public.tastecard_code_hash(v_code, dc.salt);
+    if v_target_hash = dc.code_hash then
+      v_hit := dc;
+      exit;
+    end if;
+  end loop;
+
+  if v_hit.card_id is null then
+    raise exception '삭제 코드가 올바르지 않습니다.' using errcode = '22023', hint = 'code_invalid';
+  end if;
+
+  -- 잠금 순서: 모임방 → 카드.
+  select * into g from public.gatherings where id = g.id for update;
+
+  delete from public.card_contact where gathering_id = g.id and owner_id = v_hit.owner_id;
+  get diagnostics v_part = row_count;
+  v_sensitive := v_sensitive + v_part;
+  delete from public.card_allergy where gathering_id = g.id and owner_id = v_hit.owner_id;
+  get diagnostics v_part = row_count;
+  v_sensitive := v_sensitive + v_part;
+
+  delete from public.cards where id = v_hit.card_id and gathering_id = g.id and owner_id = v_hit.owner_id;
+  get diagnostics v_deleted_cards = row_count;
+
+  if v_deleted_cards = 0 then
+    -- 이미 지워진 카드 — 코드도 같이 정리합니다.
+    delete from public.card_deletion_codes where card_id = v_hit.card_id;
+    raise exception '이미 삭제된 명함입니다.' using errcode = 'P0002', hint = 'card_not_found';
+  end if;
+
+  -- 코드 즉시 무효화
+  delete from public.card_deletion_codes where card_id = v_hit.card_id;
+
+  -- 멤버 자리는 유지하되(재참여 가능), 동의는 철회 상태로 되돌립니다.
+  update public.gathering_members
+     set consent_shared = false,
+         consent_contact = false,
+         allergy_collect_consent = false,
+         allergy_share_consent = false,
+         contact_consented_at = null,
+         revoked_at = now()
+   where gathering_id = g.id and user_id = v_hit.owner_id;
+
+  perform public.tastecard_log_consent(g.id, v_hit.owner_id, 'delete', 'deletion_code', true, false, public.tastecard_consent_version());
+
+  return jsonb_build_object(
+    'deleted', true,
+    'gathering_id', g.id,
+    'slug', g.slug,
+    'cards_deleted', v_deleted_cards,
+    'sensitive_deleted', v_sensitive,
+    'code_invalidated', true
+  );
+end;
+$$;
+
+-- 5-6-c. v2.4 삭제 코드 재발급 — 코드를 잊어버리기 전에 미리 바꿀 수 있습니다.
+--    · 본인(익명 세션 유지 중)만, 자기 카드에 대해서만.
+--    · 새 코드도 응답으로 한 번만 나가고 서버에는 해시만 남습니다.
+create or replace function public.tastecard_rotate_deletion_code(p_gathering uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  v_card public.cards;
+  v_code text;
+  v_salt text;
+begin
+  select * into v_card from public.cards where gathering_id = p_gathering and owner_id = v_uid;
+  if not found then
+    raise exception '모임방에 저장된 내 카드가 없습니다.' using errcode = 'P0002', hint = 'card_not_found';
+  end if;
+
+  perform 1 from public.gatherings where id = p_gathering for update;
+  perform public.tastecard_rate_check(v_uid, 'rotate_deletion_code', 5, interval '1 hour');
+
+  v_salt := replace(gen_random_uuid()::text, '-', '');
+  v_code := public.tastecard_new_deletion_code();
+
+  insert into public.card_deletion_codes (card_id, gathering_id, owner_id, code_hash, salt)
+  values (v_card.id, v_card.gathering_id, v_uid, public.tastecard_code_hash(v_code, v_salt), v_salt)
+  on conflict (card_id) do update set
+    code_hash = excluded.code_hash,
+    salt = excluded.salt,
+    rotated_at = now();
+
+  return jsonb_build_object('gathering_id', p_gathering, 'deletion_code', v_code, 'rotated_at', now());
+end;
+$$;
+
 -- 5-7. 공유 동의 철회 — 기존 호출 호환. 모든 범위를 끕니다.
 create or replace function public.tastecard_revoke_consent(p_gathering uuid)
 returns jsonb
@@ -1721,12 +2346,14 @@ as $$
 declare
   v_out jsonb;
 begin
-  v_out := public.tastecard_set_consent(p_gathering, false, false, false);
+  v_out := public.tastecard_set_consent(p_gathering, false, false, false, false);
   return jsonb_build_object(
     'gathering_id', p_gathering,
     'consent_shared', false,
     'consent_contact', false,
     'consent_allergy', false,
+    'allergy_collect_consent', false,
+    'allergy_share_consent', false,
     'revoked_at', now(),
     'detail', v_out
   );
@@ -2021,9 +2648,11 @@ begin
 
   update public.gathering_members
      set consent_contact = false,
-         consent_allergy = false,
+         allergy_collect_consent = false,
+         allergy_share_consent = false,
          contact_consented_at = null,
-         allergy_consented_at = null
+         allergy_collect_consented_at = null,
+         allergy_share_consented_at = null
    where gathering_id = g.id;
 
   perform public.tastecard_log_consent(g.id, v_uid, 'close', 'sensitive_purge', true, false, public.tastecard_consent_version());
@@ -2087,9 +2716,11 @@ begin
 
   update public.gathering_members m
      set consent_contact = false,
-         consent_allergy = false,
+         allergy_collect_consent = false,
+         allergy_share_consent = false,
          contact_consented_at = null,
-         allergy_consented_at = null
+         allergy_collect_consented_at = null,
+         allergy_share_consented_at = null
     from public.gatherings g
    where m.gathering_id = g.id and g.expires_at <= now();
 
@@ -2106,11 +2737,18 @@ as $$
 declare
   v_gone int;
   v_sensitive int;
+  v_codes int := 0;
   v_events int;
   v_attempts int;
   v_consents int;
 begin
   v_sensitive := public.tastecard_purge_expired_sensitive();
+
+  -- 유예(만료 + 7일)가 지난 모임의 삭제 코드도 명시적으로 정리합니다(카드·모임 CASCADE와 별개로 건수 기록).
+  delete from public.card_deletion_codes dc
+   using public.gatherings g
+   where dc.gathering_id = g.id and g.expires_at < now() - interval '7 days';
+  get diagnostics v_codes = row_count;
 
   with gone as (
     delete from public.gatherings
@@ -2131,6 +2769,7 @@ begin
   return jsonb_build_object(
     'gatherings_deleted', v_gone,
     'sensitive_deleted', v_sensitive,
+    'deletion_codes_deleted', v_codes,
     'events_deleted', v_events,
     'attempts_deleted', v_attempts,
     'consent_events_deleted', v_consents,
@@ -2141,8 +2780,15 @@ $$;
 
 /**
  * 오래된 익명 Auth 계정 정리 — 활성 모임 소유권·멤버십을 잃지 않도록
- * "모임을 소유하지도, 어떤 모임의 멤버도 아닌" 90일 지난 익명 계정만 지웁니다.
+ * "모임을 소유하지도, 어떤 모임의 멤버도 아니고, 카드도 없는" 90일 지난 익명 계정만 지웁니다.
  * service_role 전용. p_dry_run=true 면 삭제 대상 수만 돌려줍니다.
+ *
+ * v2.4 안전장치
+ *   · 후보 행에 FOR UPDATE SKIP LOCKED 를 잡습니다. 모임 개설·입장 RPC 는 같은
+ *     auth.users 행에 FOR SHARE 를 먼저 잡으므로, 동시에 진행 중인 사용자는 후보에서 빠집니다.
+ *   · 최근 24시간 안에 이벤트·입장 시도가 있던 계정도 제외합니다(활동 중인 사용자 보호).
+ *   · 삭제 직전에 같은 조건을 한 번 더 확인합니다(단일 문장, 최신 스냅샷).
+ *   · 운영 로그(tastecard_cron_runs)에는 건수·상태만 남기고 개인정보는 남기지 않습니다.
  */
 create or replace function public.tastecard_cleanup_orphan_anon_users(p_dry_run boolean default true)
 returns jsonb
@@ -2153,7 +2799,9 @@ as $$
 declare
   v_ids uuid[];
   v_count int := 0;
+  v_deleted int := 0;
   v_has_anonymous boolean;
+  v_dry boolean := coalesce(p_dry_run, true);
 begin
   select exists (
     select 1 from information_schema.columns
@@ -2161,24 +2809,91 @@ begin
   ) into v_has_anonymous;
 
   if not v_has_anonymous then
+    perform public.tastecard_log_cron('anon_cleanup', 'skipped', v_dry, 0, 'auth.users.is_anonymous 없음');
     return jsonb_build_object('supported', false, 'reason', 'auth.users.is_anonymous 없음', 'deleted', 0);
   end if;
 
-  select coalesce(array_agg(u.id), '{}'::uuid[]) into v_ids
-    from auth.users u
-   where u.is_anonymous = true
-     and u.created_at < now() - interval '90 days'
-     and not exists (select 1 from public.gatherings g where g.owner_id = u.id)
-     and not exists (select 1 from public.gathering_members m where m.user_id = u.id);
+  select coalesce(array_agg(c.id), '{}'::uuid[]) into v_ids
+    from (
+      select u.id
+        from auth.users u
+       where u.is_anonymous = true
+         and u.created_at < now() - interval '90 days'
+         and not exists (select 1 from public.gatherings g where g.owner_id = u.id)
+         and not exists (select 1 from public.gathering_members m where m.user_id = u.id)
+         and not exists (select 1 from public.cards c where c.owner_id = u.id)
+         and not exists (select 1 from public.tastecard_events e where e.user_id = u.id and e.at > now() - interval '1 day')
+         and not exists (select 1 from public.tastecard_join_attempts a where a.user_id = u.id and a.at > now() - interval '1 day')
+       for update of u skip locked
+    ) c;
 
   v_count := coalesce(array_length(v_ids, 1), 0);
 
-  if coalesce(p_dry_run, true) then
+  if v_dry then
+    perform public.tastecard_log_cron('anon_cleanup', 'dry_run', true, v_count, '');
     return jsonb_build_object('supported', true, 'dry_run', true, 'candidates', v_count, 'deleted', 0);
   end if;
 
-  delete from auth.users u where u.id = any(v_ids);
-  return jsonb_build_object('supported', true, 'dry_run', false, 'candidates', v_count, 'deleted', v_count);
+  delete from auth.users u
+   where u.id = any(v_ids)
+     and u.is_anonymous = true
+     and u.created_at < now() - interval '90 days'
+     and not exists (select 1 from public.gatherings g where g.owner_id = u.id)
+     and not exists (select 1 from public.gathering_members m where m.user_id = u.id)
+     and not exists (select 1 from public.cards c where c.owner_id = u.id);
+  get diagnostics v_deleted = row_count;
+
+  perform public.tastecard_log_cron('anon_cleanup', 'ok', false, v_deleted, '');
+
+  return jsonb_build_object(
+    'supported', true, 'dry_run', false,
+    'candidates', v_count, 'deleted', v_deleted,
+    'skipped_concurrent', greatest(v_count - v_deleted, 0)
+  );
+exception when others then
+  perform public.tastecard_log_cron('anon_cleanup', 'error', v_dry, 0, sqlerrm);
+  return jsonb_build_object('supported', true, 'dry_run', v_dry, 'deleted', 0, 'error', sqlerrm);
+end;
+$$;
+
+-- v2.4: pg_cron 이 부르는 얇은 래퍼 — 실패해도 로그를 남기고, 상세는 tastecard_cron_runs 에만 남깁니다.
+create or replace function public.tastecard_cron_purge_sensitive()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_count int := 0;
+begin
+  v_count := public.tastecard_purge_expired_sensitive();
+  perform public.tastecard_log_cron('sensitive_purge', 'ok', false, v_count, '');
+  return jsonb_build_object('ok', true, 'sensitive_deleted', v_count, 'ran_at', now());
+exception when others then
+  perform public.tastecard_log_cron('sensitive_purge', 'error', false, 0, sqlerrm);
+  return jsonb_build_object('ok', false, 'error', sqlerrm, 'ran_at', now());
+end;
+$$;
+
+create or replace function public.tastecard_cron_cleanup_expired()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_out jsonb;
+begin
+  v_out := public.tastecard_cleanup_expired();
+  perform public.tastecard_log_cron(
+    'expired_cleanup', 'ok', false,
+    coalesce((v_out->>'gatherings_deleted')::int, 0) + coalesce((v_out->>'sensitive_deleted')::int, 0),
+    ''
+  );
+  return v_out;
+exception when others then
+  perform public.tastecard_log_cron('expired_cleanup', 'error', false, 0, sqlerrm);
+  return jsonb_build_object('ok', false, 'error', sqlerrm, 'ran_at', now());
 end;
 $$;
 
@@ -2228,7 +2943,9 @@ begin
          'tastecard_clean_text', 'tastecard_clean_array', 'tastecard_only_non_alcohol',
          'tastecard_require_uid', 'tastecard_rate_check', 'tastecard_rate_check_key',
          'tastecard_log_consent', 'tastecard_consent_version',
-         'tastecard_gathering_writable'
+         'tastecard_gathering_writable',
+         'tastecard_adult_policy_version', 'tastecard_code_hash',
+         'tastecard_new_deletion_code', 'tastecard_log_cron'
        )
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
@@ -2280,7 +2997,10 @@ begin
          'tastecard_unban_member',
          'tastecard_leave_gathering',
          'tastecard_close_gathering',
-         'tastecard_delete_gathering'
+         'tastecard_delete_gathering',
+         'tastecard_delete_card_with_code',
+         'tastecard_begin_delete_attempt',
+         'tastecard_rotate_deletion_code'
        )
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
@@ -2296,6 +3016,14 @@ grant execute on function public.tastecard_policy() to anon, authenticated;
 revoke all on function public.tastecard_preview_gathering(text, text) from public, anon, authenticated;
 grant execute on function public.tastecard_preview_gathering(text, text) to anon, authenticated;
 
+-- 6-d-3. v2.4 삭제 코드: 익명 세션을 잃은 사람도 지울 수 있어야 하므로 anon 에게도 엽니다.
+--   · 코드는 96비트 무작위이고 slug 단위로 시간당 10회로 제한됩니다.
+--   · 성공해도 응답은 건수·플래그뿐입니다(카드 내용 반환 없음).
+revoke all on function public.tastecard_delete_card_with_code(text, text, uuid) from public, anon, authenticated;
+grant execute on function public.tastecard_delete_card_with_code(text, text, uuid) to anon, authenticated, service_role;
+revoke all on function public.tastecard_begin_delete_attempt(text) from public, anon, authenticated;
+grant execute on function public.tastecard_begin_delete_attempt(text) to anon, authenticated, service_role;
+
 -- 6-e. 운영 전용: service_role
 do $$
 declare
@@ -2310,6 +3038,8 @@ begin
          'tastecard_cleanup_expired',
          'tastecard_purge_expired_sensitive',
          'tastecard_cleanup_orphan_anon_users',
+         'tastecard_cron_purge_sensitive',
+         'tastecard_cron_cleanup_expired',
          'tastecard_audit_function_privileges'
        )
   loop
@@ -2393,23 +3123,46 @@ exception when others then
 end $$;
 
 -- ------------------------------------------------------------
--- 8. pg_cron (선택) — 만료 정리·민감정보 삭제를 매일 실행
---     이 함수들은 service_role 전용입니다. 스케줄러는 DB 관리자로 등록합니다.
+-- 8. pg_cron — 만료 정리·민감정보 삭제·익명 계정 정리
+--     이 함수들은 service_role 전용입니다. 스케줄러는 DB 관리자(postgres)로 등록합니다.
+--     Supabase cron 은 UTC 로 동작합니다. 아래 주석에 KST 를 함께 적었습니다.
+--
+--     등록 예시(tastecard-seoul 에 실제 등록된 값과 같음):
+--       · tastecard-purge-sensitive   '7 * * * *'      — 매시 7분 UTC (KST 매시 :07)
+--         만료된 모임의 연락처·알레르기를 지웁니다. 매일 → 매시로 줄여
+--         만료 후 민감정보 최대 노출 시간을 24시간에서 1시간으로 줄였습니다.
+--       · tastecard-cleanup           '17 19 * * *'    — UTC 19:17 = KST 04:17
+--         유예(7일)가 지난 모임 삭제 + 운영 로그·이벤트 정리.
+--       · tastecard-anon-cleanup      '27 19 * * 0'    — UTC 일요일 19:27 = KST 월요일 04:27
+--         90일 지난 고아 익명 계정 정리(주 1회). 최대 지연 7일 + 실행 시각 오차.
+--
+--     모든 잡은 tastecard_cron_runs 에 job/run_at/status/dry_run/deleted_count/error_message 만 남깁니다.
+--     개인정보는 남기지 않습니다.
+--
+--     익명 계정 정리는 처음에 dry-run 으로 등록해 후보 수를 확인한 뒤 실제 삭제로 바꾸세요.
+--       select public.tastecard_cleanup_orphan_anon_users(true);   -- dry-run (기본값)
+--       select public.tastecard_cleanup_orphan_anon_users(false);  -- 실제 삭제
 -- ------------------------------------------------------------
 -- create extension if not exists pg_cron;
 -- select cron.schedule(
 --   'tastecard-purge-sensitive',
---   '7 4 * * *',
---   $$ select public.tastecard_purge_expired_sensitive() $$
+--   '7 * * * *',
+--   $$ select public.tastecard_cron_purge_sensitive() $$
 -- );
 -- select cron.schedule(
 --   'tastecard-cleanup',
---   '17 4 * * *',
---   $$ select public.tastecard_cleanup_expired() $$
+--   '17 19 * * *',
+--   $$ select public.tastecard_cron_cleanup_expired() $$
 -- );
 -- select cron.schedule(
---   'tastecard-anon-users-dryrun',
---   '27 4 * * 1',
+--   'tastecard-anon-cleanup',
+--   '27 19 * * 0',
+--   $$ select public.tastecard_cleanup_orphan_anon_users(false) $$
+-- );
+-- -- 첫 실행 전 확인용 dry-run 잡(필요하면 잠시만 등록):
+-- select cron.schedule(
+--   'tastecard-anon-cleanup-dryrun',
+--   '27 19 * * 0',
 --   $$ select public.tastecard_cleanup_orphan_anon_users(true) $$
 -- );
 
@@ -2424,6 +3177,10 @@ create table if not exists public.tastecard_schema_versions (
 
 insert into public.tastecard_schema_versions (version, notes)
 values ('2.3', 'P0/P1 보안·개인정보·운영 안정성 고도화')
+on conflict (version) do nothing;
+
+insert into public.tastecard_schema_versions (version, notes)
+values ('2.4', '3단계 — 알레르기 동의 분리 · 19세 자기확인 · 삭제 코드 · 90일 익명 계정 정리 · pg_cron 운영 로그')
 on conflict (version) do nothing;
 
 revoke all on public.tastecard_schema_versions from anon, authenticated;

@@ -7,7 +7,7 @@
         실시간으로 동기화됩니다. (탭마다 다른 참석자로 동작)
 
    2) 실제 다중 사용자 모드로 전환하려면
-      · Supabase 프로젝트를 만들고 supabase_schema.sql (v2.3) 을 실행
+      · Supabase 프로젝트를 만들고 supabase_schema.sql (v2.4) 을 실행
       · Authentication → Anonymous sign-ins 를 켜기
       · 아래 두 값을 채우기
       → 로그인 화면 없이 익명 세션이 자동으로 만들어지고,
@@ -29,7 +29,7 @@ window.TASTECARD_CONFIG = {
   // 개인정보 처리방침 안내에 표시할 값. 운영 전에 실제 문의처로 채우세요.
   // (법적 고지 문안은 오픈 전 별도 검토가 필요합니다.)
   PRIVACY: {
-    version: "2026-12-v2.3",
+    version: "2026-12-v2.4",
     contact: "",              // 예: "privacy@example.com"
     retentionDays: 30,
     graceDays: 7,

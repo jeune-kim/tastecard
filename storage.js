@@ -40,8 +40,9 @@
     ? String(cfg.SUPABASE_SDK_INTEGRITY)
     : 'sha384-Tgoms7a53eyQOCcKXlBrA1X967mm3BHK43f3979dACl74tZlLW+O85pmfCuhfUtx');
   // 개인정보 공유 동의 문구 버전. 서버(supabase_schema.sql)의 값과 같아야 합니다.
-  var CONSENT_VERSION = '2026-12-v2.3';
-  var POLICY_VERSION = '2026-12-v2.3';
+  var CONSENT_VERSION = '2026-12-v2.4';
+  var POLICY_VERSION = '2026-12-v2.4';
+  var ADULT_POLICY_VERSION = '2026-12-v2.4';
 
   var AUTH_LOCK_KEY = 'tastecard.auth.lock';
   var AUTH_LOCK_TTL = 15000;
@@ -217,6 +218,9 @@
       ownerConsentShared: row.owner_consent_shared !== undefined ? !!row.owner_consent_shared : null,
       ownerConsentContact: row.owner_consent_contact !== undefined ? !!row.owner_consent_contact : null,
       ownerConsentAllergy: row.owner_consent_allergy !== undefined ? !!row.owner_consent_allergy : null,
+      ownerConsentAllergyCollect: row.owner_consent_allergy_collect !== undefined ? !!row.owner_consent_allergy_collect : null,
+      ownerConsentAllergyShare: row.owner_consent_allergy_share !== undefined ? !!row.owner_consent_allergy_share : null,
+      contactShared: !!row.contact_shared,
       redacted: !!row.redacted,
       is_sample: !!row.is_sample
     };
@@ -242,6 +246,9 @@
       consent_shared: row.consent_shared !== undefined ? !!row.consent_shared : false,
       consent_contact: row.consent_contact !== undefined ? !!row.consent_contact : false,
       consent_allergy: row.consent_allergy !== undefined ? !!row.consent_allergy : false,
+      allergy_collect_consent: row.allergy_collect_consent !== undefined ? !!row.allergy_collect_consent : false,
+      allergy_share_consent: row.allergy_share_consent !== undefined ? !!row.allergy_share_consent : false,
+      adult_confirmed: row.adult_confirmed !== undefined ? !!row.adult_confirmed : false,
       policy_version: row.policy_version || POLICY_VERSION
     };
   }
@@ -281,7 +288,36 @@
   }
 
   /* ---------- demo store ---------- */
-  function blankDB() { return { v: 4, gatherings: {}, cards: {}, events: [], attempts: [] }; }
+  function blankDB() {
+    // v2.4: deletionCodes — 카드별 삭제 코드 '해시'만 보관합니다(원문은 응답으로 한 번만).
+    return { v: 4, gatherings: {}, cards: {}, events: [], attempts: [], deleteAttempts: [], deletionCodes: {} };
+  }
+
+  /* ---------- v2.4 삭제 코드 (데모도 서버와 같은 규칙) ---------- */
+  function toHex(buf) {
+    var out = '';
+    var bytes = new Uint8Array(buf);
+    for (var i = 0; i < bytes.length; i++) out += ('0' + bytes[i].toString(16)).slice(-2);
+    return out;
+  }
+
+  function demoNewCode() {
+    var hex = '';
+    var arr = new Uint32Array(6);
+    if (global.crypto && global.crypto.getRandomValues) global.crypto.getRandomValues(arr);
+    else for (var k = 0; k < arr.length; k++) arr[k] = Math.floor(Math.random() * 4294967296);
+    for (var i = 0; i < arr.length; i++) hex += ('00000000' + arr[i].toString(16)).slice(-8);
+    hex = hex.slice(0, 24);
+    return [hex.slice(0, 4), hex.slice(4, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20, 24)].join('-');
+  }
+
+  function demoHashCode(code, salt) {
+    var text = String(salt || '') + ':' + String(code || '').toLowerCase().replace(/-/g, '');
+    if (global.crypto && global.crypto.subtle && global.TextEncoder) {
+      return global.crypto.subtle.digest('SHA-256', new global.TextEncoder().encode(text)).then(toHex);
+    }
+    return Promise.resolve(text);  // crypto.subtle 없는 환경(구형 브라우저)
+  }
 
   function idStore() {
     try {
@@ -413,37 +449,83 @@
 
   function demoConsent(g, id) {
     var c = (g && g.consent && g.consent[id]) || null;
-    if (!c) return { shared: false, contact: false, allergy: false, at: null, contactAt: null, allergyAt: null, version: null };
+    if (!c) {
+      return {
+        shared: false, contact: false, allergy: false,
+        adult: false,
+        allergyCollect: false, allergyShare: false,
+        at: null, contactAt: null, allergyAt: null,
+        allergyCollectAt: null, allergyShareAt: null, adultAt: null,
+        version: null
+      };
+    }
+    var collect = !!(c.shared && c.allergyCollect);
+    var share = !!(collect && c.allergyShare);
     return {
       shared: !!c.shared,
       contact: !!(c.shared && c.contact),
-      allergy: !!(c.shared && c.allergy),
+      allergy: share,
+      allergyCollect: collect,
+      allergyShare: share,
+      adult: !!c.adult,
       at: c.at || null,
       contactAt: c.contactAt || null,
       allergyAt: c.allergyAt || null,
+      allergyCollectAt: c.allergyCollectAt || null,
+      allergyShareAt: c.allergyShareAt || null,
+      adultAt: c.adultAt || null,
       version: c.version || null
+    };
+  }
+
+  /** 동의 원본 값(카드 공유 여부와 무관) — 데이터 보존·삭제 판단에 씁니다. */
+  function demoRawConsent(g, id) {
+    var c = (g && g.consent && g.consent[id]) || {};
+    return {
+      shared: !!c.shared,
+      contact: !!c.contact,
+      allergyCollect: !!c.allergyCollect,
+      allergyShare: !!c.allergyShare,
+      adult: !!c.adult
     };
   }
 
   function demoSetConsent(g, id, patch) {
     g.consent = g.consent || {};
     var cur = demoConsent(g, id);
+    var share = patch.allergyShare !== undefined ? !!patch.allergyShare
+      : (patch.allergy !== undefined ? !!patch.allergy : cur.allergyShare);
+    var collect = patch.allergyCollect !== undefined ? !!patch.allergyCollect : cur.allergyCollect;
+    if (share && !collect) {
+      throw makeError('알레르기 동의 규칙을 지켜 주세요.', 'allergy_consent_invalid', { hint: 'allergy_consent_invalid' });
+    }
     var next = {
       shared: patch.shared !== undefined ? !!patch.shared : cur.shared,
       contact: patch.contact !== undefined ? !!patch.contact : cur.contact,
-      allergy: patch.allergy !== undefined ? !!patch.allergy : cur.allergy
+      adult: patch.adult !== undefined ? !!patch.adult : cur.adult,
+      allergyCollect: collect,
+      allergyShare: share
     };
-    if (!next.shared) { next.contact = false; next.allergy = false; }
+    // 카드 공유만 끄면 알레르기 수집 동의는 유지합니다(데이터 보존).
+    if (!next.shared) { next.contact = false; next.allergyShare = false; }
+    if (!next.allergyCollect) next.allergyShare = false;
     var at = cur.at, contactAt = cur.contactAt, allergyAt = cur.allergyAt;
+    var collectAt = cur.allergyCollectAt, shareAt = cur.allergyShareAt, adultAt = cur.adultAt;
     if (next.shared && !cur.shared) at = nowIso();
     if (!next.shared) at = null;
     if (next.contact && !cur.contact) contactAt = nowIso();
     if (!next.contact) contactAt = null;
-    if (next.allergy && !cur.allergy) allergyAt = nowIso();
-    if (!next.allergy) allergyAt = null;
+    if (next.allergyCollect && !cur.allergyCollect) collectAt = nowIso();
+    if (!next.allergyCollect) collectAt = null;
+    if (next.allergyShare && !cur.allergyShare) shareAt = nowIso();
+    if (!next.allergyShare) shareAt = null;
+    if (next.adult && !cur.adult) adultAt = nowIso();
+    allergyAt = next.allergyShare ? (shareAt || allergyAt) : null;
     g.consent[id] = {
-      shared: next.shared, contact: next.contact, allergy: next.allergy,
+      shared: next.shared, contact: next.contact, adult: next.adult,
+      allergyCollect: next.allergyCollect, allergyShare: next.allergyShare,
       at: at, contactAt: contactAt, allergyAt: allergyAt,
+      allergyCollectAt: collectAt, allergyShareAt: shareAt, adultAt: adultAt,
       version: next.shared ? (cur.version || CONSENT_VERSION) : cur.version,
       revokedAt: !next.shared && cur.shared ? nowIso() : null
     };
@@ -493,12 +575,15 @@
         }
       });
       Object.keys(g.consent || {}).forEach(function (id) {
-        if (g.consent[id].contact || g.consent[id].allergy) {
+        if (g.consent[id].contact || g.consent[id].allergyCollect || g.consent[id].allergyShare) {
           g.consent[id].contact = false;
+          g.consent[id].allergyCollect = false;
+          g.consent[id].allergyShare = false;
           g.consent[id].allergy = false;
           changed = true;
         }
       });
+      Object.keys(db.cards[g.id] || {}).forEach(function () {});
     });
     return changed;
   }
@@ -723,7 +808,14 @@
       member_banned: '해당 모임방에서 내보내진 사용자는 재입장할 수 없습니다.',
       join_attempt_required: '앱을 새로고침한 뒤 다시 입장해 주세요.',
       invalid_attempt: '입장 요청이 만료되었습니다. 다시 시도해 주세요.',
-      invalid_link: '초대 링크가 올바르지 않습니다.'
+      invalid_link: '초대 링크가 올바르지 않습니다.',
+      // v2.4
+      adult_required: '만 19세 이상 자기확인에 동의해야 참여할 수 있습니다.',
+      allergy_consent_invalid: '알레르기 수집·이용에 먼저 동의해 주세요.',
+      session_expired: '익명 세션이 만료되었습니다. 페이지를 새로고침해 주세요.',
+      code_invalid: '삭제 코드가 올바르지 않습니다. 코드를 다시 확인해 주세요.',
+      delete_attempt_required: '삭제 요청을 먼저 등록해야 합니다. 페이지를 새로고침해 주세요.',
+      card_not_found: '모임방에 저장된 내 카드가 없습니다.'
     };
     if (hint && map[hint]) {
       var e = makeError(map[hint], hint, { hint: hint });
@@ -766,13 +858,21 @@
     return s.userId;
   }
 
+  /**
+   * 동의 patch — v2.4 부터 알레르기는 '수집·이용(allergyCollect)'과
+   * '모임 내 공유(allergyShare)'로 나뉩니다. allergy 는 공유의 옛 이름입니다.
+   */
   function consentPatch(v) {
-    if (v === true) return { shared: true, contact: false, allergy: false };
-    if (v === false || v == null) return { shared: false, contact: false, allergy: false };
+    if (v === true) return { shared: true, contact: false, allergyCollect: false, allergyShare: false };
+    if (v === false || v == null) return { shared: false, contact: false, allergyCollect: false, allergyShare: false };
+    var share = v.allergyShare !== undefined ? v.allergyShare : v.allergy;
+    var collect = v.allergyCollect !== undefined ? v.allergyCollect : undefined;
     return {
       shared: v.shared === undefined ? undefined : !!v.shared,
       contact: v.contact === undefined ? undefined : !!v.contact,
-      allergy: v.allergy === undefined ? undefined : !!v.allergy
+      allergyCollect: collect === undefined ? undefined : !!collect,
+      allergyShare: share === undefined ? undefined : !!share,
+      adult: v.adult === undefined ? undefined : !!v.adult
     };
   }
 
@@ -841,6 +941,9 @@
       if (MODE === 'demo') {
         var me = demoIdentity();
         var db = readDB();
+        if (!input.adultConfirmed) {
+          return Promise.reject(makeError('만 19세 이상 자기확인이 필요합니다.', 'adult_required', { hint: 'adult_required' }));
+        }
         try { demoRateCheck(db, 'user:' + me, 'create_gathering', LIMITS.gatheringsPerDay, 24 * 3600e3); }
         catch (err) { return Promise.reject(err); }
         var slug = randomSlug(8);
@@ -865,9 +968,14 @@
           invite: { token: tok, rotated_at: null }
         };
         g.roles[me] = 'host';
+        demoSetConsent(g, me, { shared: false, adult: true });
         db.gatherings[slug] = g;
         writeDB(db);
-        return Promise.resolve(toGathering(Object.assign({ role: 'host', invite_token: tok }, g), { withToken: true }));
+        var gc = demoConsent(g, me);
+        return Promise.resolve(toGathering(Object.assign({
+          role: 'host', invite_token: tok,
+          adult_confirmed: gc.adult, adult_policy_version: ADULT_POLICY_VERSION
+        }, g), { withToken: true }));
       }
 
       return ensureSupabase().then(function (sb) {
@@ -876,7 +984,8 @@
           return rpc(sb, 'tastecard_create_gathering', {
             p_title: title,
             p_default_region: region,
-            p_max_members: maxMembers
+            p_max_members: maxMembers,
+            p_adult_confirmed: !!input.adultConfirmed
           });
         }).then(function (data) { return toGathering(data, { withToken: true }); });
       });
@@ -1013,6 +1122,9 @@
             demoRateCheck(db, 'slug:' + s, 'join_attempt', 40, 10 * 60e3);
             demoRateCheck(db, 'user:' + me, 'join_gathering', 20, 3600e3);
           } catch (err) { return Promise.reject(err); }
+          if (want.adult !== true) {
+            return Promise.reject(makeError('만 19세 이상 자기확인이 필요합니다.', 'adult_required', { hint: 'adult_required' }));
+          }
           var attempt = { id: 'a_' + uid(), user: me, slug: s, at: Date.now(), used_at: Date.now(), result: 'demo' };
           db.attempts = (db.attempts || []).filter(function (a) { return Date.now() - a.at < 2 * 864e5; });
           db.attempts.push(attempt);
@@ -1025,7 +1137,13 @@
           g.members = (g.members || []).concat([me]);
           g.roles = g.roles || {};
           g.roles[me] = 'guest';
-          demoSetConsent(g, me, { shared: !!want.shared, contact: !!want.contact, allergy: !!want.allergy });
+          try {
+            demoSetConsent(g, me, {
+              shared: !!want.shared, contact: !!want.contact,
+              allergyCollect: !!want.allergyCollect, allergyShare: !!want.allergyShare,
+              adult: true
+            });
+          } catch (err) { return Promise.reject(err); }
           db.gatherings[s] = g;
           writeDB(db);
         } else {
@@ -1033,18 +1151,34 @@
           var cur = demoConsent(g, me);
           var nextShared = want.shared === undefined ? cur.shared : want.shared;
           var nextContact = want.contact === undefined ? cur.contact : want.contact;
-          var nextAllergy = want.allergy === undefined ? cur.allergy : want.allergy;
-          if ((nextShared && !cur.shared) || (nextContact && !cur.contact) || (nextAllergy && !cur.allergy)) {
+          var nextCollect = want.allergyCollect === undefined ? cur.allergyCollect : want.allergyCollect;
+          var nextAllergy = want.allergyShare === undefined ? cur.allergyShare : want.allergyShare;
+          if ((nextShared && !cur.shared) || (nextContact && !cur.contact) || (nextCollect && !cur.allergyCollect) || (nextAllergy && !cur.allergyShare)) {
             if (!demoWritable(g)) {
               return Promise.reject(makeError('종료되었거나 만료된 모임방에서는 공유 범위를 넓힐 수 없습니다.', 'gathering_closed', { hint: 'gathering_closed' }));
             }
           }
-          demoSetConsent(g, me, { shared: nextShared, contact: nextContact, allergy: nextAllergy });
+          try {
+            demoSetConsent(g, me, {
+              shared: nextShared, contact: nextContact,
+              allergyCollect: nextCollect, allergyShare: nextAllergy,
+              adult: want.adult
+            });
+          } catch (err) { return Promise.reject(err); }
+          if (!demoRawConsent(g, me).allergyCollect) {
+            (db.cards[g.id] || []).forEach(function (c2) {
+              if ((c2.owner_id || c2.client_id) === me) { c2.allergies = []; c2.allergy_none = false; }
+            });
+          }
           writeDB(db);
         }
         var c = demoConsent(g, me);
         var role = (g.roles && g.roles[me]) || (g.owner_id === me ? 'host' : 'guest');
-        return Promise.resolve(toGathering(Object.assign({ role: role, consent_shared: c.shared, consent_contact: c.contact, consent_allergy: c.allergy }, g)));
+        return Promise.resolve(toGathering(Object.assign({
+          role: role, consent_shared: c.shared, consent_contact: c.contact,
+          consent_allergy: c.allergy, allergy_collect_consent: c.allergyCollect,
+          allergy_share_consent: c.allergyShare, adult_confirmed: c.adult
+        }, g)));
       }
 
       return ensureSupabase().then(function (sb) {
@@ -1057,8 +1191,10 @@
             p_invite_token: t,
             p_consent: !!want.shared,
             p_contact_consent: want.contact === undefined ? null : !!want.contact,
-            p_allergy_consent: want.allergy === undefined ? null : !!want.allergy,
-            p_attempt_id: attempt ? attempt.attempt_id : null
+            p_allergy_consent: want.allergyShare === undefined ? null : !!want.allergyShare,
+            p_allergy_collect: want.allergyCollect === undefined ? null : !!want.allergyCollect,
+            p_attempt_id: attempt ? attempt.attempt_id : null,
+            p_adult_confirmed: want.adult === true
           });
         }).then(function (data) {
           // 주소창에서는 토큰을 지우지만, 이 탭의 새로고침을 위해 sessionStorage 에는 남겨 둡니다.
@@ -1088,10 +1224,17 @@
           copy.owner_consent_shared = c.shared;
           copy.owner_consent_contact = c.contact;
           copy.owner_consent_allergy = c.allergy;
+          copy.owner_consent_allergy_collect = c.allergyCollect;
+          copy.owner_consent_allergy_share = c.allergyShare;
           copy.contact_shared = own || c.contact;
           copy.allergy_shared = own || c.allergy;
           if (!copy.contact_shared) copy.contact = '';
-          if (!copy.allergy_shared) { copy.allergies = []; copy.allergy_none = false; copy.allergy_state = 'private'; }
+          if (!copy.allergy_shared) {
+            copy.allergies = [];
+            copy.allergy_none = false;
+            copy.allergy_state = own ? (copy.allergy_state || 'unset') : 'private';
+            if (!own) copy.allergy_state = 'private';
+          }
           else copy.allergy_state = row.allergy_none ? 'none' : ((row.allergies || []).length ? 'listed' : 'unset');
           copy.redacted = !own;
           return toCard(copy);
@@ -1116,7 +1259,10 @@
       opts = opts || {};
       var consent = !!(opts.consent);
       var contactConsent = opts.contactConsent === undefined ? undefined : !!opts.contactConsent;
-      var allergyConsent = opts.allergyConsent === undefined ? undefined : !!opts.allergyConsent;
+      // v2.4: allergyConsent 는 '모임 내 공유'의 옛 이름입니다.
+      var allergyShareOpt = opts.allergyShareConsent !== undefined ? !!opts.allergyShareConsent
+        : (opts.allergyConsent === undefined ? undefined : !!opts.allergyConsent);
+      var allergyCollectOpt = opts.allergyCollectConsent === undefined ? undefined : !!opts.allergyCollectConsent;
       var norm = normalizeCard(card);
       var invalid = validateCard(norm);
       if (invalid) return Promise.reject(makeError(invalid, 'invalid'));
@@ -1143,14 +1289,25 @@
           }
           cur.shared = true;
         }
+        var nextCollect = allergyCollectOpt === undefined
+          ? (allergyShareOpt === undefined ? cur.allergyCollect : (allergyShareOpt ? true : cur.allergyCollect))
+          : allergyCollectOpt;
+        var nextShare = allergyShareOpt === undefined ? cur.allergyShare : allergyShareOpt;
+        if (nextShare && !nextCollect) {
+          return Promise.reject(makeError('알레르기 수집·이용 동의 없이 모임 내 공유 동의만 켤 수 없습니다', 'allergy_consent_invalid', { hint: 'allergy_consent_invalid' }));
+        }
+        if (!nextCollect) nextShare = false;
         try { demoRateCheck(db, 'user:' + me, 'save_card', LIMITS.cardsPerMinute, 60e3); }
         catch (err) { return Promise.reject(err); }
 
-        demoSetConsent(g, me, {
-          shared: true,
-          contact: contactConsent === undefined ? cur.contact : contactConsent,
-          allergy: allergyConsent === undefined ? cur.allergy : allergyConsent
-        });
+        try {
+          demoSetConsent(g, me, {
+            shared: true,
+            contact: contactConsent === undefined ? cur.contact : contactConsent,
+            allergyCollect: nextCollect,
+            allergyShare: nextShare
+          });
+        } catch (err) { return Promise.reject(err); }
 
         var list = db.cards[gatheringId] || [];
         var existing = null;
@@ -1172,17 +1329,59 @@
           });
           list.push(row);
         }
+        // v2.4: 수집 동의가 없으면 알레르기(와 '없음' 플래그)를 저장하지 않습니다.
+        if (!nextCollect) {
+          row.allergies = [];
+          row.allergy_none = false;
+        }
         db.cards[gatheringId] = list;
+
+        // v2.4: 카드가 처음 만들어질 때 삭제 코드를 만들어 '한 번만' 돌려줍니다.
+        //   데모도 원문을 저장하지 않고 salt + SHA-256 해시만 보관합니다.
+        var newCode = null;
+        db.deletionCodes = db.deletionCodes || {};
+        if (!existing && !db.deletionCodes[row.id]) {
+          var salt = uid().replace(/-/g, '');
+          var code = demoNewCode();
+          db.deletionCodes[row.id] = { gatheringId: gatheringId, salt: salt, at: nowIso(), hash: null };
+          newCode = code;
+          var capturedRowId = row.id;
+          var capturedSalt = salt;
+          writeDB(db);
+          return demoHashCode(code, salt).then(function (hash) {
+            var again = readDB();
+            again.deletionCodes = again.deletionCodes || {};
+            again.deletionCodes[capturedRowId] = { gatheringId: gatheringId, salt: capturedSalt, at: nowIso(), hash: hash };
+            writeDB(again);
+            var cc2 = demoConsent(g, me);
+            var made = toCard(Object.assign({}, row, {
+              owner_consent_shared: cc2.shared,
+              owner_consent_contact: cc2.contact,
+              owner_consent_allergy: cc2.allergy,
+              owner_consent_allergy_collect: cc2.allergyCollect,
+              owner_consent_allergy_share: cc2.allergyShare,
+              contact_shared: true,
+              allergy_shared: cc2.allergyShare,
+              allergy_state: row.allergy_none ? 'none' : ((row.allergies || []).length ? 'listed' : 'unset')
+            }));
+            made.deletionCode = newCode;
+            return made;
+          });
+        }
         writeDB(db);
         var cc = demoConsent(g, me);
-        return Promise.resolve(toCard(Object.assign({}, row, {
+        var plain = toCard(Object.assign({}, row, {
           owner_consent_shared: cc.shared,
           owner_consent_contact: cc.contact,
           owner_consent_allergy: cc.allergy,
+          owner_consent_allergy_collect: cc.allergyCollect,
+          owner_consent_allergy_share: cc.allergyShare,
           contact_shared: true,
-          allergy_shared: true,
+          allergy_shared: cc.allergyShare,
           allergy_state: row.allergy_none ? 'none' : ((row.allergies || []).length ? 'listed' : 'unset')
-        })));
+        }));
+        plain.deletionCode = null;
+        return Promise.resolve(plain);
       }
 
       return ensureSupabase().then(function (sb) {
@@ -1209,9 +1408,15 @@
             p_payload: payload,
             p_consent: consent,
             p_contact_consent: contactConsent === undefined ? null : contactConsent,
-            p_allergy_consent: allergyConsent === undefined ? null : allergyConsent
+            p_allergy_consent: allergyShareOpt === undefined ? null : allergyShareOpt,
+            p_allergy_collect: allergyCollectOpt === undefined ? null : allergyCollectOpt
           });
-        }).then(function (data) { return toCard(data); });
+        }).then(function (data) {
+          var out = toCard(data);
+          // v2.4: 서버가 코드를 새로 만들었을 때만 한 번 내려옵니다.
+          out.deletionCode = (data && data.deletion_code) || null;
+          return out;
+        });
       });
     },
 
@@ -1227,6 +1432,7 @@
           return Promise.reject(makeError('다른 사람의 카드는 삭제할 수 없습니다.', 'not_owner'));
         }
         db.cards[gatheringId] = list.filter(function (c) { return c.id !== cardId; });
+        if (db.deletionCodes) delete db.deletionCodes[cardId];
         writeDB(db);
         return Promise.resolve(true);
       }
@@ -1236,6 +1442,148 @@
           return rpc(sb, 'tastecard_delete_card', { p_id: cardId });
         }).then(function (ok) { return !!ok; });
       });
+    },
+
+    /* ------------------------------------------------------------------
+       v2.4 삭제 코드 — 익명 세션을 잃어도 (모임 주소 + 코드)로 내 카드를 지웁니다.
+       코드 원문은 이 브라우저에만(사용자가 저장한 경우) 남고, 서버에는 해시만 있습니다.
+       ------------------------------------------------------------------ */
+    beginDeleteAttempt: function (slug) {
+      var s = sanitizeText(slug, 40).toLowerCase();
+      if (!s) return Promise.reject(makeError('모임 주소를 입력해 주세요.', 'invalid_link', { hint: 'invalid_link' }));
+      if (MODE === 'demo') {
+        var db = readDB();
+        try { demoRateCheck(db, 'slug:' + s, 'delete_code', 10, 3600e3); }
+        catch (err) { return Promise.reject(err); }
+        db.deleteAttempts = (db.deleteAttempts || []).filter(function (a) { return Date.now() - a.at < 2 * 864e5; });
+        var attempt = { id: 'd_' + uid(), slug: s, at: Date.now(), used_at: null };
+        db.deleteAttempts.push(attempt);
+        writeDB(db);
+        return Promise.resolve({ attempt_id: attempt.id, expires_at: new Date(attempt.at + 5 * 60e3).toISOString() });
+      }
+      // 익명 세션이 없어도 됩니다 — 새 익명 계정을 만들지 않고 anon 키로 호출합니다.
+      return ensureSupabase().then(function (sb) {
+        return rpc(sb, 'tastecard_begin_delete_attempt', { p_slug: s });
+      });
+    },
+
+    deleteCardByCode: function (slug, code) {
+      var s = sanitizeText(slug, 40).toLowerCase();
+      var c = sanitizeText(code || '', 40).toLowerCase();
+      if (!s) return Promise.reject(makeError('모임 주소를 입력해 주세요.', 'invalid_link', { hint: 'invalid_link' }));
+      if (!c) return Promise.reject(makeError('삭제 코드를 입력해 주세요.', 'code_invalid', { hint: 'code_invalid' }));
+
+      if (MODE === 'demo') {
+        var db0 = readDB();
+        var g0 = db0.gatherings[s];
+        if (!g0) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        // 서버와 같은 2단계: 시도 등록(제한 기록) → 코드 확인·삭제
+        return api.beginDeleteAttempt(s).then(function () {
+        var db = readDB();
+        var g = db.gatherings[s];
+        var attempt = null;
+        (db.deleteAttempts || []).forEach(function (a) {
+          if (!attempt && a.slug === s && !a.used_at && Date.now() - a.at < 5 * 60e3) attempt = a;
+        });
+        if (!attempt) return Promise.reject(makeError('삭제 요청을 먼저 등록해야 합니다.', 'delete_attempt_required', { hint: 'delete_attempt_required' }));
+        attempt.used_at = Date.now();
+        var entries = Object.keys(db.deletionCodes || {}).filter(function (cardId) {
+          return db.deletionCodes[cardId].gatheringId === g.id;
+        });
+        var settled = Promise.resolve(null);
+        entries.forEach(function (cardId) {
+          settled = settled.then(function (hit) {
+            if (hit) return hit;
+            var rec = db.deletionCodes[cardId];
+            return demoHashCode(c, rec.salt).then(function (h) {
+              return h === rec.hash ? cardId : null;
+            });
+          });
+        });
+        return settled.then(function (cardId) {
+          writeDB(db);
+          if (!cardId) throw makeError('삭제 코드가 올바르지 않습니다.', 'code_invalid', { hint: 'code_invalid' });
+          var cards = db.cards[g.id] || [];
+          var owned = cards.filter(function (x) { return x.id === cardId; })[0];
+          var owner = owned ? (owned.owner_id || owned.client_id) : null;
+          db.cards[g.id] = cards.filter(function (x) { return x.id !== cardId; });
+          delete db.deletionCodes[cardId];
+          if (owner && g.consent && g.consent[owner]) {
+            g.consent[owner].shared = false;
+            g.consent[owner].contact = false;
+            g.consent[owner].allergyCollect = false;
+            g.consent[owner].allergyShare = false;
+            g.consent[owner].allergy = false;
+          }
+          writeDB(db);
+          return { deleted: true, gathering_id: g.id, slug: g.slug, cards_deleted: 1, sensitive_deleted: 1, code_invalidated: true };
+        });
+        });
+      }
+
+      return ensureSupabase().then(function (sb) {
+        return rpc(sb, 'tastecard_begin_delete_attempt', { p_slug: s }).then(function (att) {
+          if (!att || !att.attempt_id) throw makeError('삭제 요청을 등록하지 못했습니다.', 'invalid_attempt', { hint: 'invalid_attempt' });
+          return rpc(sb, 'tastecard_delete_card_with_code', {
+            p_slug: s,
+            p_code: c,
+            p_attempt_id: att.attempt_id
+          });
+        });
+      });
+    },
+
+    rotateDeletionCode: function (gatheringId) {
+      if (MODE === 'demo') {
+        var db = readDB();
+        var g = demoFindById(db, gatheringId);
+        var me = demoIdentity();
+        if (!g) return Promise.reject(makeError('모임방을 찾을 수 없습니다.', 'not_found', { hint: 'not_found' }));
+        var mine = (db.cards[gatheringId] || []).filter(function (x) { return (x.owner_id || x.client_id) === me; })[0];
+        if (!mine) return Promise.reject(makeError('모임방에 저장된 내 카드가 없습니다.', 'card_not_found', { hint: 'card_not_found' }));
+        var code = demoNewCode();
+        var salt = uid().replace(/-/g, '');
+        db.deletionCodes = db.deletionCodes || {};
+        db.deletionCodes[mine.id] = { gatheringId: gatheringId, salt: salt, at: nowIso(), hash: null };
+        writeDB(db);
+        return demoHashCode(code, salt).then(function (h) {
+          var again = readDB();
+          again.deletionCodes[mine.id].hash = h;
+          writeDB(again);
+          return { gathering_id: gatheringId, deletion_code: code };
+        });
+      }
+      return ensureSupabase().then(function (sb) {
+        return ensureSession().then(function (sess) {
+          requireUid(sess);
+          return rpc(sb, 'tastecard_rotate_deletion_code', { p_gathering: gatheringId });
+        });
+      });
+    },
+
+    /** 이 브라우저에 저장해 둔 삭제 코드(사용자가 직접 보관한 경우에만 존재). */
+    storedDeletionCodes: function () {
+      try {
+        return JSON.parse(global.localStorage.getItem('tastecard.deletionCodes.v1') || '{}') || {};
+      } catch (e) { return {}; }
+    },
+
+    saveDeletionCode: function (gatheringId, slug, code) {
+      if (!gatheringId || !code) return null;
+      try {
+        var all = api.storedDeletionCodes();
+        all[gatheringId] = { slug: slug || '', code: code, at: nowIso() };
+        global.localStorage.setItem('tastecard.deletionCodes.v1', JSON.stringify(all));
+      } catch (e) { /* ignore */ }
+      return code;
+    },
+
+    forgetDeletionCode: function (gatheringId) {
+      try {
+        var all = api.storedDeletionCodes();
+        delete all[gatheringId];
+        global.localStorage.setItem('tastecard.deletionCodes.v1', JSON.stringify(all));
+      } catch (e) { /* ignore */ }
     },
 
     /**
@@ -1253,17 +1601,32 @@
           return Promise.reject(makeError('모임방에 참여한 사람만 동의를 관리할 수 있습니다.', 'not_member', { hint: 'not_member' }));
         }
         var cur = demoConsent(g, me);
+        var nextShare = patch.allergyShare !== undefined ? !!patch.allergyShare
+          : (patch.allergy === undefined ? cur.allergyShare : !!patch.allergy);
+        var nextCollect = patch.allergyCollect === undefined ? cur.allergyCollect : !!patch.allergyCollect;
         var next = {
           shared: patch.card === undefined ? cur.shared : !!patch.card,
           contact: patch.contact === undefined ? cur.contact : !!patch.contact,
-          allergy: patch.allergy === undefined ? cur.allergy : !!patch.allergy
+          allergyCollect: nextCollect,
+          allergyShare: nextShare
         };
-        if ((next.shared && !cur.shared) || (next.contact && !cur.contact) || (next.allergy && !cur.allergy)) {
+        if ((next.shared && !cur.shared) || (next.contact && !cur.contact) || (nextCollect && !cur.allergyCollect) || (nextShare && !cur.allergyShare)) {
           if (!demoWritable(g)) {
             return Promise.reject(makeError('종료되었거나 만료된 모임방에서는 공유 범위를 넓힐 수 없습니다.', 'gathering_closed', { hint: 'gathering_closed' }));
           }
         }
-        demoSetConsent(g, me, next);
+        try { demoSetConsent(g, me, next); }
+        catch (err) { return Promise.reject(err); }
+        var removed = 0;
+        if (!demoRawConsent(g, me).allergyCollect) {
+          (db.cards[gatheringId] || []).forEach(function (c2) {
+            if ((c2.owner_id || c2.client_id) === me && ((c2.allergies || []).length || c2.allergy_none)) {
+              c2.allergies = [];
+              c2.allergy_none = false;
+              removed += 1;
+            }
+          });
+        }
         writeDB(db);
         var c = demoConsent(g, me);
         return Promise.resolve({
@@ -1271,17 +1634,22 @@
           consent_shared: c.shared,
           consent_contact: c.contact,
           consent_allergy: c.allergy,
+          allergy_collect_consent: c.allergyCollect,
+          allergy_share_consent: c.allergyShare,
+          allergy_deleted: removed,
           policy_version: CONSENT_VERSION
         });
       }
       return ensureSupabase().then(function (sb) {
         return ensureSession().then(function (sess) {
           requireUid(sess);
+          var sharePatch = patch.allergyShare !== undefined ? patch.allergyShare : patch.allergy;
           return rpc(sb, 'tastecard_set_consent', {
             p_gathering: gatheringId,
             p_card: patch.card === undefined ? null : !!patch.card,
             p_contact: patch.contact === undefined ? null : !!patch.contact,
-            p_allergy: patch.allergy === undefined ? null : !!patch.allergy
+            p_allergy: sharePatch === undefined ? null : !!sharePatch,
+            p_allergy_collect: patch.allergyCollect === undefined ? null : !!patch.allergyCollect
           });
         });
       });
@@ -1290,7 +1658,7 @@
     /** 모든 공유 범위 철회(호환 API). */
     revokeConsent: function (gatheringId) {
       if (MODE === 'demo') {
-        return api.setConsent(gatheringId, { card: false, contact: false, allergy: false }).then(function (out) {
+        return api.setConsent(gatheringId, { card: false, contact: false, allergyCollect: false, allergyShare: false }).then(function (out) {
           return Object.assign({}, out, { consent_shared: false, revoked_at: nowIso() });
         });
       }
@@ -1500,7 +1868,11 @@
         var c = demoConsent(g, demoIdentity());
         return Promise.resolve({
           consent_shared: c.shared, consent_contact: c.contact, consent_allergy: c.allergy,
+          allergy_collect_consent: c.allergyCollect, allergy_share_consent: c.allergyShare,
+          adult_confirmed: c.adult,
           consented_at: c.at, contact_consented_at: c.contactAt, allergy_consented_at: c.allergyAt,
+          allergy_collect_consented_at: c.allergyCollectAt, allergy_share_consented_at: c.allergyShareAt,
+          adult_confirmed_at: c.adultAt,
           policy_version: CONSENT_VERSION
         });
       }
@@ -1508,7 +1880,7 @@
         if (!s.userId) return null;
         return ensureSupabase().then(function (sb) {
           return sb.from('gathering_members')
-            .select('consent_shared,consent_contact,consent_allergy,consented_at,contact_consented_at,allergy_consented_at,policy_version')
+            .select('consent_shared,consent_contact,consent_allergy,allergy_collect_consent,allergy_share_consent,adult_confirmed,consented_at,contact_consented_at,allergy_consented_at,allergy_collect_consented_at,allergy_share_consented_at,adult_confirmed_at,policy_version')
             .eq('gathering_id', gatheringId)
             .eq('user_id', s.userId)
             .limit(1)
@@ -1538,6 +1910,9 @@
             consent_shared: c.shared,
             consent_contact: c.contact,
             consent_allergy: c.allergy,
+            allergy_collect_consent: c.allergyCollect,
+            allergy_share_consent: c.allergyShare,
+            adult_confirmed: c.adult,
             consented_at: c.at || null,
             joined_at: null,
             is_me: id === me
@@ -1546,7 +1921,7 @@
       }
       return ensureSupabase().then(function (sb) {
         return sb.from('gathering_members')
-          .select('user_id,role,consent_shared,consent_contact,consent_allergy,consented_at,joined_at')
+          .select('user_id,role,consent_shared,consent_contact,consent_allergy,allergy_collect_consent,allergy_share_consent,adult_confirmed,consented_at,joined_at')
           .eq('gathering_id', gatheringId)
           .then(function (res) {
             if (res.error) throw mapError(res.error);
@@ -1770,7 +2145,7 @@
           if (g.members.indexOf(id) < 0) g.members.push(id);
           g.roles = g.roles || {};
           g.roles[id] = 'guest';
-          demoSetConsent(g, id, { shared: true, contact: false, allergy: true });
+          demoSetConsent(g, id, { shared: true, contact: false, allergyCollect: true, allergyShare: true });
         });
       }
       writeDB(db);
