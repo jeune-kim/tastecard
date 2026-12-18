@@ -4,7 +4,7 @@
 `app.js` 가 노출하는 `TasteCardHost` / `TasteCardCore.host` 가 짚희 Stage 4A.1 UI 의 host 계약을
 어떻게 채우는지 실제 앱(데모 모드)에서 확인합니다.
 
-  · flags (V3.enabled=false 그대로 · gatheringBlockPolicy='keep')
+  · flags (V3.enabled=false 그대로 · gatheringBlockPolicy='hide_cards' — Stage 4A.2 모임 내 차단 정책)
   · toast / confirm(Promise) / navigate(모드 · '#' 경로 · setNavigator)
   · openGathering(slug) → 기존 v2.4 모임방(#g/{slug})
   · openGatheringCreate() → #/host (기존 방장 폼, 제목 프리필)
@@ -68,9 +68,9 @@ def main():
         r.check("TasteCardHost === TasteCardCore.host (단일 브리지)", info.get("same") is True, info)
         r.check("host 계약 메서드가 모두 있다", info.get("methods") == [], info.get("methods"))
         flags = info.get("flags") or {}
-        r.check("flags: V3.enabled=false 유지 · schemaExpect · gatheringBlockPolicy='keep'",
+        r.check("flags: V3.enabled=false 유지 · schemaExpect · gatheringBlockPolicy='hide_cards'",
                 flags.get("v3Enabled") is False and flags.get("schemaExpect") == "3.0-stage3"
-                and flags.get("gatheringBlockPolicy") == "keep", flags)
+                and flags.get("gatheringBlockPolicy") == "hide_cards", flags)
         r.check("session() 은 userId·isPermanent·handle 형태", set((info.get("session") or {}).keys()) == {"userId", "isPermanent", "handle"},
                 info.get("session"))
 

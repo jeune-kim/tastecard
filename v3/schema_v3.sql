@@ -48,6 +48,12 @@
                  privateRecords 범위 확장(차단 해제 후·그룹만 있는 기록·그룹 해제) ·
                  요청 상태 필터/집계 · 지연 만료 강화(승인·거절·취소·재요청) ·
                  요청 이력 보관 기간 설정(follow_request_history_days) · 양방향 Archive 삭제·권한 회수 테스트 보강.
+   - 2026-12-18  Stage 4A.2 (픽희) — **모임 내 차단 정책 최종 확정**: 차단해도 멤버십·카드 소유·
+                 실제 인원수(memberCount)는 유지하되, 차단 당사자(양방향)끼리 모임 안에서도 상대의
+                 개별 명함·민감정보(연락처·알레르기)를 볼 수 없게 서버 권한을 강제(11d-2 장 — v2.4 RLS
+                 헬퍼 3개를 같은 시그니처로 교체. `supabase_schema.sql` 파일은 손대지 않아 v2.4 단독
+                 프로젝트/회귀에는 영향 없음). `list_gatherings.lastActivityAt` 은 차단 상대 카드 갱신을
+                 제외. 요청 이력 보관은 **종료 시점부터 90일** 확정(`follow_request_history_days=90`).
    ============================================================ */
 
 -- ============================================================
@@ -2939,7 +2945,9 @@ begin
     'endedFollows', v_follows,
     'cancelledRequests', v_requests,
     'removedArchives', v_archives,
-    'notified', false
+    'notified', false,
+    -- Stage 4A.2 모임 내 차단 정책 — 어댑터·UI·테스트가 같은 문자열로 확인합니다(host.flags.gatheringBlockPolicy 와 동일).
+    'gatheringPolicy', 'hide_cards'
   );
 end;
 $$;
@@ -3916,7 +3924,11 @@ begin
                'expiresAt', g.expires_at,
                'lastActivityAt', greatest(
                  g.updated_at,
-                 coalesce((select max(c.updated_at) from public.cards c where c.gathering_id = g.id), g.updated_at),
+                 -- Stage 4A.2: 차단 당사자(양방향)의 카드 갱신 시각은 이 모임의 마지막 활동에 반영하지 않습니다
+                 -- (차단 상대의 활동 간접 노출 방지. 멤버 참여 시각·모임 갱신 시각은 그대로).
+                 coalesce((select max(c.updated_at) from public.cards c
+                            where c.gathering_id = g.id
+                              and not public.tastecard_v3_blocked(v_uid, c.owner_id)), g.updated_at),
                  coalesce((select max(m3.joined_at) from public.gathering_members m3 where m3.gathering_id = g.id), g.updated_at)
                )
              ) as item,
@@ -4595,6 +4607,7 @@ declare
   v_expired int := 0;
   v_history_days int := public.tastecard_v3_request_history_days();
   v_old_requests int := 0;
+  v_terminal_disclosures int := 0;
 begin
   -- 1) 끝난(또는 만료된) 요청의 소개 행 — 종결 즉시 지우는 것이 기본이지만 잔여분을 쓿어냅니다.
   select count(*) into v_intros
@@ -4630,16 +4643,28 @@ begin
        and coalesce(r.responded_at, r.created_at) < now() - make_interval(days => greatest(v_history_days, 1));
   end if;
 
+  -- 7) 종결 요청에 남은 임시 공개 플래그 — 방어적 확인(모든 종결 경로는 close_request 로 즉시 회수합니다).
+  --    보관 기간(90일) 안에 남은 이력 행에도 임시 공개는 남기지 않습니다(종료 즉시 회수 정책).
+  select count(*) into v_terminal_disclosures
+    from public.follow_requests r
+   where r.status <> 'pending'
+     and (r.disclosure_contact or r.disclosure_allergy);
+
   if v_dry then
     return jsonb_build_object('ok', true, 'dry_run', true,
       'terminalRequestIntros', v_intros, 'staleRecoveryTickets', v_tickets,
       'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired,
-      'oldTerminalRequests', v_old_requests, 'requestHistoryDays', v_history_days);
+      'oldTerminalRequests', v_old_requests, 'requestHistoryDays', v_history_days,
+      'terminalRequestDisclosures', v_terminal_disclosures);
   end if;
 
   delete from public.follow_request_intros i
    using public.follow_requests r
    where r.id = i.request_id and r.status <> 'pending';
+  update public.follow_requests r
+     set disclosure_contact = false, disclosure_allergy = false
+   where r.status <> 'pending'
+     and (r.disclosure_contact or r.disclosure_allergy);
   delete from public.recovery_tickets t
    where t.used_at is not null or t.expires_at < now() - interval '30 days';
   delete from public.network_events e
@@ -4658,7 +4683,8 @@ begin
   return jsonb_build_object('ok', true, 'dry_run', false,
     'terminalRequestIntros', v_intros, 'staleRecoveryTickets', v_tickets,
     'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired,
-    'oldTerminalRequests', v_old_requests, 'requestHistoryDays', v_history_days);
+    'oldTerminalRequests', v_old_requests, 'requestHistoryDays', v_history_days,
+    'terminalRequestDisclosures', v_terminal_disclosures);
 end;
 $$;
 
@@ -4709,6 +4735,138 @@ exception when others then
 end $$;
 
 -- ============================================================
+-- 11d-2. Stage 4A.2 — 모임 내 차단 정책 (2026-12-18 최종 확정)
+--   정책
+--   · 차단해도 모임 참여 자격(gathering_members)·카드 소유(cards)·실제 인원수(memberCount)는
+--     그대로 유지합니다(자동 강제퇴장 없음).
+--   · 모임 안에서도 차단 당사자(차단자 ↔ 피차단자 양방향)끼리는 상대의 개별 명함과
+--     민감정보(연락처·알레르기)를 볼 수 없습니다.
+--   · 차단 사실을 직접 알리지 않습니다 — 오류 없이 그 행만 0행(not_found)으로 내려갑니다.
+--   구현 — v2.4 RLS 정책이 부르는 헬퍼 3개를 **같은 시그니처로 교체**합니다.
+--   · cards · card_contact · card_allergy · cards_view(security_invoker) · Realtime(cards publication)
+--     모두 이 헬퍼들의 결과로 행을 고릅니다.
+--   · v2.4 단독 프로젝트(tastecard-seoul)는 supabase_schema.sql 만 적용하므로 이 교체와 무관합니다
+--     (v2.4 단독 동작·회귀 유지. supabase_schema.sql 파일은 수정하지 않음).
+--   · v3 가 연결된 프로젝트(같은 DB 에 v2.4 + v3 스키마)에서만 차단이 모임 카드 읽기에 강제됩니다.
+--   권한 주의 — v2.4 이벤트 트리거(tastecard_protect_new_functions_trg)가 CREATE OR REPLACE 에도
+--   걸려서 authenticated 실행 권한을 회수하므로, 교체 뒤 아래에서 다시 GRANT 합니다.
+-- ============================================================
+-- 차단 관계 조회는 양방향(차단자/피차단자)입니다 — PK (blocker_id, blocked_id) 의 역방향도
+-- 인덱스로 타게 합니다(RLS 평가가 카드 행마다 이 조회를 합니다).
+create index if not exists blocks_blocked_idx on public.blocks (blocked_id, blocker_id);
+
+create or replace function public.tastecard_can_read_card(p_gathering uuid, p_owner uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    auth.uid() is not null
+    and (
+      auth.uid() = p_owner
+      or (
+        -- Stage 4A.2: 차단 당사자(양방향)에게는 상대 명함을 내려주지 않습니다(차단 사실 미노출 — 오류 없이 0행).
+        not public.tastecard_v3_blocked(auth.uid(), p_owner)
+        and exists (
+          select 1 from public.gathering_members me
+           where me.gathering_id = p_gathering and me.user_id = auth.uid()
+        )
+        -- 만료·종료된 모임은 주인 외에는 읽을 수 없습니다(정리 작업 전이라도).
+        and exists (
+          select 1 from public.gatherings gg
+           where gg.id = p_gathering
+             and gg.status = 'active'
+             and gg.expires_at > now()
+        )
+        and coalesce(
+          (select o.consent_shared from public.gathering_members o
+            where o.gathering_id = p_gathering and o.user_id = p_owner),
+          false
+        )
+      )
+    );
+$$;
+
+create or replace function public.tastecard_can_read_contact(p_gathering uuid, p_owner uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    auth.uid() is not null
+    and (
+      auth.uid() = p_owner
+      or (
+        -- Stage 4A.2: 차단 당사자(양방향)에게는 상대 연락처를 내려주지 않습니다.
+        not public.tastecard_v3_blocked(auth.uid(), p_owner)
+        and exists (
+          select 1 from public.gathering_members me
+           where me.gathering_id = p_gathering and me.user_id = auth.uid()
+        )
+        -- 만료·종료된 모임은 주인 외에는 읽을 수 없습니다(정리 작업 전이라도).
+        and exists (
+          select 1 from public.gatherings gg
+           where gg.id = p_gathering
+             and gg.status = 'active'
+             and gg.expires_at > now()
+        )
+        and coalesce(
+          (select o.consent_contact from public.gathering_members o
+            where o.gathering_id = p_gathering and o.user_id = p_owner),
+          false
+        )
+      )
+    );
+$$;
+
+create or replace function public.tastecard_can_read_allergy(p_gathering uuid, p_owner uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select
+    auth.uid() is not null
+    and (
+      auth.uid() = p_owner
+      or (
+        -- Stage 4A.2: 차단 당사자(양방향)에게는 상대 알레르기를 내려주지 않습니다.
+        not public.tastecard_v3_blocked(auth.uid(), p_owner)
+        and exists (
+          select 1 from public.gathering_members me
+           where me.gathering_id = p_gathering and me.user_id = auth.uid()
+        )
+        -- 만료·종료된 모임은 주인 외에는 읽을 수 없습니다(정리 작업 전이라도).
+        and exists (
+          select 1 from public.gatherings gg
+           where gg.id = p_gathering
+             and gg.status = 'active'
+             and gg.expires_at > now()
+        )
+        -- v2.4: 수집 동의와 모임 내 공유 동의가 모두 있어야 다른 사람이 볼 수 있습니다.
+        and coalesce(
+          (select (o.allergy_collect_consent and o.allergy_share_consent) from public.gathering_members o
+            where o.gathering_id = p_gathering and o.user_id = p_owner),
+          false
+        )
+      )
+    );
+$$;
+
+-- 이벤트 트리거가 회수한 실행 권한을 다시 엽니다(v2.4 6-b 와 같은 상태: authenticated 만).
+revoke all on function public.tastecard_can_read_card(uuid, uuid) from public, anon;
+grant execute on function public.tastecard_can_read_card(uuid, uuid) to authenticated;
+revoke all on function public.tastecard_can_read_contact(uuid, uuid) from public, anon;
+grant execute on function public.tastecard_can_read_contact(uuid, uuid) to authenticated;
+revoke all on function public.tastecard_can_read_allergy(uuid, uuid) from public, anon;
+grant execute on function public.tastecard_can_read_allergy(uuid, uuid) to authenticated;
+
+-- ============================================================
 -- 11e. 스키마 버전 기록 — v2.4 베이스라인의 tastecard_schema_versions 에 3.0 행
 --      · 멱등(ON CONFLICT DO NOTHING). 재실행해도 행이 중복되지 않습니다.
 -- ============================================================
@@ -4719,6 +4877,9 @@ on conflict (version) do nothing;
 -- ============================================================
 -- 12. 롤백 (자식 → 부모 순서)
 -- ============================================================
+-- rollback 참고: 11d-2 의 v2.4 RLS 헬퍼 3개 교체는 v3 기능 제거 후 supabase_schema.sql 의
+-- 정의로 다시 덮어쓰면(그 파일의 해당 함수 3개만 재실행) 원래대로 돌아갑니다.
+-- drop index if exists public.blocks_blocked_idx;
 -- drop trigger if exists archive_entries_block_guard on public.archive_entries;
 -- drop function if exists public.tastecard_v3_archive_block_guard();
 -- drop function if exists public.tastecard_v3_prune_private_data(boolean, int);

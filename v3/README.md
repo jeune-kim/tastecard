@@ -4,7 +4,7 @@
 > 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
-- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18**
+- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18** · **Stage 4A.2 반영: 2026-12-18**
 - 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`) → 2026-12-18 `main`(Turnstile 준비) 병합
 - 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
 - 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
@@ -41,18 +41,19 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 
 | 파일 | 내용 |
 |---|---|
-| `v3/schema_v3.sql` | Phase 1 + **Stage 3 + Stage 4A.1** 구현 — 테이블 16 · RPC 50+ · RLS · 권한 · 감사 · Archive · 만료/정리 · 이름 검색 opt-out |
+| `v3/schema_v3.sql` | Phase 1 + **Stage 3 + Stage 4A.1 + Stage 4A.2** 구현 — 테이블 16 · RPC 50+ · RLS · 권한 · 감사 · Archive · 만료/정리 · 이름 검색 opt-out · 모임 내 차단 RLS 헬퍼 교체 |
 | `v3/store-v3.js` | 실제 어댑터(계약 메서드 ↔ `tastecard_v3_*` RPC, Tc3Error 정규화). Stage 4A.1: `privateRecords.removeFromGroup`, `requests.list` 상태 필터·counts, 검색 기본 mode `both` |
 | `v3/PHASE1-INTEGRATION.md` | 계약↔서버↔어댑터 매핑, 서버 강제 규칙, 짚희 전달 검토 사항 |
 | `v3/ARCHIVE-BLOCK-STAGE3.md` | **Archive DB 스키마·RPC 계약 초안**, Block 단일 트랜잭션 규칙, 확정 전 기본값 |
 | `v3/STAGE3-INTEGRATION.md` | Stage 3 계약 매핑·테스트 결과·짚희 확인 사항·실환경 상태 |
 | `v3/STAGE4A-INTEGRATION.md` | Stage 4A 통합 전 협의 6건에 대한 서버·어댑터 반영·답변 |
 | `v3/STAGE4A1-INTEGRATION.md` | **Stage 4A.1 통합 검토** — 정책 정정(검색 opt-out)·서버 검토 7건·호스트 브리지 계약·검수 결과 |
+| `v3/STAGE4A2-INTEGRATION.md` | **Stage 4A.2 통합 검토** — 모임 내 차단 정책(서버 강제·경로 전수점검·호스트 플래그 `hide_cards`) · 통계 역추론 분석·보호 방안 제안 · 요청 이력 90일 확정·검증 · 짚희 체크리스트 |
 | `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리·`pg_cron` 3잡(UTC) |
 | `tests/sql/run_v3_sql_tests.py` | v3 SQL 199 checks (Phase 1 + Stage 3/4A/4A.1 정책 · Realtime publication · 스키마 버전 3.0 · §15 보호 조건 · opt-out 마이그레이션) |
-| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 252 checks (§16 Stage 4A.1 포함) |
-| `tests/concurrency/run_v3_concurrency_tests.py` | v3 다중 세션 경쟁 40 checks (실제 PostgreSQL) |
-| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 42 cases (Node·Chromium 공용) |
+| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 327 checks (§16 Stage 4A.1 · §17 Stage 4A.2 모임 내 차단 · §18 요청 이력 90일 경계 포함) |
+| `tests/concurrency/run_v3_concurrency_tests.py` | v3 다중 세션 경쟁 55 checks (실제 PostgreSQL · §4 모임 조회↔차단 동시 실행 포함) |
+| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 45 cases (Node·Chromium 공용 · Stage 4A.2 3건 포함) |
 | `tests/v3/storage_otp_browser.py` | storage.js 이메일 OTP 20 checks (verifyOtp email 필수 · email_change/email · 오류 매핑) |
 | `tests/v3/host_bridge_browser.py` | `TasteCardHost` 호스트 브리지 25 checks (모임 생성·참여·열기, Chromium) |
 
@@ -136,8 +137,12 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | 36 | **이름 검색 opt-out 전환 마이그레이션 (Stage 4A.1)** — `v3_settings.search_opt_out_migrated` 마커로 1회 실행. 명시적 선택 유지, 미설정 기본값만 허용으로. **Archive 보존 동의(`archive_consents`)는 별개·기본 비허용(false) 유지** |
 | 37 | **privateRecords 범위 확장 (Stage 4A.1)** — 목록 항목 `{userId, note|null, updatedAt|null, groups:[{id,name}]}`. 차단 해제 뒤 비팔로우·그룹만 있는 기록도 조회/삭제/그룹 해제 가능. 대상 판정은 `not can_note` |
 | 38 | **요청 상태 조회·지연 만료 (Stage 4A.1)** — `list_follow_requests` 에 `p_status` 필터·`counts` 추가. 상태는 `pending·accepted·rejected·cancelled·expired`(취소는 `cancelled` 표기). 만료된 대기 요청은 승인·거절·취소·공개 변경 불가(`invalid_input`), 재요청 시 지연 만료 후 새 요청 |
-| 39 | **요청 이력 보관 기간 설정 (Stage 4A.1)** — `v3_settings.follow_request_history_days`(기본 90일, 0=삭제 안 함). `prune_private_data` 가 읽어 종결 요청을 정리 |
-| 40 | **호스트 브리지 (Stage 4A.1)** — `app.js` 의 `TasteCardHost`(= `TasteCardCore.host`): `openGathering(slug)` · `openGatheringCreate()` · `createGathering()` · `joinGathering()` · `openJoinGathering()` · `navigate(mode,params)` · `toast` · `confirm` · `on/off`. 모임 내 차단 정책은 기존 유지(멤버십·인원 수 보존) |
+| 39 | **요청 이력 보관 기간 설정 (Stage 4A.1·4A.2 확정)** — `v3_settings.follow_request_history_days=90`(**확정**, 0=삭제 안 함). `prune_private_data` 가 읽어 종결 요청을 `responded_at`(없으면 `created_at`) 기준 90일 경과 시 삭제(89일 유지). 종결 즉시 회수되는 소개·임시 공개는 보관 기간과 무관하게 남지 않고, 정리 함수가 잔여분도 다시 씻어냅니다(`terminalRequestDisclosures`) |
+| 40 | **호스트 브리지 (Stage 4A.1·4A.2)** — `app.js` 의 `TasteCardHost`(= `TasteCardCore.host`): `openGathering(slug)` · `openGatheringCreate()` · `createGathering()` · `joinGathering()` · `openJoinGathering()` · `navigate(mode,params)` · `toast` · `confirm` · `on/off`. **`host.flags.gatheringBlockPolicy = 'hide_cards'`**(Stage 4A.2 — 차단해도 멤버십·인원 수 보존, 차단 당사자간 카드·민감정보만 서버 비노출). `host.version = '4A.2'` |
+| 41 | **모임 내 차단 정책 (Stage 4A.2 최종 확정)** — 차단해도 `gathering_members`·`cards` 소유·실제 인원수(`list_gatherings.memberCount`)는 유지(자동 강제퇴장 없음). 모임 안에서도 차단 당사자(양방향)끼리는 상대의 개별 명함·연락처·알레르기를 볼 수 없음(오류 없이 0행 — 차단 사실 미노출). `v3/schema_v3.sql` 11d-2 장이 v2.4 RLS 헬퍼 `tastecard_can_read_card/contact/allergy` 를 같은 시그니처로 교체(blocks 판정 추가) — `cards`·`card_contact`·`card_allergy`·`cards_view`·Realtime(`cards`) 모두 적용. v2.4 단독 프로젝트·`supabase_schema.sql` 파일은 변경 없음 |
+| 42 | **모임 목록 차단 메타데이터** — `tastecard_v3_list_gatherings.lastActivityAt` 은 차단 당사자(양방향)의 카드 갱신 시각을 제외해 계산. `memberCount` 는 실제 인원 그대로. `tastecard_v3_block_user` 응답에 `gatheringPolicy:'hide_cards'` 추가(`notified:false` 유지) |
+| 43 | **모임 통계 역추론** — 서버 집계 RPC 는 없고 통계는 클라이언트가 RLS 로 걸러진 `cards_view` 행으로만 계산(숨긴 카드가 집계에 섞여 `전체 집계 − 보이는 카드` 로 역산되는 경로 없음). UI 보호 방안(k-익명성 임계치·분모=보이는 카드·민감 집계 분리·인원수와 카드 수를 나란히 표기하지 않기)은 `STAGE4A2-INTEGRATION.md` §4 |
+| 44 | **v2.4 RLS 헬퍼 교체와 권한** — `CREATE OR REPLACE` 에도 v2.4 이벤트 트리거(`tastecard_protect_new_functions_trg`)가 걸려 authenticated 실행 권한을 회수하므로 11d-2 장에서 `GRANT EXECUTE ... TO authenticated` 재부여(anon 불가). `blocks_blocked_idx (blocked_id, blocker_id)` 추가 |
 
 ---
 
@@ -174,8 +179,8 @@ Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에�
 | 요청 소개 보존기간 | 거절·취소·만료 즉시 삭제(승인 시 `met_context` 1줄만 관계 메모로 복사) |
 | 검색 노출 범위 | **2026-12-18 확정: 이름 검색은 기본 허용(opt-out), 본인이 끄면 `searchable=false`**(`set_searchable`). 핸들 검색은 항상. 예전 기본 비허용으로 되돌리려면 `v3_settings.search_name_policy='opt_in'` |
 | Archive 보존 동의 기본 | **미동의(false)** — 이름 검색 정책과 별개(Stage 4A.1에서도 기본 비허용 유지) |
-| 종결 요청 이력 보관 | `follow_request_history_days=90` (Stage 4A.1 — 정책 확정 전 설정값, 0=삭제 안 함) |
-| 차단 정책 | 모임 카드는 그대로 + 양방향 팔로우 즉시 삭제 + 양쪽 Archive 삭제 + 재요청 차단 + 차단 알림 없음 |
+| 종결 요청 이력 보관 | **`follow_request_history_days=90` 확정 (Stage 4A.2)** — 종료(`responded_at`, 없으면 `created_at`)부터 90일, 89일 유지, 0=삭제 안 함. `reject_retry_days=30` 유지·독립 |
+| 차단 정책 | **Stage 4A.2 최종 확정**: 모임 멤버십·카드 소유·인원 수는 유지하고, 차단 당사자(양방향)끼리는 모임 안에서도 상대 카드·민감정보 비노출(서버 RLS 강제, 차단 사실 미노출) + 양방향 팔로우 즉시 삭제 + 양쪽 Archive 삭제 + 재요청 차단 + 차단 알림 없음 |
 | 차단 시 개인 메모·그룹 | 지우지 않고 보존. Archive 목록·상세에서 제외. 차단 중 조회·삭제는 허용, 저장은 `not_followed`(Stage 3.1 테스트 고정) |
 | v3 프로필 알레르기 동의 | v2.4와 같은 2단계 유지 |
 | 탈퇴 시 인맥 데이터 | 내 명함·권한 즉시 삭제, 팔로워 메모는 이름만 남기고 삭제 |
@@ -199,3 +204,5 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 8. Stage 4A(짚희, mock) 통합 전 협의 6건 → `v3/STAGE4A-INTEGRATION.md` 에 보안·반영 결과 정리
 9. ~~픽희: Stage 4A.1 — 이름 검색 `opt-out` 전환 · 서버 검토 7건 · 호스트 브리지~~ → **완료**(2026-12-18 · `v3/STAGE4A1-INTEGRATION.md`, 호스트 25 checks 포함)
 10. 짚희: Stage 4A.1 프론트엔드(3메뉴 개편) → `v3/STAGE4A1-INTEGRATION.md` §1~§6 계약·호스트 브리지로 연결
+11. ~~픽희: Stage 4A.2 — 모임 내 차단 정책(RLS 헬퍼 3개 차단 강제·`gatheringBlockPolicy='hide_cards'`) · 요청 이력 90일 확정·경계 검증 · 통계 역추론 분석~~ → **완료**(2026-12-18 · `v3/STAGE4A2-INTEGRATION.md`, SQL 327 · 동시성 55 · 어댑터 45)
+12. 짚희: Stage 4A.2 — 모임 내 차단 문구·통계 보호(k-익명성·분모 표기)·`gatheringBlockPolicy='hide_cards'` 반영 → `v3/STAGE4A2-INTEGRATION.md` §7 체크리스트

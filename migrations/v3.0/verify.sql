@@ -167,3 +167,45 @@ select 'search_opt_out' as section,
 -- 기대: searchable_default = true, has_explicit_column = 1, migrated_at is not null,
 --       explicit_opt_out = 명시적으로 비공개를 고른 프로필 수, default_allowed = 기본값으로 이름이 허용된 프로필 수
 --       (이미 비공개(searchable=false)를 명시적으로 고른 기존 사용자의 설정은 전환 뒤에도 유지됩니다.)
+
+-- 18. 모임 내 차단 정책(Stage 4A.2) — v2.4 RLS 헬퍼 3개가 차단을 강제하는지 확인 ---------
+--   11d-2 장이 tastecard_can_read_card / tastecard_can_read_contact / tastecard_can_read_allergy 를
+--   같은 시그니처로 교체합니다. v2.4 단독 프로젝트(supabase_schema.sql 만 적용)는 영향 없음.
+with defs as (
+  select pg_get_functiondef('public.tastecard_can_read_card(uuid,uuid)'::regprocedure) as card_def,
+         pg_get_functiondef('public.tastecard_can_read_contact(uuid,uuid)'::regprocedure) as contact_def,
+         pg_get_functiondef('public.tastecard_can_read_allergy(uuid,uuid)'::regprocedure) as allergy_def
+)
+select 'gathering_block_helpers' as section,
+       (card_def like '%tastecard_v3_blocked%') as card_blocks,
+       (contact_def like '%tastecard_v3_blocked%') as contact_blocks,
+       (allergy_def like '%tastecard_v3_blocked%') as allergy_blocks,
+       has_function_privilege('authenticated', 'public.tastecard_can_read_card(uuid,uuid)', 'execute') as card_auth_can,
+       has_function_privilege('anon', 'public.tastecard_can_read_card(uuid,uuid)', 'execute') as card_anon_can,
+       has_function_privilege('authenticated', 'public.tastecard_can_read_contact(uuid,uuid)', 'execute') as contact_auth_can,
+       has_function_privilege('authenticated', 'public.tastecard_can_read_allergy(uuid,uuid)', 'execute') as allergy_auth_can,
+       (select count(*) from pg_indexes
+         where schemaname = 'public' and tablename = 'blocks' and indexname = 'blocks_blocked_idx') as blocks_blocked_idx
+  from defs;
+-- 기대: card_blocks/contact_blocks/allergy_blocks = true (v2.4 RLS 헬퍼 3개가 차단 판정을 강제)
+--       card_auth_can/contact_auth_can/allergy_auth_can = true · card_anon_can = false
+--       blocks_blocked_idx = 1 (양방향 차단 판정용 인덱스)
+--       적용되면 v3 프로젝트에서 cards · card_contact · card_allergy · cards_view · Realtime(cards) 모두
+--       차단 당사자(양방향)의 상대 행이 0행(오류 없음)으로 내려갑니다. 멤버십·카드 행·memberCount 는 그대로입니다.
+--       (차단 응답의 gatheringPolicy = 'hide_cards' · host.flags.gatheringBlockPolicy = 'hide_cards')
+
+-- 19. 요청 이력 보관 90일(Stage 4A.2 확정) — 설정·헬퍼·정리 함수 ---------------------------
+with defs as (
+  select pg_get_functiondef('public.tastecard_v3_prune_private_data(boolean,int)'::regprocedure) as prune_def
+)
+select 'request_history_90' as section,
+       (select value from public.v3_settings where key = 'follow_request_history_days') as history_days,
+       public.tastecard_v3_request_history_days() as helper_days,
+       (defs.prune_def like '%tastecard_v3_request_history_days%') as prune_uses_history_days,
+       (defs.prune_def like '%follow_request_intros%') as prune_sweeps_intros,
+       (defs.prune_def like '%disclosure_contact%') as prune_clears_disclosure
+  from defs;
+-- 기대: history_days = 90 · helper_days = 90 · prune_uses_history_days = true
+--       prune_sweeps_intros = true · prune_clears_disclosure = true
+--       (종결 요청은 responded_at, 없으면 created_at 기준 90일 경과 시 삭제 / 89일 유지 / pending 제외.
+--        소개·임시 공개는 보관 기간과 무관하게 종료 즉시 회수되고, 정리 함수가 잔여분도 다시 씻어냅니다.)

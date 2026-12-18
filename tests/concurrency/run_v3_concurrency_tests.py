@@ -287,6 +287,79 @@ def state(dsn, dbname, a, b):
     }
 
 
+# ------------------------------------------------------------
+# Stage 4A.2 — 모임 내 차단 동시성 준비
+# ------------------------------------------------------------
+G42C = "b4000000-0000-4000-8000-000000000042"
+G42C_USERS = (U1, U2, U3)
+
+
+def reset_blocks(dsn, dbname, users=G42C_USERS):
+    admin_exec(dsn, dbname,
+               "delete from public.blocks where blocker_id = any(%s::uuid[]) or blocked_id = any(%s::uuid[])",
+               (list(users), list(users)))
+
+
+def prepare_gathering_cards(dsn, dbname, gid=G42C, slug="s42conc", users=G42C_USERS):
+    """모임 1개 · 멤버 3명(모두 기본/연락처/알레르기 공유 동의) · 카드 3장 + 민감정보 3쌍."""
+    admin = connect(dsn, dbname, True)
+    cur = admin.cursor()
+    cur.execute("""
+        insert into public.gatherings (id, slug, title, owner_id, status, expires_at)
+        values (%s, %s, 'Stage42 동시성 모임', %s, 'active', now() + interval '30 days')
+        on conflict (id) do update set status = 'active', expires_at = excluded.expires_at
+    """, (gid, slug, users[0]))
+    for i, u in enumerate(users):
+        cur.execute("""
+            insert into public.gathering_members
+              (gathering_id, user_id, role, consent_shared, consent_contact,
+               allergy_collect_consent, allergy_share_consent, adult_confirmed, consented_at, joined_at)
+            values (%s, %s, %s, true, true, true, true, true, now(), now())
+            on conflict (gathering_id, user_id) do update
+              set consent_shared = true, consent_contact = true,
+                  allergy_collect_consent = true, allergy_share_consent = true
+        """, (gid, u, 'host' if i == 0 else 'guest'))
+        cur.execute("""
+            insert into public.cards (gathering_id, owner_id, name_ko, name_en, likes, avoids, role)
+            values (%s, %s, %s, %s, %s, %s, '기획')
+            on conflict (gathering_id, owner_id) do update set name_ko = excluded.name_ko
+        """, (gid, u, f"동시성{i + 1}", f"Conc{i + 1}", [f"비밀메뉴{i + 1}"], [f"고수{i + 1}"]))
+        cur.execute("""
+            insert into public.card_contact (card_id, gathering_id, owner_id, contact)
+            select id, gathering_id, owner_id, %s from public.cards
+             where gathering_id = %s and owner_id = %s
+            on conflict (card_id) do update set contact = excluded.contact
+        """, (f"010-4300-000{i + 1}", gid, u))
+        cur.execute("""
+            insert into public.card_allergy (card_id, gathering_id, owner_id, allergies, allergy_none)
+            select id, gathering_id, owner_id, %s, false from public.cards
+             where gathering_id = %s and owner_id = %s
+            on conflict (card_id) do update set allergies = excluded.allergies, allergy_none = false
+        """, ([f"알레르기{i + 1}"], gid, u))
+    cur.execute("delete from public.blocks where blocker_id = any(%s::uuid[]) or blocked_id = any(%s::uuid[])",
+                (list(users), list(users)))
+    admin.commit()
+    admin.close()
+
+
+def visible_owners(s, gid=G42C):
+    """authenticated 세션에서 RLS 를 통과해 보이는 모임 카드 주인 목록"""
+    s.cur.execute("select owner_id::text from public.cards where gathering_id=%s order by owner_id::text", (gid,))
+    return [r[0] for r in s.cur.fetchall()]
+
+
+def list_owners(dsn, dbname, uid, gid=G42C):
+    s = Session(dsn, dbname)
+    s.begin(uid)
+    owners = visible_owners(s, gid)
+    gl = s.rpc("tastecard_v3_list_gatherings", {})
+    s.commit()
+    s.close()
+    item = next((x for x in ((gl or {}).get("items") or []) if x.get("id") == gid), None)
+    return owners, item
+
+
+
 def main():
     r = Runner()
     dsn, srv = start_server()
@@ -878,6 +951,157 @@ def main():
                 unf2.get("archived") == "preserved" and row is not None
                 and row["card_status"] == "preserved" and row["has_card"] is True,
                 {"unfollow": unf2, "archive": row})
+
+        # ============================================================
+        r.section("4. 모임 조회 ↔ 차단 동시 실행 — 커밋 뒤 차단 상대 카드 비노출 · 멤버십·인원 유지 (Stage 4A.2)")
+        prepare_gathering_cards(dsn, dbname)
+        ow0, it0 = list_owners(dsn, dbname, U2)
+        r.check("4-0. 차단 전 U2 는 모임 카드 3장 · memberCount=3",
+                sorted(ow0) == sorted([U1, U2, U3]) and it0 is not None and it0.get("memberCount") == 3, (ow0, it0))
+
+        # (4a) 차단 진행 중(미커밋) 조회 → 커밋 뒤 새 트랜잭션 조회에서만 제외
+        reset_blocks(dsn, dbname)
+        ev = threading.Event()
+        out = {}
+
+        def block_hold_gathering():
+            s = Session(dsn, dbname)
+            s.begin(U1)
+            out["block"] = s.rpc("tastecard_v3_block_user", {"p_target": U2})
+            ev.set()
+            time.sleep(0.6)
+            s.commit()
+            s.close()
+            return "ok"
+
+        def read_during_then_after_block():
+            ev.wait(10)
+            s = Session(dsn, dbname)
+            s.begin(U2)
+            time.sleep(0.15)
+            out["during"] = visible_owners(s)          # 차단 커밋 전 스냅샷
+            s.commit()
+            s.close()
+            t0 = time.time()
+            seen = None
+            while time.time() - t0 < 8:                  # 차단 커밋 뒤 새 트랜잭션으로 다시 읽기
+                s2 = Session(dsn, dbname)
+                s2.begin(U2)
+                seen = visible_owners(s2)
+                s2.commit()
+                s2.close()
+                if len(seen) == 2:
+                    break
+                time.sleep(0.05)
+            out["after"] = seen
+            out["after_wait"] = time.time() - t0
+            return "ok"
+
+        res, errs = run_threads([block_hold_gathering, read_during_then_after_block])
+        r.check("4a. 두 세션 모두 오류 없이 끝난다(차단 ↔ 모임 카드 조회)",
+                not any(errs), [str(e)[:120] for e in errs if e])
+        r.check("4a. 차단 커밋 전 스냅샷에서는 3장이 그대로 보인다(커밋 전 효력 없음)",
+                sorted(out.get("during") or []) == sorted([U1, U2, U3]), out.get("during"))
+        r.check("4a. ★ 차단 커밋 뒤 U2 의 새 조회는 상대(U1) 카드를 0행으로 본다(양방향 비노출)",
+                sorted(out.get("after") or []) == sorted([U2, U3]), out.get("after"))
+        r.check("4a. 차단 응답에 gatheringPolicy='hide_cards' · notified=false",
+                (out.get("block") or {}).get("gatheringPolicy") == "hide_cards"
+                and (out.get("block") or {}).get("notified") is False, out.get("block"))
+        mem = fetch1(dsn, dbname, "select count(*) from public.gathering_members where gathering_id=%s", (G42C,))[0]
+        cds = fetch1(dsn, dbname, "select count(*) from public.cards where gathering_id=%s", (G42C,))[0]
+        ow_b2, it_b2 = list_owners(dsn, dbname, U2)
+        ow_a2, it_a2 = list_owners(dsn, dbname, U1)
+        r.check("4a. ★ 차단 커밋 뒤에도 멤버 3행·카드 3행 유지(자동 강제퇴장 없음)",
+                mem == 3 and cds == 3, (mem, cds))
+        r.check("4a. ★ 양쪽 모두 모임 목록에 남고 memberCount=3 (차단한 쪽·차단당한 쪽)",
+                it_b2 is not None and it_b2.get("memberCount") == 3
+                and it_a2 is not None and it_a2.get("memberCount") == 3, (it_a2, it_b2))
+        r.check("4a. 차단한 쪽 U1 도 상대(U2) 카드만 빠진 2장을 본다",
+                sorted(ow_a2) == sorted([U1, U3]) and sorted(ow_b2) == sorted([U2, U3]), (ow_a2, ow_b2))
+
+        # (4b) 차단 ↔ 모임 카드 조회 동시 20회 — 커밋 뒤 노출 위반 0
+        bad = 0
+        err_count = 0
+        deadlocks = 0
+        for _i in range(20):
+            reset_blocks(dsn, dbname)
+
+            def do_block():
+                s = Session(dsn, dbname)
+                s.begin(U1)
+                s.rpc("tastecard_v3_block_user", {"p_target": U2})
+                s.commit()
+                s.close()
+                return "ok"
+
+            def do_read():
+                s = Session(dsn, dbname)
+                s.begin(U2)
+                visible_owners(s)
+                s.commit()
+                s.close()
+                return "ok"
+
+            _, es = run_threads([do_block, do_read])
+            for e in es:
+                if e:
+                    err_count += 1
+                    if "deadlock" in str(e).lower():
+                        deadlocks += 1
+            seen = None
+            for _try in range(20):
+                s = Session(dsn, dbname)
+                s.begin(U2)
+                seen = visible_owners(s)
+                s.commit()
+                s.close()
+                if len(seen) == 2:
+                    break
+                time.sleep(0.05)
+            if sorted(seen or []) != sorted([U2, U3]):
+                bad += 1
+        r.check("4b. ★ 차단 ↔ 모임 카드 조회 동시 20회: 커밋 뒤 상대 카드 노출 위반 0회", bad == 0, bad)
+        r.check("4b. 동시 20회에서 오류·교착 0건", err_count == 0 and deadlocks == 0, (err_count, deadlocks))
+        mem2 = fetch1(dsn, dbname, "select count(*) from public.gathering_members where gathering_id=%s", (G42C,))[0]
+        cds2 = fetch1(dsn, dbname, "select count(*) from public.cards where gathering_id=%s", (G42C,))[0]
+        r.check("4b. 20회 뒤 멤버 3행·카드 3행 유지", mem2 == 3 and cds2 == 3, (mem2, cds2))
+
+        # (4c) 양방향 동시 차단 — 두 차단 모두 성립 · 서로의 카드 0행 · 교착 없음
+        reset_blocks(dsn, dbname)
+
+        def block_ab():
+            s = Session(dsn, dbname)
+            s.begin(U1)
+            s.rpc("tastecard_v3_block_user", {"p_target": U2})
+            s.commit()
+            s.close()
+            return "ok"
+
+        def block_ba():
+            s = Session(dsn, dbname)
+            s.begin(U2)
+            s.rpc("tastecard_v3_block_user", {"p_target": U1})
+            s.commit()
+            s.close()
+            return "ok"
+
+        _, errs = run_threads([block_ab, block_ba])
+        nb = fetch1(dsn, dbname, "select count(*) from public.blocks where (blocker_id=%s and blocked_id=%s) "
+                                  "or (blocker_id=%s and blocked_id=%s)", (U1, U2, U2, U1))[0]
+        ow_a3, it_a3 = list_owners(dsn, dbname, U1)
+        ow_b3, it_b3 = list_owners(dsn, dbname, U2)
+        ow_c3, _ = list_owners(dsn, dbname, U3)
+        r.check("4c. 양방향 동시 차단 모두 성립(blocks 2) · 오류·교착 없음",
+                not any(errs) and nb == 2, (nb, [str(e)[:100] for e in errs if e]))
+        r.check("4c. ★ 양방향 차단 뒤 서로의 카드 0행(각자 자기+C 2장만)",
+                sorted(ow_a3) == sorted([U1, U3]) and sorted(ow_b3) == sorted([U2, U3]), (ow_a3, ow_b3))
+        r.check("4c. 중립 C 는 여전히 3장 · 양쪽 memberCount=3 유지",
+                sorted(ow_c3) == sorted([U1, U2, U3])
+                and it_a3 is not None and it_a3.get("memberCount") == 3
+                and it_b3 is not None and it_b3.get("memberCount") == 3, (ow_c3, it_a3, it_b3))
+        mem3 = fetch1(dsn, dbname, "select count(*) from public.gathering_members where gathering_id=%s", (G42C,))[0]
+        r.check("4c. 양방향 차단 뒤 멤버 3행 유지", mem3 == 3, mem3)
+        reset_blocks(dsn, dbname)
 
     finally:
         try:

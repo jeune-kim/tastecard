@@ -268,6 +268,20 @@
     A.deep(x.calls[3][1], { p_cursor: 0, p_limit: 20 });
   });
 
+  t('blocks.add: 모임 내 차단 정책(gatheringPolicy=hide_cards) 응답을 그대로 전달한다 (Stage 4A.2)', async function (A, S) {
+    var x = mk(S, {
+      tastecard_v3_block_user: {
+        ok: true, blocked: true, endedFollows: 2, removedArchives: 2, cancelledRequests: 1,
+        notified: false, gatheringPolicy: 'hide_cards'
+      }
+    });
+    var b = await x.a.blocks.add('u2');
+    A.deep(x.calls[0][1], { p_target: 'u2' });
+    A.eq(b.blocked, true);
+    A.eq(b.notified, false);
+    A.eq(b.gatheringPolicy, 'hide_cards');
+  });
+
   t('archive.consent / setConsent 는 문구 버전을 받아 그대로 보낸다', async function (A, S) {
     var x = mk(S, {
       tastecard_v3_archive_consent_state: { allowArchive: false, policyVersion: '2026-12-v3.0' },
@@ -367,6 +381,35 @@
     A.deep(x.calls[0][1], { p_cursor: 0, p_limit: 10 });
     A.eq(out.items[0].role, 'host');
     A.eq(out.total, 1);
+  });
+
+  t('gatherings.list: memberCount 는 실제 인원수 그대로 · 카드·민감정보 키 없음 (Stage 4A.2)', async function (A, S) {
+    var x = mk(S, {
+      tastecard_v3_list_gatherings: {
+        items: [{
+          id: 'g1', slug: 'room1', title: '모임', status: 'active', role: 'guest',
+          memberCount: 3, createdAt: '2026-12-18T00:00:00Z', expiresAt: '2027-01-17T00:00:00Z',
+          lastActivityAt: '2026-12-18T00:00:00Z'
+        }],
+        nextCursor: null, total: 1
+      }
+    });
+    var out = await x.a.gatherings.list({});
+    var it = out.items[0];
+    // 차단해도 실제 인원수(memberCount)는 유지된다 — 어댑터가 값을 깎거나 바꾸지 않는다.
+    A.eq(it.memberCount, 3);
+    A.deep(Object.keys(it).sort(), ['createdAt', 'expiresAt', 'id', 'lastActivityAt', 'memberCount', 'role', 'slug', 'status', 'title']);
+    ['card', 'cards', 'contact', 'allergy', 'likes', 'avoids', 'blocked', 'hiddenCount'].forEach(function (k) {
+      A.ok(!(k in it));
+    });
+  });
+
+  t('gatherings.myCard: 내 모임 카드 사본은 RPC 그대로 넘긴다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_get_my_gathering_card: { ok: true, exists: true, gatheringId: 'g1', card: { nameKo: '김지현' } } });
+    var out = await x.a.gatherings.myCard('g1');
+    A.deep(x.calls[0][1], { p_gathering: 'g1' });
+    A.eq(out.exists, true);
+    A.eq(out.card.nameKo, '김지현');
   });
 
   t('subscribe: 실시간 통로가 없으면 아무 일도 하지 않는 해지 함수', function (A, S) {

@@ -3897,7 +3897,9 @@
      · host.joinGathering(초대 링크·코드·{slug, token}) / host.openJoinGathering() → 참여
      · host.navigate(mode, params) — '#' 로 시작하면 앱 경로, 아니면 v3 내부 화면 전환(이벤트/등록 함수)
      · host.on(name, cb) — 'gathering-opened' · 'gathering-created' · 'gathering-joined' · 'route' · 'navigate'
-     · host.flags — v3 기능 플래그(V3.enabled 등). 모임 내 차단 정책은 기존 유지(멤버십·인원 유지).
+     · host.flags — v3 기능 플래그(V3.enabled 등). 모임 내 차단 정책은 Stage 4A.2 확정:
+       'hide_cards' — 차단해도 멤버십·카드 소유·모임 인원수(memberCount)는 유지하고,
+       차단 당사자(양방향)끼리만 모임 카드·연락처·알레르기를 서버에서 비노출(차단 사실 미노출).
      ------------------------------------------------------------ */
   var v3Navigator = null;
   function hostError(code, message) {
@@ -3942,8 +3944,10 @@
       v3Enabled: v3.enabled === true,
       schemaExpect: v3.schemaExpect || null,
       searchPolicy: (v3.search && v3.search.policy) || null,
-      // 모임 내 차단 정책은 추가 결정 전까지 기존 동작 유지 — 차단해도 모임 카드·멤버십·인원 수 그대로
-      gatheringBlockPolicy: 'keep',
+      // Stage 4A.2 확정 모임 내 차단 정책: 차단해도 참여 자격·실제 인원수는 유지,
+      // 차단 당사자(양방향) 간에는 모임 카드·민감정보를 서버가 비노출한다(RLS).
+      // 값은 서버 tastecard_v3_block_user 응답의 gatheringPolicy 와 같다.
+      gatheringBlockPolicy: 'hide_cards',
       // v3.0 기능 플래그(결정 전까지 전부 닫힘)
       auth: (v3.auth && v3.auth.methods) || null,
       notify: v3.notify || null
@@ -3951,7 +3955,7 @@
   }
 
   var hostBridge = {
-    version: '4A.1',
+    version: '4A.2',
     get flags() { return hostFlags(); },
 
     /** 현재 앱 세션(익명/정식) — v3 UI 의 viewer 로 그대로 씁니다. */

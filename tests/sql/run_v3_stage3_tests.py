@@ -878,7 +878,7 @@ def main():
 
         # 차단 직후: 검색에서 양방향 제외 · people.get not_found
         new_rid = one_row(db.q("select id from public.follow_requests where requester_id=$1 and target_id=$2 and status='pending'", [S1, S2])).get("id")
-        # 모임 내 차단 정책은 추가 결정 전까지 기존 동작 유지(차단해도 모임 카드·멤버십·인원 수 그대로)
+        # Stage 4A.2 모임 내 차단 정책: 차단해도 멤버십·인원 수 유지, 카드만 비노출(§17 에서 상세 검증)
         g41 = "aaaa0000-0000-4000-8000-000000000041"
         db.as_owner()
         db.exec(f"""insert into public.gatherings (id, slug, title, owner_id, status)
@@ -890,7 +890,7 @@ def main():
         db.rpc("tastecard_v3_block_user", {"p_target": S2})
         gl = result(db.rpc("tastecard_v3_list_gatherings", {}))
         g_item = next((x for x in (gl.get("items") or []) if x.get("id") == g41), None)
-        r.check("16-1 ★ 차단해도 내 모임 목록·인원 수는 그대로다(모임 내 차단 정책 유지)",
+        r.check("16-1 ★ 차단해도 내 모임 목록·인원 수는 그대로다(모임 내 차단: 카드만 비노출·인원 유지)",
                 g_item is not None and g_item.get("memberCount") == 2, g_item)
         as_user(db, S2)
         r.check("16-1 차단당한 쪽 목록에도 그 모임이 남고 인원 수는 2 이다",
@@ -1213,6 +1213,376 @@ def main():
         r.check("16-6 설정 0 이면 종결 요청 이력은 삭제되지 않는다(보관)",
                 out_p2.get("requestHistoryDays") == 0 and kept0.get("n") == 1, (out_p2.get("requestHistoryDays"), kept0))
         db.exec("update public.v3_settings set value='90' where key='follow_request_history_days'")
+
+        # ============================================================
+        r.section("17. Stage 4A.2 — 모임 내 차단: 멤버십·인원 유지 · 개별 명함·민감정보 양방향 비노출 · 차단 사실 미노출")
+        G1 = "b1000000-0000-4000-8000-000000000001"   # 모임 방장 A
+        G2 = "b1000000-0000-4000-8000-000000000002"   # 참석자 B
+        G3 = "b1000000-0000-4000-8000-000000000003"   # 중립 참석자 C
+        mk_user(G1, "s42_host", "사방장")
+        mk_user(G2, "s42_guest", "사게스트")
+        mk_user(G3, "s42_neutral", "사중립")
+        G42 = "b2000000-0000-4000-8000-000000000042"
+        db.as_owner()
+        db.exec(f"""insert into public.gatherings (id, slug, title, owner_id, status)
+                    values ('{G42}', 's42room', 'Stage42 모임', '{G1}', 'active')
+                    on conflict (id) do nothing""")
+        db.exec(f"""insert into public.gathering_members
+                      (gathering_id, user_id, role, consent_shared, consent_contact,
+                       allergy_collect_consent, allergy_share_consent, adult_confirmed, consented_at)
+                    values ('{G42}', '{G1}', 'host', true, true, true, true, true, now()),
+                           ('{G42}', '{G2}', 'guest', true, true, true, true, true, now()),
+                           ('{G42}', '{G3}', 'guest', true, true, true, true, true, now())
+                    on conflict (gathering_id, user_id) do update
+                      set role = excluded.role, consent_shared = true, consent_contact = true,
+                          allergy_collect_consent = true, allergy_share_consent = true""")
+        db.exec(f"""insert into public.cards (gathering_id, owner_id, name_ko, name_en, likes, avoids, role)
+                    values ('{G42}', '{G1}', '사방장', 'HostA', array['프렌치','비밀메뉴A'], array['고수A'], '기획'),
+                           ('{G42}', '{G2}', '사게스트', 'GuestB', array['사시미','비밀메뉴B'], array['고수B'], '개발'),
+                           ('{G42}', '{G3}', '사중립', 'NeutralC', array['파스타','비밀메뉴C'], array['고수C'], '디자인')
+                    on conflict (gathering_id, owner_id) do nothing""")
+        db.exec(f"""insert into public.card_contact (card_id, gathering_id, owner_id, contact)
+                    select id, gathering_id, owner_id,
+                           case owner_id when '{G1}' then '010-4200-0001' when '{G2}' then '010-4200-0002' else '010-4200-0003' end
+                      from public.cards where gathering_id = '{G42}'
+                    on conflict (card_id) do update set contact = excluded.contact""")
+        db.exec(f"""insert into public.card_allergy (card_id, gathering_id, owner_id, allergies, allergy_none)
+                    select id, gathering_id, owner_id,
+                           case owner_id when '{G1}' then array['갑각류A'] when '{G2}' then array['땅콩B'] else array['유제품C'] end, false
+                      from public.cards where gathering_id = '{G42}'
+                    on conflict (card_id) do update set allergies = excluded.allergies, allergy_none = false""")
+        db.as_owner()
+        card_ids = {r["owner_id"]: r["id"] for r in (db.q("select id, owner_id from public.cards where gathering_id=$1", [G42]).get("rows") or [])}
+        r.check("17 준비: 모임 3명(멤버 3) · 카드 3 · 연락처 3 · 알레르기 3",
+                len(card_ids) == 3
+                and (one_row(db.q("select count(*) as n from public.gathering_members where gathering_id=$1", [G42])) or {}).get("n") == 3
+                and (one_row(db.q("select count(*) as n from public.card_contact where gathering_id=$1", [G42])) or {}).get("n") == 3
+                and (one_row(db.q("select count(*) as n from public.card_allergy where gathering_id=$1", [G42])) or {}).get("n") == 3, card_ids)
+
+        def owners_as(uid, source="cards"):
+            as_user(db, uid)
+            res = db.q(f"select owner_id from public.{source} where gathering_id=$1 order by owner_id", [G42])
+            return [x["owner_id"] for x in (res.get("rows") or [])], res
+
+        def count_as(uid, sql, params=None):
+            as_user(db, uid)
+            res = db.q(sql, params if params is not None else [G42])
+            return (one_row(res) or {}).get("n"), res
+
+        def helper_as(uid, owner):
+            as_user(db, uid)
+            res = db.q("select public.tastecard_can_read_card($1::uuid,$2::uuid) as card, "
+                       "public.tastecard_can_read_contact($1::uuid,$2::uuid) as contact, "
+                       "public.tastecard_can_read_allergy($1::uuid,$2::uuid) as allergy", [G42, owner])
+            return one_row(res), res
+
+        # ---- 차단 전: 세 사람 모두 서로의 카드·민감정보를 본다 ----
+        all3 = sorted([G1, G2, G3])
+        ow, res0 = owners_as(G1, "cards")
+        r.check("17 차단 전 방장 A 는 카드 3장을 본다", sorted(ow) == all3 and res0.get("ok") is True, ow)
+        ow, _ = owners_as(G1, "cards_view")
+        r.check("17 차단 전 cards_view 도 3장이다", sorted(ow) == all3, ow)
+        n, _ = count_as(G1, "select count(*) as n from public.card_contact where gathering_id=$1")
+        r.check("17 차단 전 연락처 3행", n == 3, n)
+        n, _ = count_as(G1, "select count(*) as n from public.card_allergy where gathering_id=$1")
+        r.check("17 차단 전 알레르기 3행", n == 3, n)
+        hp, _ = helper_as(G1, G2)
+        r.check("17 차단 전 RLS 헬퍼(card/contact/allergy) 모두 true",
+                hp.get("card") is True and hp.get("contact") is True and hp.get("allergy") is True, hp)
+
+        # ---- A 가 B 를 차단 ----
+        as_user(db, G1)
+        res = db.rpc("tastecard_v3_block_user", {"p_target": G2})
+        bout = result(res)
+        r.check("17 차단 응답에 모임 정책 gatheringPolicy='hide_cards' · notified=false",
+                bout.get("blocked") is True and bout.get("gatheringPolicy") == "hide_cards" and bout.get("notified") is False, bout)
+
+        # 차단한 쪽(A) — B 의 카드·민감정보만 빠지고 A·C 는 그대로
+        ow, res_a = owners_as(G1, "cards")
+        r.check("17 ★ 차단한 쪽 A 의 cards 조회는 A·C 2장만(오류 없이 B 만 0행 — 차단 사실 미노출)",
+                sorted(ow) == sorted([G1, G3]) and res_a.get("ok") is True, ow)
+        ow, _ = owners_as(G1, "cards_view")
+        r.check("17 차단한 쪽 A 의 cards_view 도 2장(B 카드 행 없음)", sorted(ow) == sorted([G1, G3]), ow)
+        n, _ = count_as(G1, "select count(*) as n from public.card_contact where gathering_id=$1")
+        r.check("17 차단한 쪽 A 의 연락처 조회 2행(B 연락처 비노출)", n == 2, n)
+        n, _ = count_as(G1, "select count(*) as n from public.card_allergy where gathering_id=$1")
+        r.check("17 차단한 쪽 A 의 알레르기 조회 2행(B 알레르기 비노출)", n == 2, n)
+        n, res_single = count_as(G1, "select count(*) as n from public.cards where id=$1", [card_ids[G2]])
+        r.check("17 차단한 쪽 A 가 B 카드를 단건 직접 조회하면 0행(=not_found) · 오류 없음",
+                n == 0 and res_single.get("ok") is True, (n, res_single.get("ok")))
+        hp, _ = helper_as(G1, G2)
+        r.check("17 차단한 쪽 A 의 B 판정 헬퍼 3개 모두 false",
+                hp.get("card") is False and hp.get("contact") is False and hp.get("allergy") is False, hp)
+        hp_self, _ = helper_as(G1, G1)
+        r.check("17 본인 카드 판정은 차단과 무관하게 true(자기 카드 유지)",
+                hp_self.get("card") is True and hp_self.get("contact") is True and hp_self.get("allergy") is True, hp_self)
+        hp_c, _ = helper_as(G1, G3)
+        r.check("17 중립 C 의 카드·민감정보는 차단한 쪽에도 그대로",
+                hp_c.get("card") is True and hp_c.get("contact") is True and hp_c.get("allergy") is True, hp_c)
+        as_user(db, G1)
+        txt = (one_row(db.q("select coalesce(string_agg(to_jsonb(cv)::text, '|'), '') as t from public.cards_view cv where gathering_id=$1", [G42])) or {}).get("t") or ""
+        r.check("17 ★ 차단한 쪽이 받은 cards_view 어디에도 B 의 취향·연락처·알레르기가 없다",
+                "비밀메뉴B" not in txt and "010-4200-0002" not in txt and "땅콩B" not in txt
+                and "비밀메뉴A" in txt and "유제품C" in txt, txt[:300])
+
+        # 차단당한 쪽(B) — A 의 카드·민감정보를 볼 수 없고 자기 카드·C 카드는 그대로
+        ow, res_b = owners_as(G2, "cards")
+        r.check("17 ★ 차단당한 쪽 B 의 cards 조회도 B·C 2장만(A 카드 비노출 · 오류 없음)",
+                sorted(ow) == sorted([G2, G3]) and res_b.get("ok") is True, ow)
+        ow, _ = owners_as(G2, "cards_view")
+        r.check("17 차단당한 쪽 B 의 cards_view 도 2장(A 카드 행 없음)", sorted(ow) == sorted([G2, G3]), ow)
+        n, _ = count_as(G2, "select count(*) as n from public.card_contact where gathering_id=$1")
+        r.check("17 차단당한 쪽 B 의 연락처 조회 2행(A 연락처 비노출)", n == 2, n)
+        n, _ = count_as(G2, "select count(*) as n from public.card_allergy where gathering_id=$1")
+        r.check("17 차단당한 쪽 B 의 알레르기 조회 2행(A 알레르기 비노출)", n == 2, n)
+        n, res_single_b = count_as(G2, "select count(*) as n from public.cards where id=$1", [card_ids[G1]])
+        r.check("17 차단당한 쪽 B 가 A 카드를 단건 직접 조회하면 0행 · 오류 없음",
+                n == 0 and res_single_b.get("ok") is True, (n, res_single_b.get("ok")))
+        hp, _ = helper_as(G2, G1)
+        r.check("17 차단당한 쪽 B 의 A 판정 헬퍼 3개 모두 false",
+                hp.get("card") is False and hp.get("contact") is False and hp.get("allergy") is False, hp)
+        hp_own, _ = helper_as(G2, G2)
+        r.check("17 차단당한 쪽 B 도 자기 카드·민감정보는 그대로 본다",
+                hp_own.get("card") is True and hp_own.get("contact") is True and hp_own.get("allergy") is True, hp_own)
+        as_user(db, G2)
+        txt_b = (one_row(db.q("select coalesce(string_agg(to_jsonb(cv)::text, '|'), '') as t from public.cards_view cv where gathering_id=$1", [G42])) or {}).get("t") or ""
+        r.check("17 ★ 차단당한 쪽 B 가 받은 응답 어디에도 A 의 취향·연락처·알레르기가 없다",
+                "비밀메뉴A" not in txt_b and "010-4200-0001" not in txt_b and "갑각류A" not in txt_b
+                and "비밀메뉴B" in txt_b and "유제품C" in txt_b, txt_b[:300])
+
+        # 중립 C — 차단 관계가 없으므로 세 사람 모두 그대로
+        ow, _ = owners_as(G3, "cards")
+        r.check("17 중립 C 는 여전히 카드 3장을 본다(차단은 당사자끼리만)", sorted(ow) == all3, ow)
+        n, _ = count_as(G3, "select count(*) as n from public.card_contact where gathering_id=$1")
+        r.check("17 중립 C 의 연락처 조회 3행", n == 3, n)
+        n, _ = count_as(G3, "select count(*) as n from public.card_allergy where gathering_id=$1")
+        r.check("17 중립 C 의 알레르기 조회 3행", n == 3, n)
+        hpc1, _ = helper_as(G3, G1)
+        hpc2, _ = helper_as(G3, G2)
+        r.check("17 중립 C 의 A·B 판정 헬퍼 모두 true",
+                hpc1.get("card") is True and hpc2.get("card") is True
+                and hpc1.get("contact") is True and hpc2.get("allergy") is True, (hpc1, hpc2))
+
+        # 멤버십·카드 소유·실제 인원수 유지(자동 강제퇴장 없음)
+        db.as_owner()
+        n_mem = (one_row(db.q("select count(*) as n from public.gathering_members where gathering_id=$1", [G42])) or {}).get("n")
+        n_cards = (one_row(db.q("select count(*) as n from public.cards where gathering_id=$1", [G42])) or {}).get("n")
+        n_bcard = (one_row(db.q("select count(*) as n from public.cards where gathering_id=$1 and owner_id=$2", [G42, G2])) or {}).get("n")
+        r.check("17 ★ 차단해도 멤버십 3행·카드 3장·B 카드 행이 그대로다(자동 퇴장·카드 삭제 없음)",
+                n_mem == 3 and n_cards == 3 and n_bcard == 1, (n_mem, n_cards, n_bcard))
+        as_user(db, G1)  # 방장은 멤버 목록을 본다
+        n_host_mem, _ = count_as(G1, "select count(*) as n from public.gathering_members where gathering_id=$1")
+        r.check("17 방장 A 의 gathering_members 조회 3행 유지", n_host_mem == 3, n_host_mem)
+
+        def gathering_item(uid):
+            as_user(db, uid)
+            gl = result(db.rpc("tastecard_v3_list_gatherings", {}))
+            return next((x for x in (gl.get("items") or []) if x.get("id") == G42), None), gl
+
+        gi_a, gl_a = gathering_item(G1)
+        r.check("17 ★ 차단한 쪽 A 의 모임 목록 항목·memberCount=3 유지",
+                gi_a is not None and gi_a.get("memberCount") == 3 and gi_a.get("role") == "host", gi_a)
+        gi_b, gl_b = gathering_item(G2)
+        r.check("17 ★ 차단당한 쪽 B 의 모임 목록에도 남고 memberCount=3",
+                gi_b is not None and gi_b.get("memberCount") == 3 and gi_b.get("role") == "guest", gi_b)
+        r.check("17 모임 목록 DTO 에 카드·연락처·알레르기·차단 표시 키가 없다(차단 사실 미노출)",
+                set((gi_a or {}).keys()) == {"id", "slug", "title", "status", "role", "memberCount", "createdAt", "expiresAt", "lastActivityAt"}
+                and "사게스트" not in json.dumps(gl_a, ensure_ascii=False)
+                and "blocked" not in (gi_a or {}) and "blocked" not in (gi_b or {}), list((gi_a or {}).keys()))
+        as_user(db, G2)
+        my_gc = result(db.rpc("tastecard_v3_get_my_gathering_card", {"p_gathering": G42}))
+        r.check("17 차단당한 쪽 B 도 자기 모임 카드 사본(get_my_gathering_card)은 그대로 읽는다",
+                my_gc.get("exists") is True and (my_gc.get("card") or {}).get("nameKo") == "사게스트", my_gc.get("exists"))
+        as_user(db, G1)
+        my_gc_a = result(db.rpc("tastecard_v3_get_my_gathering_card", {"p_gathering": G42}))
+        r.check("17 차단한 쪽 A 도 자기 모임 카드 사본은 그대로 읽는다",
+                my_gc_a.get("exists") is True and (my_gc_a.get("card") or {}).get("nameKo") == "사방장", my_gc_a.get("exists"))
+
+        # lastActivityAt — 차단 상대의 카드 갱신 시각은 반영하지 않는다
+        db.as_owner()
+        db.exec(f"update public.gatherings set updated_at = '2020-01-01T00:00:00Z' where id = '{G42}'")
+        db.exec(f"update public.gathering_members set joined_at = '2020-01-01T00:00:00Z' where gathering_id = '{G42}'")
+        db.exec(f"update public.cards set updated_at = '2020-01-01T00:00:00Z' where gathering_id = '{G42}'")
+        db.exec(f"update public.cards set updated_at = '2030-01-01T00:00:00Z' where gathering_id = '{G42}' and owner_id = '{G2}'")
+        gi_a2, _ = gathering_item(G1)
+        gi_c2, _ = gathering_item(G3)
+        gi_b2, _ = gathering_item(G2)
+        r.check("17 ★ 차단한 쪽 A 의 lastActivityAt 에는 차단 상대 B 의 카드 갱신 시각이 반영되지 않는다",
+                str(gi_a2.get("lastActivityAt", "")).startswith("2020-01-01"), gi_a2.get("lastActivityAt"))
+        r.check("17 중립 C 의 lastActivityAt 에는 B 카드 갱신(2030)이 그대로 반영된다",
+                str(gi_c2.get("lastActivityAt", "")).startswith("2030-01-01"), gi_c2.get("lastActivityAt"))
+        r.check("17 차단당한 쪽 B 는 자기 카드 갱신 시각을 lastActivityAt 에서 본다",
+                str(gi_b2.get("lastActivityAt", "")).startswith("2030-01-01"), gi_b2.get("lastActivityAt"))
+
+        # ---- 차단 해제하면 원래대로 ----
+        as_user(db, G1)
+        db.rpc("tastecard_v3_unblock_user", {"p_target": G2})
+        ow, _ = owners_as(G1, "cards")
+        r.check("17 차단 해제 뒤 A 는 다시 카드 3장을 본다", sorted(ow) == all3, ow)
+        n, _ = count_as(G1, "select count(*) as n from public.card_contact where gathering_id=$1")
+        r.check("17 차단 해제 뒤 A 의 연락처 조회 3행", n == 3, n)
+        hp, _ = helper_as(G1, G2)
+        r.check("17 차단 해제 뒤 헬퍼 3개 다시 true",
+                hp.get("card") is True and hp.get("contact") is True and hp.get("allergy") is True, hp)
+
+        # ---- 반대 방향: B 가 A 를 차단해도 같은 규칙(양방향 대칭) ----
+        as_user(db, G2)
+        db.rpc("tastecard_v3_block_user", {"p_target": G1})
+        ow_a, _ = owners_as(G1, "cards")
+        ow_b, _ = owners_as(G2, "cards")
+        r.check("17 ★ B 가 A 를 차단해도 A·B 양쪽 모두 상대 카드가 0행(양방향 대칭)",
+                sorted(ow_a) == sorted([G1, G3]) and sorted(ow_b) == sorted([G2, G3]), (ow_a, ow_b))
+        ow_c, _ = owners_as(G3, "cards")
+        r.check("17 반대 방향 차단에서도 중립 C 는 카드 3장", sorted(ow_c) == all3, ow_c)
+        gi_a3, _ = gathering_item(G1)
+        r.check("17 반대 방향 차단에서도 A 의 모임·memberCount=3 유지",
+                gi_a3 is not None and gi_a3.get("memberCount") == 3, gi_a3)
+        as_user(db, G2)
+        db.rpc("tastecard_v3_unblock_user", {"p_target": G1})
+
+        # ---- 서버 측 강제 증빙(정적) — 헬퍼 교체·권한·인덱스 ----
+        db.as_owner()
+        for fn in ("tastecard_can_read_card", "tastecard_can_read_contact", "tastecard_can_read_allergy"):
+            d = one_row(db.q("select pg_get_functiondef($1::regprocedure) as def", [f"public.{fn}(uuid,uuid)"]))
+            r.check(f"17 {fn} 본문이 차단 판정(tastecard_v3_blocked)을 강제한다",
+                    d and "tastecard_v3_blocked" in (d.get("def") or ""), (d or {}).get("def", "")[:120])
+            g = one_row(db.q("select has_function_privilege('authenticated', $1::regprocedure, 'execute') as auth_ok, "
+                             "has_function_privilege('anon', $1::regprocedure, 'execute') as anon_ok", [f"public.{fn}(uuid,uuid)"]))
+            r.check(f"17 {fn} 권한: authenticated 만 실행 가능(anon 불가)",
+                    g and g.get("auth_ok") is True and g.get("anon_ok") is False, g)
+        idx = one_row(db.q("select indexname from pg_indexes where schemaname='public' and tablename='blocks' and indexname='blocks_blocked_idx'"))
+        r.check("17 blocks_blocked_idx 인덱스가 있다(양방향 차단 판정용)", idx is not None, idx)
+
+        # ============================================================
+        r.section("18. Stage 4A.2 — 요청 이력 90일 보관: 89일 유지 · 90일 경과 정리 · 즉시 삭제 재확인 · 30일 재요청")
+        H1 = "b3000000-0000-4000-8000-000000000001"
+        H2 = "b3000000-0000-4000-8000-000000000002"
+        H3 = "b3000000-0000-4000-8000-000000000003"
+        mk_user(H1, "s42_hist1", "사이력일")
+        mk_user(H2, "s42_hist2", "사이력이")
+        mk_user(H3, "s42_hist3", "사이력삼")
+        for hu, hcontact, hallergy in ((H1, "010-4242-0001", "우유"), (H2, "010-4242-0002", "메밀")):
+            as_user(db, hu)
+            res = db.rpc("tastecard_v3_set_profile_sensitive", {
+                "p_contact": hcontact, "p_allergies": [hallergy], "p_allergy_status": "listed",
+                "p_allergy_collect_consent": True, "p_policy_version": "2026-12-v2.4"})
+            r.check("18 준비: 민감정보 저장", result(res).get("ok") is True, result(res))
+
+        db.as_owner()
+        r.check("18 follow_request_history_days = 90 (확정)",
+                str((one_row(db.q("select value from public.v3_settings where key='follow_request_history_days'")) or {}).get("value")) == "90", None)
+        r.check("18 헬퍼가 90 을 돌려준다", str((one_row(db.q("select public.tastecard_v3_request_history_days() as d")) or {}).get("d")) == "90", None)
+        r.check("18 reject_retry_days = 30 유지 · 헬퍼 30",
+                str((one_row(db.q("select value from public.v3_settings where key='reject_retry_days'")) or {}).get("value")) == "30"
+                and str((one_row(db.q("select public.tastecard_v3_reject_retry_days() as d")) or {}).get("d")) == "30", None)
+
+        # 앞 구간의 오래된 종결 요청 정리(기준선)
+        db.as_service()
+        db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": False})
+        base_dry = result(db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": True}))
+        r.check("18 기준선: 정리 직후 오래된 종결 요청은 0건",
+                (base_dry.get("oldTerminalRequests") or 0) == 0 and base_dry.get("requestHistoryDays") == 90, base_dry)
+
+        # 픽스처 — 종결 요청 5종(직접 삽입, 소개 행 포함)
+        def ins_request(req, tgt, status, created_expr, responded_expr, with_intro=False):
+            db.as_owner()
+            sql = (f"insert into public.follow_requests "
+                   f"(requester_id, target_id, status, disclosure_contact, disclosure_allergy, created_at, responded_at, expires_at) "
+                   f"values ($1, $2, $3, $4, $5, {created_expr}, {responded_expr}, {'now() + interval \'10 days\'' if status == 'pending' else 'null'}) "
+                   f"returning id")
+            q = db.q(sql, [req, tgt, status, with_intro, with_intro])
+            rid = (one_row(q) or {}).get("id")
+            if with_intro and rid:
+                db.exec(f"insert into public.follow_request_intros (request_id, intro) values ('{rid}', '이력 보존 소개')")
+            return rid
+
+        r89 = ins_request(H1, H2, "rejected", "now() - interval '120 days'", "now() - interval '89 days'", True)
+        r90 = ins_request(H2, H1, "cancelled", "now() - interval '100 days'", "now() - interval '90 days' - interval '2 minutes'", True)
+        r90null = ins_request(H1, H3, "cancelled", "now() - interval '91 days'", "null", True)
+        rpend = ins_request(H3, H2, "pending", "now() - interval '120 days'", "null")
+        r30 = ins_request(H3, H1, "rejected", "now() - interval '40 days'", "now() - interval '30 days'", True)
+        r.check("18 픽스처 5건 생성", all([r89, r90, r90null, rpend, r30]), (r89, r90, r90null, rpend, r30))
+
+        db.as_service()
+        dry = result(db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": True}))
+        r.check("18 dry-run: oldTerminalRequests=2 (90일 경과 2건) · pending 은 세지 않는다 · requestHistoryDays=90",
+                dry.get("oldTerminalRequests") == 2 and dry.get("requestHistoryDays") == 90, dry)
+        out18 = result(db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": False}))
+        r.check("18 실행: oldTerminalRequests=2", out18.get("oldTerminalRequests") == 2, out18)
+        db.as_owner()
+        def req_exists(rid):
+            return (one_row(db.q("select count(*) as n from public.follow_requests where id=$1", [rid])) or {}).get("n")
+        r.check("18 ★ 89일 된 종결 요청은 유지된다(created_at 120일 전이어도 responded_at 기준)", req_exists(r89) == 1, req_exists(r89))
+        r.check("18 ★ 90일 경과(90일+2분) 종결 요청은 정리된다", req_exists(r90) == 0, req_exists(r90))
+        r.check("18 responded_at 이 없는 종결 요청은 created_at 기준으로 정리된다(91일)", req_exists(r90null) == 0, req_exists(r90null))
+        r.check("18 pending 요청은 created_at 이 120일 전이어도 이력 정리 대상이 아니다", req_exists(rpend) == 1, req_exists(rpend))
+        r.check("18 30일 된 종결 요청은 유지된다", req_exists(r30) == 1, req_exists(r30))
+        r.check("18 정리된 요청의 소개 행도 사라졌다(CASCADE)",
+                (one_row(db.q("select count(*) as n from public.follow_request_intros where request_id=$1", [r90])) or {}).get("n") == 0, None)
+        r.check("18 유지된 89일 요청의 이력(소개·임시 공개)은 남지 않는다(종료 즉시 회수 — 보관 기간과 무관)",
+                (one_row(db.q("select count(*) as n from public.follow_request_intros where request_id=$1", [r89])) or {}).get("n") == 0
+                and (one_row(db.q("select disclosure_contact, disclosure_allergy from public.follow_requests where id=$1", [r89])) or {}).get("disclosure_contact") is False
+                and (one_row(db.q("select disclosure_contact, disclosure_allergy from public.follow_requests where id=$1", [r89])) or {}).get("disclosure_allergy") is False,
+                None)
+        r.check("18 dry-run 이 종결 요청의 잔여 임시 공개 수(terminalRequestDisclosures)를 센다(4)",
+                dry.get("terminalRequestDisclosures") == 4, dry)
+
+        # 경계 재확인 — 89일 23시간 유지 / 90일 1초 경과 정리
+        db.exec(f"update public.follow_requests set responded_at = now() - interval '89 days' - interval '23 hours' where id = '{r30}'")
+        db.as_service()
+        o1 = result(db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": False}))
+        db.as_owner()
+        r.check("18 ★ 89일 23시간 경과 종결 요청은 유지(경계)", o1.get("oldTerminalRequests") == 0 and req_exists(r30) == 1,
+                (o1.get("oldTerminalRequests"), req_exists(r30)))
+        db.exec(f"update public.follow_requests set responded_at = now() - interval '90 days' - interval '1 second' where id = '{r30}'")
+        db.as_service()
+        o2 = result(db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": False}))
+        db.as_owner()
+        r.check("18 ★ 90일 1초 경과 종결 요청은 정리(경계)", o2.get("oldTerminalRequests") == 1 and req_exists(r30) == 0,
+                (o2.get("oldTerminalRequests"), req_exists(r30)))
+
+        # 30일 재요청 제한과 충돌 없음 — 89일 된 거절 이력은 남아 있지만 재요청은 이미 가능(30일 경과)
+        as_user(db, H1)
+        res = db.rpc("tastecard_v3_send_follow_request", {"p_target": H2})
+        r.check("18 ★ 89일 보관 중인 거절 이력이 재요청을 막지 않는다(30일 재요청 제한과 독립)",
+                result(res).get("status") == "pending", (err_hint(res), result(res).get("status")))
+        new_pend = result(res).get("id")
+        if new_pend:
+            db.rpc("tastecard_v3_cancel_follow_request", {"p_request": new_pend})
+        # 29일 된 거절은 여전히 retry_later (30일 제한 유지)
+        db.as_owner()
+        r29 = ins_request(H3, H1, "rejected", "now() - interval '41 days'", "now() - interval '29 days'")
+        as_user(db, H3)
+        res = db.rpc("tastecard_v3_send_follow_request", {"p_target": H1})
+        r.check("18 29일 전 거절 이력은 여전히 retry_later 를 돌려준다(30일 제한 유지)",
+                err_hint(res) == "retry_later", err_hint(res))
+
+        # 즉시 삭제 재확인 — 승인/거절/취소/만료/차단 시 종료 즉시 소개·임시 공개 회수(이력 행은 90일 보관)
+        as_user(db, H2)
+        res = db.rpc("tastecard_v3_send_follow_request", {
+            "p_target": H3, "p_intro": {"company": "SDI", "greeting": "안녕하세요"},
+            "p_disclosure_contact": True, "p_disclosure_allergy": True})
+        imm_id = result(res).get("id")
+        db.as_owner()
+        pre = one_row(db.q("select disclosure_contact, disclosure_allergy from public.follow_requests where id=$1", [imm_id]))
+        pre_intro = (one_row(db.q("select count(*) as n from public.follow_request_intros where request_id=$1", [imm_id])) or {}).get("n")
+        r.check("18 준비: 대기 요청에 소개 1행 · 임시 공개 2개",
+                pre and pre.get("disclosure_contact") is True and pre.get("disclosure_allergy") is True and pre_intro == 1, (pre, pre_intro))
+        as_user(db, H3)
+        rj = result(db.rpc("tastecard_v3_reject_follow_request", {"p_request": imm_id}))
+        db.as_owner()
+        post = one_row(db.q("select status, disclosure_contact, disclosure_allergy from public.follow_requests where id=$1", [imm_id]))
+        post_intro = (one_row(db.q("select count(*) as n from public.follow_request_intros where request_id=$1", [imm_id])) or {}).get("n")
+        r.check("18 ★ 거절 즉시 임시 공개 회수 · 소개 삭제 · 응답 DTO 에 intro 없음(이력 행은 유지)",
+                rj.get("status") == "rejected" and "intro" not in rj
+                and post.get("disclosure_contact") is False and post.get("disclosure_allergy") is False
+                and post_intro == 0 and post.get("status") == "rejected", (rj.get("status"), post, post_intro))
+        db.exec(f"update public.follow_requests set responded_at = now() - interval '91 days' where id = '{imm_id}'")
+        db.as_service()
+        o3 = result(db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": False}))
+        db.as_owner()
+        r.check("18 91일 된 종결 요청(즉시 정리된 건)은 이력 정리 때 삭제된다",
+                o3.get("oldTerminalRequests") == 1 and req_exists(imm_id) == 0, (o3.get("oldTerminalRequests"), req_exists(imm_id)))
 
         db.as_owner()
         r.check("Stage 3 구간에 페이지 오류가 없다", True)

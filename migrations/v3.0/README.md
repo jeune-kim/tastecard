@@ -1,4 +1,4 @@
-# TasteCard v3.0 — 마이그레이션 (Phase 1 + Stage 3 + Stage 4A.1)
+# TasteCard v3.0 — 마이그레이션 (Phase 1 + Stage 3 + Stage 4A.1 + Stage 4A.2)
 
 - 대상: **v3 전용 Supabase 프로젝트**(예: `tastecard-seoul-v3`, `ap-northeast-2`)
 - 파일: `v3/schema_v3.sql` (Phase 1 + Stage 3 가 한 파일에 누적, 재실행 멱등)
@@ -35,8 +35,10 @@
 | `v3_settings.search_name_policy` | `opt_out` (2026-12-18 확정 — 이름 검색 기본 허용) |
 | `v3_settings.follow_request_ttl_days` | `30` |
 | `v3_settings.reject_retry_days` | `30` (거절 뒤 재요청 대기 — Stage 4A 확정) |
-| `v3_settings.follow_request_history_days` | `90` (종결된 요청 이력 보관 일수 — Stage 4A.1, `0` = 삭제 안 함) |
+| `v3_settings.follow_request_history_days` | `90` (종결된 요청 이력 보관 일수 — Stage 4A.2 **확정**. `0` = 삭제 안 함) |
 | `profile_cards.searchable` 기본값 | `true` · `searchable_explicit` 컬럼 · `search_opt_out_migrated` 마커 (verify §17) |
+| 모임 내 차단 RLS (verify §18) | v2.4 RLS 헬퍼 3개(`tastecard_can_read_card/contact/allergy`)가 `tastecard_v3_blocked` 를 강제 · authenticated 실행 가능 · `blocks_blocked_idx` 존재 |
+| 요청 이력 90일 (verify §19) | `follow_request_history_days=90` · `prune_private_data` 가 `tastecard_v3_request_history_days` 를 읽어 종결 요청 정리 · 잔여 소개/임시 공개 정리 |
 | 테이블 수 · RLS | `16` · `16` |
 | 함수 권한 감사 `ok` | `true` |
 | anon 실행 가능 v3 함수 | `tastecard_v3_begin_recovery`, `tastecard_v3_redeem_recovery_ticket` 2개 |
@@ -79,6 +81,19 @@
 - RLS 는 그대로 적용됩니다. 구독은 로그인한 사용자 토큰으로 하고, payload 는 id·동작만 받아 재조회합니다
   (`v3/STAGE3-INTEGRATION.md` §7).
 
+## 1-2. 모임 내 차단 정책 (Stage 4A.2, 2026-12-18 확정)
+
+- **정책**: 차단해도 모임 참여 자격(`gathering_members`)·카드 소유(`cards`)·실제 인원수(`memberCount`)는 유지(자동 강제퇴장 없음).
+  다만 모임 안에서도 차단 당사자(양방향)끼리는 상대의 개별 명함과 민감정보(연락처·알레르기)를 볼 수 없습니다(차단 사실은 알리지 않음 — 오류 없이 0행).
+- **구현 위치**: `v3/schema_v3.sql` **11d-2 장**이 v2.4 RLS 정책이 부르는 헬퍼 3개를 **같은 시그니처로 교체**합니다(같은 파일을 다시 실행하는 것만으로 적용, 멱등).
+  - 대상: `tastecard_can_read_card(uuid,uuid)` · `tastecard_can_read_contact(uuid,uuid)` · `tastecard_can_read_allergy(uuid,uuid)`
+  - 영향 경로: `cards` · `card_contact` · `card_allergy` · `cards_view`(security_invoker) · Realtime `cards` publication(RLS 로 행 필터). SECURITY INVOKER 읽기는 모두 이 헬퍼를 거칩니다.
+  - 부가: `blocks_blocked_idx`(양방향 차단 판정용) · `tastecard_v3_list_gatherings.lastActivityAt` 에서 차단 상대 카드 갱신 시각 제외 · `tastecard_v3_block_user` 응답에 `gatheringPolicy:'hide_cards'` 추가.
+  - **v2.4 단독 프로젝트(`tastecard-seoul`)는 이 교체와 무관합니다** — `supabase_schema.sql` 파일은 수정하지 않았고, v3 프로젝트(같은 DB 에 v2.4 + v3 스키마)에서만 강제됩니다.
+  - 권한 주의: v2.4 의 이벤트 트리거(`tastecard_protect_new_functions_trg`)가 `CREATE OR REPLACE` 에도 걸려 authenticated 실행 권한을 회수하므로, 11d-2 장 끝에서 다시 `GRANT EXECUTE ... TO authenticated` 합니다(안 하면 RLS 평가가 permission denied). 적용 후 `verify.sql` §18 로 확인합니다.
+- **요청 이력·임시 공개**: `follow_request_history_days=90` 확정. 종결 요청은 `responded_at`(없으면 `created_at`) 기준 90일 경과 시 `prune_private_data` 가 삭제하고 89일은 유지합니다. 소개(`follow_request_intros`)·임시 공개(`disclosure_contact/allergy`)는 보관 기간과 무관하게 종료 즉시 회수되며, 정리 함수가 잔여분(종결 요청의 소개 행·임시 공개 플래그)도 다시 씩어냅니다(`terminalRequestDisclosures` 추가). `reject_retry_days=30` 은 그대로입니다(90일 이력 보관과 독립).
+- 자세한 계약·통계 역추론 분석·짚희 Stage 4A.2 체크리스트는 [`v3/STAGE4A2-INTEGRATION.md`](../../v3/STAGE4A2-INTEGRATION.md).
+
 ## 2. 되돌리기(롤백)
 
 `v3/schema_v3.sql` 12장의 DROP 순서(자식 → 부모)를 그대로 실행합니다.
@@ -93,7 +108,7 @@ v3 테이블만 지우면 되고 **v2.4 데이터에는 영향이 없습니다.*
 | `search_name_policy` | `opt_out` | **2026-12-18 확정: 이름 검색 기본 허용(opt-out).** 사용자는 `set_searchable(false)` 로 본인만 끌 수 있습니다. 예전처럼 기본 비허용으로 되돌리려면 `value='opt_in'` 으로 바꿉니다(개별 선택은 `profile_cards.searchable`). |
 | `follow_request_ttl_days` | `30` | `0` 이면 자동 만료를 끕니다(권장하지 않음) |
 | `reject_retry_days` | `30` | 거절된 요청의 재요청 대기 일수(Stage 4A 확정). `0` 이면 제한 없음 |
-| `follow_request_history_days` | `90` | 종결된(accepted/rejected/cancelled/expired) 요청 이력 보관 일수(Stage 4A.1 — 정책 확정 전 설정값). `prune_private_data` 가 이 값을 읽어 `responded_at`(없으면 `created_at`) 기준으로 지웁니다. `0` 이면 자동 삭제 안 함(보관). `prune_private_data` 의 `p_audit_days` 와 달리 SQL 재실행으로 함수를 고치지 않고 이 값만 바꾸면 됩니다. |
+| `follow_request_history_days` | `90` | 종결된(accepted/rejected/cancelled/expired) 요청 이력 보관 일수 — **Stage 4A.2 확정: 90일**. `prune_private_data` 가 이 값을 읽어 `responded_at`(없으면 `created_at`) 기준으로 지웁니다. `0` 이면 자동 삭제 안 함(보관). `prune_private_data` 의 `p_audit_days` 와 달리 SQL 재실행으로 함수를 고치지 않고 이 값만 바꾸면 됩니다. |
 | `consent_version` | `2026-12-v2.4` | 동의·처리방침 문구를 바꾸면 올립니다 → 기존 사용자는 **재동의** 필요 |
 | `archive_policy_version` | `2026-12-v3.0` | Archive 안내 문구를 바꾸면 올립니다 → 기존 동의자는 재동의 필요 |
 
@@ -135,6 +150,12 @@ select cron.schedule('tc3-cleanup-anon', '17 19 * * *',
 
 ## 5. GA 시점에 v2.4 쪽에서 할 일 (v3 프로젝트에서는 이미 반영)
 
+- **모임 내 차단 헬퍼 교체(Stage 4A.2)** — `tastecard_can_read_card/contact/allergy` 3개는 v3 이 프로젝트에서 동작 중에만
+  
+  `schema_v3.sql` 11d-2 장으로 덮어씁니다. `supabase_schema.sql` 파일 자체는 손대지 않았습니다.
+  v2.4 단독 프로젝트에는 차단(v3 `blocks`) 개념이 없으므로 GA 에서 v2.4 파일로 합칠 때는
+  `blocks` 테이블 존재를 전제하는 이 교체를 **v3 스키마 쪽에 두는 것이 안전합니다**(또는 v3 통합 후 `main` 병합 시 함께 판단).
+
 - `tastecard_cleanup_orphan_anon_users()` 본문에 v3 보호 조건 **10개**(`NOT EXISTS`) 추가
   (`archive_entries`·`archive_consents` 포함). v3 프로젝트에서는 같은 조건을 가진
   `tastecard_v3_cleanup_orphan_anon_users()` 가 대신합니다.
@@ -148,12 +169,12 @@ select cron.schedule('tc3-cleanup-anon', '17 19 * * *',
 ```bash
 python3 -m http.server 8811 &
 python3 tests/sql/run_v3_sql_tests.py          # 199 checks (Phase 1 + Stage 3/4A/4A.1 정책 · Realtime publication · 스키마 버전 · §15 보호 조건 · opt-out 마이그레이션)
-python3 tests/sql/run_v3_stage3_tests.py       # 249 checks (Archive·Block·메모/그룹·검색·모임·만료·차단 중 메모·재요청 대기 + Stage 4A.1 §16)
-python3 tests/v3/adapter_browser.py            #  42 checks (store-v3.js 계약 + auth OTP 위임, Chromium)
-python3 tests/v3/host_bridge_browser.py        #  25 checks (TasteCardHost 호스트 브리지 — 모임 생성·참여·열기, Chromium)
-node --test tests/v3/adapter.test.mjs          #  같은 42 케이스를 Node 에서
+python3 tests/sql/run_v3_stage3_tests.py       # 327 checks (Archive·Block·메모/그룹·검색·모임·만료 + Stage 4A.1 §16 + Stage 4A.2 §17 모임 내 차단·§18 요청 이력 90일)
+python3 tests/v3/adapter_browser.py            #  45 checks (store-v3.js 계약 + Stage 4A.2 어댑터 3건, Chromium)
+python3 tests/v3/host_bridge_browser.py        #  25 checks (TasteCardHost · flags.gatheringBlockPolicy='hide_cards', Chromium)
+node --test tests/v3/adapter.test.mjs          #  같은 45 케이스를 Node 에서
 python3 tests/v3/storage_otp_browser.py        #  20 checks (storage.js 이메일 OTP — email 필수 · email_change/email · 오류 매핑)
-LD_PRELOAD=... NSS_WRAPPER_... python3 tests/concurrency/run_v3_concurrency_tests.py   # 40 checks (실제 PostgreSQL 다중 세션)
+LD_PRELOAD=... NSS_WRAPPER_... python3 tests/concurrency/run_v3_concurrency_tests.py   # 55 checks (실제 PostgreSQL 다중 세션 · Stage 4A.2 §4 모임 조회↔차단 15건 포함)
 ```
 
 v2.4 회귀: `tests/sql/run_sql_tests.py`(296) · `tests/e2e.py`(370) · `tests/concurrency/run_concurrency_tests.py`(27).
