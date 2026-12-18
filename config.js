@@ -36,10 +36,23 @@ window.TASTECARD_CONFIG = {
     legalReviewPending: true
   },
 
-  // CAPTCHA(Turnstile 등) 연동 지점.
-  // 예: CAPTCHA: { getToken: function () { return turnstile.getResponse(); } }
-  // Supabase Auth 에서 CAPTCHA 를 켜면 익명 로그인에도 토큰이 필요합니다.
+  // CAPTCHA(Cloudflare Turnstile) 연동 지점.
+  // ------------------------------------------------------------
+  // 기본: 꺼짐(null) → 로그인 요청에 토큰을 붙이지 않습니다(지금 동작과 완전히 동일).
+  // 켜는 순서:
+  //   1) Cloudflare 대시보드 → Turnstile → 사이트 추가 → Site Key / Secret Key 발급
+  //   2) 아래 siteKey 에 Site Key 를 넣습니다(Secret Key 는 서버·Supabase 쪽에만).
+  //   3) Supabase → Authentication → Attack Protection → CAPTCHA 를 켜고
+  //      Secret Key 를 입력합니다(익명 로그인에도 토큰이 필요해집니다).
+  // → storage.js 가 위젯을 자동으로 붙이고, auth 요청마다 1회용 토큰을 새로 받습니다.
+  // 테스트·직접 구현 사이트는 getToken 훅으로 위젯을 직접 제어할 수 있습니다.
   CAPTCHA: null,
+  // CAPTCHA: {
+  //   provider: "turnstile",
+  //   siteKey: "",            // Turnstile Site Key (공개 값)
+  //   action: "tastecard_auth",
+  //   timeoutMs: 15000        // 토큰을 못 받으면 이 시간 뒤 ''로 끝나고 화면이 안내합니다
+  // },
 
   // 배포 주소를 고정하고 싶을 때만 입력하세요. 비우면 현재 주소를 사용합니다.
   // 예: "https://tastecard.vercel.app"
