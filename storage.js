@@ -1049,6 +1049,109 @@
     },
 
     /**
+     * v3 어댑터(v3/store-v3.js)가 세션을 그대로 이어 쓰기 위한 최소 노출.
+     * v2.4 동작은 바꾸지 않습니다(읽기 전용 통로 + 인증 상태 조회).
+     */
+    rpcRaw: function (name, args) {
+      return ensureSupabase().then(function (sb) {
+        return rpc(sb, name, args || {});
+      }).catch(function (err) { throw mapError(err); });
+    },
+
+    ensureSessionInfo: function () {
+      return ensureSession().then(function (s) {
+        return { userId: s.userId, anonymous: s.anonymous, error: s.error };
+      });
+    },
+
+    /**
+     * 익명 → 정식 계정 연결 (이메일 6자리 OTP).
+     * · updateUser({email}) 는 **현재 세션의 user_id 를 유지**하므로 기존 모임 카드가 그대로 남습니다.
+     * · 연결 직후에는 액세스 토큰의 is_anonymous 클레임이 늦게 갱신되므로 refreshSession() 을 부릅니다.
+     * · v3 서버는 클레임이 아니라 auth.users.is_anonymous 컬럼을 봅니다.
+     */
+    auth: {
+      current: function () {
+        return ensureSupabase().then(function (sb) { return sb.auth.getUser(); }).then(function (r) {
+          if (r && r.error) throw mapError(r.error);
+          var u = (r && r.data && r.data.user) || null;
+          return u ? {
+            userId: u.id,
+            isAnonymous: !!(u.is_anonymous || !u.email),
+            email: u.email || null,
+            identities: Array.isArray(u.identities) ? u.identities.length : 0
+          } : null;
+        }).catch(function (err) { throw mapError(err); });
+      },
+      startEmailLink: function (email) {
+        var addr = String(email || '').trim();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr)) {
+          return Promise.reject(makeError('이메일 주소를 확인해 주세요.', 'invalid_input'));
+        }
+        return ensureSupabase().then(function (sb) {
+          return sb.auth.updateUser({ email: addr });
+        }).then(function (r) {
+          if (r && r.error) throw r.error;
+          return { pending: true, method: 'email_otp', email: addr };
+        }).catch(function (err) { throw mapError(err); });
+      },
+      verifyEmailCode: function (code) {
+        var token = String(code || '').replace(/\s+/g, '');
+        if (!/^\d{6}$/.test(token)) {
+          return Promise.reject(makeError('6자리 인증 코드를 입력해 주세요.', 'invalid_input'));
+        }
+        return ensureSupabase().then(function (sb) {
+          return sb.auth.verifyOtp({ type: 'email', token: token }).then(function (r) {
+            if (r && r.error) throw r.error;
+            var ns = r && r.data && r.data.session;
+            if (ns && ns.user) applySession(ns, false);
+            // 연결 직후 클레임 갱신(서버는 컬럼을 보지만, 화면 상태도 맞춥니다).
+            return sb.auth.refreshSession().then(function (rr) {
+              var s2 = rr && rr.data && rr.data.session;
+              if (s2 && s2.user) applySession(s2, false);
+              return {
+                userId: session.userId,
+                isPermanent: session.userId ? session.anonymous === false : false
+              };
+            });
+          });
+        }).catch(function (err) { throw mapError(err); });
+      },
+      refresh: function () {
+        return ensureSupabase().then(function (sb) {
+          return sb.auth.refreshSession();
+        }).then(function (r) {
+          if (r && r.error) throw r.error;
+          var ns = r && r.data && r.data.session;
+          if (ns && ns.user) applySession(ns, false);
+          return {
+            userId: session.userId,
+            isPermanent: session.userId ? !session.anonymous : false
+          };
+        }).catch(function (err) { throw mapError(err); });
+      },
+      signOut: function () {
+        return ensureSupabase().then(function (sb) { return sb.auth.signOut(); }).then(function () {
+          session.userId = null;
+          session.anonymous = null;
+          session.ready = true;
+          storeUid('');
+          return { ok: true };
+        }).catch(function (err) { throw mapError(err); });
+      },
+      onChange: function (cb) {
+        if (typeof cb !== 'function') return function () {};
+        ensureSupabase().then(function (sb) {
+          sb.auth.onAuthStateChange(function (evt, ns) {
+            if (ns && ns.user) applySession(ns, false);
+            cb(evt, { userId: session.userId, anonymous: session.anonymous });
+          });
+        }).catch(function () { /* 무시 */ });
+        return function () {};
+      }
+    },
+
+    /**
      * 앱 진입 시 1회. 데모는 저장소만 읽고, Supabase 는 "이미 있는 세션"만 확인합니다.
      * 계정 생성은 create/join/save 때 일어납니다(지연 인증).
      */
