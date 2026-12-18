@@ -681,22 +681,153 @@
     } catch (e) { /* ignore */ }
   }
 
-  /** CAPTCHA(Turnstile 등) 연동 지점. config.js 의 CAPTCHA.getToken 이 있으면 씁니다. */
-  function captchaToken() {
+  /* ---------- CAPTCHA (Cloudflare Turnstile) ----------
+     두 가지 방식 모두 지원합니다.
+       1) config.CAPTCHA.getToken  — 위젯을 직접 띄우는 사이트(직접 구현/스텁·테스트)
+       2) config.CAPTCHA.siteKey   — 아래 로더가 Turnstile 위젯을 자동으로 붙입니다.
+     키가 비어 있으면(=기본값) 아무 요청도 만들지 않고 ''을 돌려줍니다.
+     토큰은 1회용이므로 요청 때마다 새로 받고, 실패는 예외가 아니라 ''로 떨어뜨려
+     로그인 흐름이 멈추지 않게 합니다(키 미설정 상태에서도 v2.4 동작 100% 동일). */
+  var TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  var TURNSTILE_TIMEOUT_MS = 15000;
+  var turnstileLoad = null;
+  var turnstileWidget = null;
+  var turnstileHostEl = null;
+
+  /** CAPTCHA 설정. provider 가 turnstile(또는 미지정)이고 키/훅이 있을 때만 활성. */
+  function captchaConfig() {
+    var c = cfg.CAPTCHA;
+    if (!c || typeof c !== 'object') return null;
+    if (c.enabled === false) return null;
+    if (c.provider && c.provider !== 'turnstile') return null;
+    if (typeof c.getToken === 'function') return c;
+    if (typeof c.siteKey === 'string' && c.siteKey) return c;
+    return null;
+  }
+
+  function captchaEnabled() { return !!captchaConfig(); }
+
+  function cleanToken(tok) {
+    if (typeof tok !== 'string') return '';
+    var t = tok.trim();
+    if (!t || t.length > 4096) return '';
+    return t;
+  }
+
+  function turnstileContainer() {
+    if (turnstileHostEl && turnstileHostEl.isConnected) return turnstileHostEl;
+    if (typeof document === 'undefined' || !document.body) return null;
+    var el = document.getElementById('tcCaptchaHost');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'tcCaptchaHost';
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden';
+      document.body.appendChild(el);
+    }
+    turnstileHostEl = el;
+    return el;
+  }
+
+  function loadTurnstile() {
+    if (global.turnstile && typeof global.turnstile.render === 'function') {
+      return Promise.resolve(global.turnstile);
+    }
+    if (turnstileLoad) return turnstileLoad;
+    turnstileLoad = loadScript(TURNSTILE_SRC, '').then(function () {
+      if (!global.turnstile || typeof global.turnstile.render !== 'function') {
+        throw new Error('turnstile-unavailable');
+      }
+      return global.turnstile;
+    }).catch(function (err) {
+      turnstileLoad = null;
+      throw err;
+    });
+    return turnstileLoad;
+  }
+
+  /** 다음 요청을 위해 위젯을 비웁니다(1회용 토큰). */
+  function resetCaptcha() {
     try {
-      if (cfg.CAPTCHA && typeof cfg.CAPTCHA.getToken === 'function') {
-        return Promise.resolve(cfg.CAPTCHA.getToken()).catch(function () { return ''; });
+      if (turnstileWidget !== null && global.turnstile && typeof global.turnstile.reset === 'function') {
+        global.turnstile.reset(turnstileWidget);
       }
     } catch (e) { /* ignore */ }
-    return Promise.resolve('');
+  }
+
+  function turnstileToken(c) {
+    var timeoutMs = (typeof c.timeoutMs === 'number' && c.timeoutMs > 0) ? c.timeoutMs : TURNSTILE_TIMEOUT_MS;
+    return new Promise(function (resolve) {
+      var done = false;
+      var timer = null;
+      function finish(tok) {
+        if (done) return;
+        done = true;
+        if (timer) global.clearTimeout(timer);
+        resolve(cleanToken(tok));
+      }
+      timer = global.setTimeout(function () { finish(''); }, timeoutMs);
+      loadTurnstile().then(function (ts) {
+        var host = turnstileContainer();
+        if (!host) { finish(''); return; }
+        try {
+          if (turnstileWidget !== null) {
+            try { ts.remove(turnstileWidget); } catch (e) { /* ignore */ }
+            turnstileWidget = null;
+          }
+          turnstileWidget = ts.render(host, {
+            sitekey: c.siteKey,
+            action: c.action || 'tastecard_auth',
+            size: 'invisible',
+            appearance: 'interaction-only',
+            retry: 'never',
+            callback: function (tok) { finish(tok); },
+            'error-callback': function () { finish(''); },
+            'timeout-callback': function () { finish(''); },
+            'expired-callback': function () { /* 다음 요청에서 새로 받습니다 */ }
+          });
+          var p = ts.execute(turnstileWidget);
+          if (p && typeof p.catch === 'function') p.catch(function () { finish(''); });
+        } catch (e) {
+          finish('');
+        }
+      }).catch(function () { finish(''); });
+    });
+  }
+
+  /**
+   * CAPTCHA 토큰 1회 획득. 설정이 없으면 ''(요청에 토큰을 붙이지 않음).
+   * 실패·시간 초과도 예외 없이 ''로 끝나고, 필요한 화면이 직접 안내합니다.
+   */
+  function captchaToken() {
+    var c = null;
+    try { c = captchaConfig(); } catch (e) { c = null; }
+    if (!c) return Promise.resolve('');
+    if (typeof c.getToken === 'function') {
+      try {
+        return Promise.resolve(c.getToken()).then(cleanToken).catch(function () { return ''; });
+      } catch (e) {
+        return Promise.resolve('');
+      }
+    }
+    return turnstileToken(c);
   }
 
   function signInNew(sb) {
     return captchaToken().then(function (tok) {
+      // CAPTCHA 를 켠 프로젝트에서는 토큰 없는 익명 로그인이 서버에서 거부됩니다.
+      // 원인을 알 수 없는 400 대신 화면에 설명할 수 있는 오류로 끝냅니다.
+      if (!tok && captchaEnabled()) {
+        throw makeError('보안 확인(CAPTCHA)을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.', 'captcha_failed');
+      }
       var opts = tok ? { options: { captchaToken: tok } } : undefined;
       return sb.auth.signInAnonymously(opts);
     }).then(function (r) {
-      if (r.error) throw r.error;
+      if (r.error) {
+        // 토큰은 1회용 — 실패한 요청 뒤에는 위젯을 새로 받을 수 있게 비웁니다.
+        if (captchaEnabled()) resetCaptcha();
+        throw r.error;
+      }
       var ns = r.data && r.data.session;
       if (!ns || !ns.user) throw new Error('익명 세션을 만들지 못했습니다.');
       return { session: ns, created: true };
@@ -814,7 +945,9 @@
       session_expired: '익명 세션이 만료되었습니다. 페이지를 새로고침해 주세요.',
       code_invalid: '삭제 코드가 올바르지 않습니다. 코드를 다시 확인해 주세요.',
       delete_attempt_required: '삭제 요청을 먼저 등록해야 합니다. 페이지를 새로고침해 주세요.',
-      card_not_found: '모임방에 저장된 내 카드가 없습니다.'
+      card_not_found: '모임방에 저장된 내 카드가 없습니다.',
+      // CAPTCHA(Turnstile) — Supabase Auth 에서 CAPTCHA 를 켠 경우
+      captcha_failed: '보안 확인(CAPTCHA)을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.'
     };
     if (hint && map[hint]) {
       var e = makeError(map[hint], hint, { hint: hint });
@@ -835,6 +968,9 @@
     }
     if (/Failed to fetch|NetworkError/i.test(msg)) {
       return makeError('네트워크 오류입니다. 연결을 확인한 뒤 다시 시도해 주세요.', 'network');
+    }
+    if (/captcha/i.test(msg)) {
+      return makeError('보안 확인(CAPTCHA)을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.', 'captcha_failed');
     }
     if (/JWT|anonymous/i.test(msg)) {
       return makeError('익명 세션이 만료되었습니다. 페이지를 새로고침해 주세요.', 'session');
@@ -887,6 +1023,20 @@
     normalizeCard: normalizeCard,
     validateCard: validateCard,
     sanitizeText: sanitizeText,
+    mapError: mapError,
+
+    // CAPTCHA 연동 지점 — v3 계정 연결(이메일 OTP 등)도 같은 토큰을 씁니다.
+    captcha: {
+      enabled: captchaEnabled,
+      token: captchaToken,
+      reset: resetCaptcha
+    },
+
+    // 테스트 전용 훅 — 앱 코드는 쓰지 않습니다(기존 TasteCardCore 순수함수 노출과 같은 취지).
+    __test: {
+      captchaToken: captchaToken,
+      signInNew: signInNew
+    },
 
     session: function () {
       return {

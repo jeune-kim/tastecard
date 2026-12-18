@@ -1626,12 +1626,15 @@ def main():
 
         csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page_sources["index.html"])
         csp_text = csp.group(1) if csp else ""
-        r.check("CSP: default-src 'self' / script-src 'self' 만 허용",
-                "default-src 'self'" in csp_text and "script-src 'self';" in csp_text, csp_text[:200])
+        r.check("CSP: default-src 'self' · script-src 는 'self' + Turnstile 만 허용",
+                "default-src 'self'" in csp_text and "script-src 'self' https://challenges.cloudflare.com;" in csp_text and "'unsafe-eval'" not in csp_text and "script-src *" not in csp_text, csp_text[:260])
+        r.check("CSP: script-src 에 Turnstile 외 외부 호스트가 없다",
+                sorted(re.findall(r"https://[^\s;]+", csp_text.split("script-src")[1].split(";")[0])) == ["https://challenges.cloudflare.com"], csp_text.split("script-src")[1].split(";")[0])
         r.check("CSP: font-src 는 'self' 만", "font-src 'self'" in csp_text and "gstatic" not in csp_text, csp_text[:200])
-        r.check("CSP: connect-src 는 Supabase API 만", "connect-src 'self' https://*.supabase.co wss://*.supabase.co" in csp_text, csp_text[:220])
+        r.check("CSP: connect-src 는 Supabase API + Turnstile 만",
+                "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://challenges.cloudflare.com" in csp_text, csp_text[:260])
         r.check("_headers CSP 도 같은 정책을 쓴다",
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'" in page_sources["_headers"])
+                "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'" in page_sources["_headers"])
 
         # vendor 파일·라이선스
         vend = os.path.join(root, "vendor")
@@ -2002,6 +2005,123 @@ def main():
         r.check("다른 참석자(방장)의 카드는 삭제되지 않는다", "호스트V" in host_still, json.dumps(host_still, ensure_ascii=False))
         r.check("v2.4 구간에 페이지 오류가 없다", not (errs_v + errs_vg + errs_del), (errs_v + errs_vg + errs_del)[:3])
         ctx_v.close()
+
+        # ============================================================
+        r.section("19. v2.4 4단계 준비 — Turnstile(CAPTCHA) 연동 구조")
+        c19 = browser.new_context(viewport={"width": 1200, "height": 900})
+
+        def boot_captcha(cfg_js, turnstile_js=""):
+            p_ = c19.new_page()
+            errs_ = []
+            p_.on("pageerror", lambda e: errs_.append(str(e)[:200]))
+            p_.on("console", lambda m: errs_.append("console:" + m.text[:160]) if m.type == "error" else None)
+            p_.route("**/vendor/supabase-js/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
+            p_.route("**/supabase.js", lambda route: route.fulfill(status=200, content_type="application/javascript", body=STUB))
+            p_.goto(BASE, wait_until="domcontentloaded")
+            p_.evaluate("""(js) => {
+                window.TASTECARD_CONFIG = Object.assign({}, window.TASTECARD_CONFIG, {
+                    SUPABASE_URL: 'https://demo.supabase.co', SUPABASE_ANON_KEY: 'anon-key', SUPABASE_SDK_INTEGRITY: ''
+                });
+                if (js) { eval(js); }
+                document.querySelectorAll('script[src="storage.js"], script[src="app.js"]').forEach(s => s.remove());
+            }""", cfg_js + ("\n" + turnstile_js if turnstile_js else ""))
+            p_.add_script_tag(url=BASE.replace("index.html", "storage.js"))
+            p_.wait_for_timeout(250)
+            return p_, errs_
+
+        # (1) 기본값(null) — 지금 v2.4 와 완전히 동일하게 동작해야 한다
+        p19, e19 = boot_captcha("")
+        res = p19.evaluate("async () => ({enabled: TasteCardStore.captcha.enabled(), tok: await TasteCardStore.captcha.token()})")
+        r.check("CAPTCHA 미설정이면 연동이 꺼져 있고 토큰을 만들지 않는다",
+                res["enabled"] is False and res["tok"] == "", json.dumps(res, ensure_ascii=False))
+        res = p19.evaluate("""async () => {
+            const calls = [];
+            const sb = { auth: { signInAnonymously: function(o){ calls.push(o || null); return Promise.resolve({data:{session:{user:{id:'u1', is_anonymous:true}}}, error:null}); } } };
+            const s = await TasteCardStore.__test.signInNew(sb);
+            return {s, calls: calls};
+        }""")
+        r.check("CAPTCHA 미설정 시 익명 로그인에 토큰 옵션을 붙이지 않는다(기존 동작 유지)",
+                res["calls"] and res["calls"][0] is None and res["s"]["session"]["user"]["id"] == "u1",
+                json.dumps(res, ensure_ascii=False)[:300])
+
+        # (2) getToken 훅 — 직접 구현/테스트용 경로
+        p19b, _e = boot_captcha("window.TASTECARD_CONFIG.CAPTCHA = { getToken: function(){ return ' tk_hook '; } };")
+        res = p19b.evaluate("async () => ({enabled: TasteCardStore.captcha.enabled(), tok: await TasteCardStore.captcha.token()})")
+        r.check("getToken 훅이 있으면 토큰을 받아 공백을 정리한다", res["enabled"] is True and res["tok"] == "tk_hook", json.dumps(res, ensure_ascii=False))
+        p19c, _e = boot_captcha("window.TASTECARD_CONFIG.CAPTCHA = { getToken: function(){ throw new Error('widget-broken'); } };")
+        res = p19c.evaluate("async () => ({tok: await TasteCardStore.captcha.token()})")
+        r.check("getToken 이 실패해도 예외 없이 빈 토큰으로 끝난다(fail-soft)", res["tok"] == "", json.dumps(res, ensure_ascii=False))
+
+        # (3) siteKey 자동 로더 — 위젯을 붙이고 1회용 토큰을 받는다
+        FAKE_TS = """
+        window.__ts = { renderOpts: null, executed: null, resets: 0, removes: 0, mode: 'ok', cb: null, ecb: null };
+        window.turnstile = {
+          render: function(el, opts){ window.__ts.cb = opts.callback; window.__ts.ecb = opts['error-callback']; window.__ts.renderOpts = {sitekey:opts.sitekey, action:opts.action, size:opts.size, retry:opts.retry, inDom: !!el}; window.__ts.el = el; return 'w1'; },
+          execute: function(id){ window.__ts.executed = id; var m = window.__ts.mode;
+            if (m === 'ok') { setTimeout(function(){ window.__ts.cb && window.__ts.cb('tok_site'); }, 20); }
+            else if (m === 'error') { setTimeout(function(){ window.__ts.ecb && window.__ts.ecb(); }, 20); }
+            return Promise.resolve(); },
+          reset: function(){ window.__ts.resets++; },
+          remove: function(){ window.__ts.removes++; }
+        };
+        """
+        p19d, _e = boot_captcha("window.TASTECARD_CONFIG.CAPTCHA = { provider:'turnstile', siteKey:'site-key-123', action:'tastecard_auth', timeoutMs: 1500 };", FAKE_TS)
+        res = p19d.evaluate("""async () => {
+            const tok = await TasteCardStore.captcha.token();
+            return {tok, ts: window.__ts, hostId: (window.__ts.el && window.__ts.el.id) || null};
+        }""")
+        r.check("siteKey 가 있으면 Turnstile 위젯을 붙여 토큰을 받는다", res["tok"] == "tok_site", json.dumps(res, ensure_ascii=False)[:300])
+        ro = res["ts"]["renderOpts"] or {}
+        r.check("위젯 옵션에 siteKey·action·invisible 가 그대로 전달된다",
+                ro.get("sitekey") == "site-key-123" and ro.get("action") == "tastecard_auth" and ro.get("size") == "invisible" and res["ts"]["executed"] == "w1",
+                json.dumps(ro, ensure_ascii=False))
+        r.check("위젯은 화면 밖 전용 컨테이너(#tcCaptchaHost)에 붙는다", res["hostId"] == "tcCaptchaHost", res["hostId"])
+
+        res = p19d.evaluate("""async () => { window.__ts.mode = 'error'; const tok = await TasteCardStore.captcha.token(); return {tok, resets: window.__ts.resets}; }""")
+        r.check("위젯 오류 콜백이면 빈 토큰으로 끝난다", res["tok"] == "", json.dumps(res, ensure_ascii=False))
+
+        p19e, _e = boot_captcha("window.TASTECARD_CONFIG.CAPTCHA = { provider:'turnstile', siteKey:'site-key-123', timeoutMs: 300 };", FAKE_TS)
+        res = p19e.evaluate("""async () => { window.__ts.mode = 'hang'; const t0 = Date.now(); const tok = await TasteCardStore.captcha.token(); return {tok, ms: Date.now() - t0}; }""")
+        r.check("응답이 없으면 timeoutMs 안에 빈 토큰으로 끝난다(무한 대기 없음)",
+                res["tok"] == "" and res["ms"] < 3000, json.dumps(res, ensure_ascii=False))
+
+        # (4) 로그인 흐름 연결 — 토큰 전달 · 토큰 없음 차단 · 실패 뒤 위젯 초기화
+        p19f, _e = boot_captcha("window.TASTECARD_CONFIG.CAPTCHA = { provider:'turnstile', siteKey:'site-key-123', timeoutMs: 1500 };", FAKE_TS)
+        res = p19f.evaluate("""async () => {
+            const calls = [];
+            const sb = { auth: { signInAnonymously: function(o){ calls.push(o || null); return Promise.resolve({data:{session:{user:{id:'u2', is_anonymous:true}}}, error:null}); } } };
+            const s = await TasteCardStore.__test.signInNew(sb);
+            return {sid: s.session.user.id, calls: calls};
+        }""")
+        r.check("CAPTCHA 를 켜면 익명 로그인에 방금 받은 토큰이 붙는다",
+                res["calls"] and res["calls"][0] and res["calls"][0].get("options", {}).get("captchaToken") == "tok_site",
+                json.dumps(res, ensure_ascii=False)[:300])
+
+        res = p19f.evaluate("""async () => {
+            const calls = []; window.__ts.mode = 'hang';
+            const sb = { auth: { signInAnonymously: function(o){ calls.push(o || null); return Promise.resolve({data:null, error:null}); } } };
+            let err = null;
+            try { await TasteCardStore.__test.signInNew(sb); } catch (e) { err = {code: e.code, message: e.message}; }
+            return {err, calls: calls};
+        }""")
+        r.check("토큰을 못 받으면 서버를 부르지 않고 captcha_failed 로 끝난다",
+                res["err"] and res["err"]["code"] == "captcha_failed" and len(res["calls"]) == 0 and "CAPTCHA" in res["err"]["message"],
+                json.dumps(res, ensure_ascii=False)[:300])
+
+        res = p19f.evaluate("""async () => {
+            window.__ts.mode = 'ok'; const before = window.__ts.resets;
+            const sb = { auth: { signInAnonymously: function(o){ return Promise.resolve({data:null, error:{message:'captcha protection: invalid-input-response', code:'captcha_failed'}}); } } };
+            let err = null;
+            try { await TasteCardStore.__test.signInNew(sb); } catch (e) { err = e && e.message ? e.message : String(e); }
+            return {err, resets: window.__ts.resets - before};
+        }""")
+        r.check("로그인이 실패하면 위젯을 초기화해 다음 시도에서 새 토큰을 받는다",
+                res["resets"] >= 1, json.dumps(res, ensure_ascii=False)[:300])
+        res = p19f.evaluate("""() => { const e = TasteCardStore.mapError({message:'captcha protection: invalid-input-response'}); return {code: e.code, message: e.message}; }""")
+        r.check("CAPTCHA 서버 오류가 화면용 한국어 문구로 매핑된다",
+                res["code"] == "captcha_failed" and "보안 확인" in res["message"], json.dumps(res, ensure_ascii=False))
+        r.check("Turnstile 구간에 페이지 오류가 없다", not e19, e19[:3])
+        c19.close()
 
 
         c.close()
