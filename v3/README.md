@@ -4,8 +4,8 @@
 > 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
-- 만든 날: 2026-12-17
-- 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`)
+- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18
+- 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`) → 2026-12-18 `main`(Turnstile 준비) 병합
 - 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
 - 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
   같은 파일을 두 브랜치가 동시에 고치지 않습니다.
@@ -36,6 +36,17 @@ main                     ← v2.4 안정. 배포 = https://jeune-kim.github.io/t
 `.gitignore` · `README.md` · `migrations/**`
 
 v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.md`, `migrations/v3.0/**`
+
+### Phase 1 구현 파일 (픽희, 2026-12-18)
+
+| 파일 | 내용 |
+|---|---|
+| `v3/schema_v3.sql` | Phase 1 구현 — 테이블 14 · RPC 30 · RLS · 권한 · 감사 · 90일 정리 보호 |
+| `v3/store-v3.js` | 실제 어댑터(계약 메서드 ↔ `tastecard_v3_*` RPC, Tc3Error 정규화) |
+| `v3/PHASE1-INTEGRATION.md` | 계약↔서버↔어댑터 매핑, 서버 강제 규칙, 짚희 전달 검토 사항 |
+| `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리 |
+| `tests/sql/run_v3_sql_tests.py` | v3 SQL 164 checks (v2.4 베이스라인 위에서 실행) |
+| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 24 cases (Node·Chromium 공용) |
 
 ### 짚희 소유 (신규 파일 17개 — PR로 제출)
 
@@ -83,6 +94,18 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | 12 | **v3 프로젝트 분리** | v3 스키마는 **별도 Supabase 프로젝트**(`ap-northeast-2`)에만 실행. v2.4 운영 프로젝트·cron 에 영향 없음 |
 | 13 | **키** | `config.js` 의 Supabase 키는 **빈 값 유지**(공개 배포 = 데모 모드). 테스트·미리보기용 키는 저장소에 커밋하지 않고 `config.local.js`(gitignore)로 주입 |
 
+### Phase 1 에서 구현하며 확정한 세부 규칙 (서버가 강제, 테스트로 고정)
+
+| # | 규칙 |
+|---|---|
+| 14 | **요청 단계 임시 공개와 지속 권한 분리** — `follow_requests.disclosure_*` 는 pending 요청 화면 투영에만 쓰이고, 승인 시 권한은 승인자가 고른 값으로만 `follow_permissions` 에 기록(임시 공개 승계 없음) |
+| 15 | **종결 즉시 회수** — 승인·거절·취소·차단에서 임시 공개 해제 + 요청 소개 행 삭제(보존 정책 확정 전 닫힌 기본값) |
+| 16 | **팔로우 방향성** — `follows` 단방향, 승인은 요청 방향만 생성. `people.get` 은 비팔로워에게 취향 키를 만들지 않음 |
+| 17 | **권한 회수** — 공개/수집 동의 철회 → 권한 즉시 false + 대기 요청 임시 공개 해제, 팔로워 제거·언팔로우 → CASCADE + RLS 차단, 차단 → 양방향 관계·대기 요청 정리 + 재요청 차단 |
+| 18 | **완료 응답 규약** — 예외를 던지면 시도 기록이 롤백되어야 하는 복구 확인(`begin_recovery`)은 `ok:false` 로 정상 반환(카운터·rate 기록 커밋) |
+| 19 | **복구 기능 기본 OFF** — `v3_settings.recovery_enabled='off'`. 복구 티켓은 세션을 만들지 않음(인증 우회 없음) |
+| 20 | **RLS 헬퍼 최소 공개** — `tastecard_v3_blocked()` 만 authenticated 실행 허용(정책 평가용)하되, 호출자가 당사자일 때만 답을 줌 |
+
 ---
 
 ## 3. API 계약 추가분 (짚희 협의, 2026-12-17)
@@ -124,12 +147,14 @@ Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에�
 | 운영 플랜 | 무료 플랜(Closed Beta 규모) |
 
 `config.js` 의 `V3` 블록은 결정 전까지 `null`/`false` 이고, UI 는 `host.flags` 로 숨깁니다.
+Phase 1 에서 `config.js` 에 `V3: { enabled:false, schemaExpect:'3.0-phase1', auth:{methods:null}, search:{minQueryLength:2, policy:null}, notify:null, retention:{followRequestIntroDays:null} }` 를 추가했습니다(전부 닫힌 값).
 
 ---
 
-## 5. 다음 단계
+## 5. 다음 단계 (2026-12-18 기준)
 
-1. 짚희: `feat/v3.0-jj` 분기 → `v3/mock/memory-adapter.js`(10) · `tests/v3/fixture.html`(14) · `tests/v3/contract.test.mjs`(16) → `v3/docs/v3-api-contract.md`(11) 확정
-2. 픽희: `v3/schema_v3.sql` Phase 1 구현(테이블 11 + RPC) → Phase 1 어댑터 `v3/store-v3.js` → `storage.js` 최소 노출 5개(`ensureSession`·`existingSession`·`auth`·`rpcRaw`·`mapError`)
-3. 함께: 계약 문서 리뷰 1회 → Phase 1 착수
-4. 별건: `.github/workflows/ci.yml` 은 Pickle 의 GitHub 앱에 `workflows` 권한이 없어 **원격에 올릴 수 없음** — 지현 님이 GitHub 웹에서 파일을 추가하거나 앱 권한을 허용해야 Actions 가 돕니다(2026-12-17 확인).
+1. ~~픽희: `v3/schema_v3.sql` Phase 1~~ → **완료**(테이블 14 · RPC 30 · 테스트 164)
+2. ~~픽희: 어댑터 `v3/store-v3.js` + `storage.js` 노출(`rpcRaw`·`ensureSessionInfo`·`auth`)~~ → **완료**(어댑터 테스트 24)
+3. 짚희: `v3/PHASE1-INTEGRATION.md` 4-1 의 7개 항목 회신 → mock·UI 를 서버 규칙에 맞춤
+4. 픽희: 메모·그룹 RPC(Phase 3) · `gatherings.list` 백엔드 · v3 프로젝트(`tastecard-seoul-v3`) 생성 후 `migrations/v3.0` 적용·실환경 테스트
+5. `.github/workflows/ci.yml` 은 2026-12-18 `main` 에 커밋되어 원격에 있습니다(Actions 활성). v3 스위트 단계를 추가했습니다.
