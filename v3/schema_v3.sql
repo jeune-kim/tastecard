@@ -33,8 +33,9 @@
    · 고유 핸들 — 3~24자 `[a-z0-9_]`, 중복 불가, 자동 제안, 예약어 차단.
    · 개인 명함(My Card) — 서버 저장 + 버전(낙관적 동시성). v2.4 의 "개인 원본/모임 사본
      분리"와 일관: 프로필은 원본, 모임 카드는 v2.4 테이블 그대로(자동 동기화 없음).
-   · 이름·핸들 검색 — 최소 필드만, 핸들은 기본 검색 가능 / 이름은 `searchable=true` 일 때만,
-     차단 양방향 제외, rate limit.
+   · 이름·핸들 검색 — 최소 필드만, 핸들은 기본 검색 가능 / 이름은 2026-12-18 확정 정책대로
+     **기본 허용(opt-out)** 이고 본인이 `set_searchable(false)` 로 끌 수 있습니다(기존에 명시적으로
+     끈 설정은 유지). 차단 양방향 제외, rate limit.
 
    변경 이력
    - 2026-12-17  Phase 0 스텁 (픽희).
@@ -43,6 +44,10 @@
    - 2026-12-18  Stage 3 (픽희) — Archive(보존 동의·원자 처리·RLS) · Block 강화(단일 트랜잭션) ·
                  개인 메모/그룹 RPC · 모임 목록 · 이름 검색 선택 동의 · 요청 만료/개인정보 정리 ·
                  정책 버전 동의 · 차단 상대 오류 은닉(not_found 로 통일).
+   - 2026-12-18  Stage 4A.1 (픽희) — 이름 검색 **opt-out** 전환(명시적 비공개 유지 마이그레이션) ·
+                 privateRecords 범위 확장(차단 해제 후·그룹만 있는 기록·그룹 해제) ·
+                 요청 상태 필터/집계 · 지연 만료 강화(승인·거절·취소·재요청) ·
+                 요청 이력 보관 기간 설정(follow_request_history_days) · 양방향 Archive 삭제·권한 회수 테스트 보강.
    ============================================================ */
 
 -- ============================================================
@@ -457,7 +462,20 @@ begin
 end;
 $$;
 
-/** 이름 검색 정책 — 노출은 기본 닫힘(opt_in). 사용자가 켠 프로필만 이름으로 찾힙니다. */
+/** 이름 검색 정책 — 2026-12-18 확정: **기본 허용(opt-out)**. 본인이 끄면 `searchable=false`.
+ *  (운영 설정값이 `opt_in` 이면 예전처럼 기본 비허용으로 되돌릴 수 있습니다.) */
+create or replace function public.tastecard_v3_default_searchable()
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  return coalesce(public.tastecard_v3_setting('search_name_policy'), 'opt_out') <> 'opt_in';
+end;
+$$;
+
 create or replace function public.tastecard_v3_search_policy()
 returns jsonb
 language plpgsql
@@ -465,10 +483,12 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
+declare
+  v_exposure text := coalesce(public.tastecard_v3_setting('search_name_policy'), 'opt_out');
 begin
   return jsonb_build_object(
-    'nameExposure', coalesce(public.tastecard_v3_setting('search_name_policy'), 'opt_in'),
-    'defaultSearchable', false,
+    'nameExposure', v_exposure,
+    'defaultSearchable', v_exposure <> 'opt_in',
     'minQueryLength', 2,
     'version', public.tastecard_v3_policy_version()
   );
@@ -514,6 +534,28 @@ begin
     v_n := 30;
   end;
   return coalesce(v_n, 30);
+end;
+$$;
+
+/** 종결된 팔로우 요청 이력의 보관 일수(Stage 4A.1 — 정책 확정 전 설정값, 기본 90일).
+ *  0 이하 = 자동 삭제하지 않음(보관). `prune_private_data` 가 이 값을 읽습니다. */
+create or replace function public.tastecard_v3_request_history_days()
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v text := public.tastecard_v3_setting('follow_request_history_days');
+  v_n int;
+begin
+  begin
+    v_n := nullif(btrim(coalesce(v, '')), '')::int;
+  exception when others then
+    v_n := 90;
+  end;
+  return coalesce(v_n, 90);
 end;
 $$;
 
@@ -584,7 +626,10 @@ create table if not exists public.profile_cards (
   theme      text not null default 'ivory',
   version    int  not null default 1,
   visibility text not null default 'followers' check (visibility in ('followers')),
-  searchable boolean not null default false,
+  -- 2026-12-18 확정: 이름 검색은 기본 허용(opt-out). 본인이 끄면 false 로 바뀝니다.
+  searchable boolean not null default true,
+  -- 사용자가 이름 공개를 직접 선택했는지(마이그레이션·표시용). 기본값 false = 한 번도 선택 안 함.
+  searchable_explicit boolean not null default false,
   adult_confirmed boolean not null default false,
   adult_confirmed_at timestamptz,
   created_at timestamptz not null default now(),
@@ -592,6 +637,10 @@ create table if not exists public.profile_cards (
   constraint profile_cards_handle_shape check (handle is null or handle ~ '^[a-z0-9_]{3,24}$'),
   constraint profile_cards_name_len check (char_length(name_ko) <= 30 and char_length(name_en) <= 40)
 );
+
+-- 이미 적용된 DB(opt-in 시기)에는 기본값과 추적 컬럼을 추가합니다(멱등).
+alter table public.profile_cards alter column searchable set default true;
+alter table public.profile_cards add column if not exists searchable_explicit boolean not null default false;
 
 -- 핸들은 소문자 유일. 아직 정하지 않은 사용자(null)는 여러 명 있어도 됩니다.
 create unique index if not exists profile_cards_handle_key
@@ -771,11 +820,47 @@ insert into public.v3_settings (key, value) values
   ('schema_version', '3.0-stage3'),
   ('consent_version', '2026-12-v2.4'),        -- 동의·처리방침 문구 버전(서버 권위)
   ('archive_policy_version', '2026-12-v3.0'), -- Archive 사전 안내·보존 동의 문구 버전
-  ('search_name_policy', 'opt_in'),           -- 이름 검색은 사용자가 켤 때만(기본 false)
+  ('search_name_policy', 'opt_out'),          -- 2026-12-18 확정: 이름 검색 기본 허용(opt-out)
   ('follow_request_ttl_days', '30'),          -- 대기 요청 자동 만료(0 = 끔)
-  ('reject_retry_days', '30')                 -- 거절 뒤 재요청 대기(Stage 4A 확정 기본 30일, 0 = 끔)
+  ('reject_retry_days', '30'),                -- 거절 뒤 재요청 대기(Stage 4A 확정 기본 30일, 0 = 끔)
+  ('follow_request_history_days', '90')       -- 종결 요청 이력 보관 일수(Stage 4A.1 — 정책 확정 전 설정값, 0 = 삭제 안 함)
 on conflict (key) do update set value = excluded.value, updated_at = now()
 where public.v3_settings.value <> excluded.value;
+
+-- 2-14b. 이름 검색 opt-out 전환 마이그레이션 (1회)
+--   · 기존에 사용자가 직접 「이름 공개」를 켰거나 끈 기록(network_events.searchable_on/off)이 있으면
+--     그 선택을 searchable_explicit=true 로 표시하고 현재 값을 그대로 둘니다(명시적 비공개 유지).
+--   · 한 번도 선택하지 않아 False(예전 기본값)였던 프로필만 새 기본값 True(기본 허용)로 옮깁니다.
+--   · 마커가 있으면 재실행해도 다시 돌지 않아, 운영 중 사용자가 바꾼 선택을 되돌리지 않습니다.
+do $$
+declare
+  v_done text;
+  v_explicit int := 0;
+  v_opted_in int := 0;
+begin
+  select s.value into v_done from public.v3_settings s where s.key = 'search_opt_out_migrated';
+  if v_done is null then
+    update public.profile_cards c
+       set searchable_explicit = true
+     where c.searchable = true
+        or exists (select 1 from public.network_events e
+                    where e.actor = c.user_id
+                      and e.action in ('searchable_on','searchable_off'));
+    get diagnostics v_explicit = row_count;
+
+    update public.profile_cards c
+       set searchable = true
+     where c.searchable = false
+       and coalesce(c.searchable_explicit, false) = false;
+    get diagnostics v_opted_in = row_count;
+
+    insert into public.v3_settings (key, value) values
+      ('search_opt_out_migrated', '2026-12-18')
+    on conflict (key) do nothing;
+
+    raise notice '이름 검색 opt-out 전환: 선택 유지/명시 %건, 기본값 허용으로 전환 %건', v_explicit, v_opted_in;
+  end if;
+end $$;
 
 -- 2-15. archive_consents — "팔로우가 끝나도 내 기본 명함을 상대 명함첩에 보존해도 되는가".
 --   행이 없으면 **미동의(닫힘)** 입니다. 명함 소유자만 쓸 수 있고(RPC 전용),
@@ -945,7 +1030,7 @@ begin
     'schemaVersion', public.tastecard_v3_setting('schema_version'),
     'policy', jsonb_build_object('version', public.tastecard_v3_policy_version()),
     'searchPolicy', public.tastecard_v3_search_policy(),
-    'searchable', coalesce(v_profile.searchable, false),
+    'searchable', coalesce(v_profile.searchable, public.tastecard_v3_default_searchable()),
     'archive', jsonb_build_object(
       'allowArchive', coalesce((select a.allow_archive from public.archive_consents a where a.user_id = v_uid), false),
       'policyVersion', public.tastecard_v3_archive_policy_version(),
@@ -1268,7 +1353,9 @@ declare
 begin
   select * into v_profile from public.profile_cards c where c.user_id = v_uid;
   if v_profile.user_id is null then
-    return jsonb_build_object('ok', true, 'exists', false, 'userId', v_uid);
+    return jsonb_build_object('ok', true, 'exists', false, 'userId', v_uid,
+                              'searchable', public.tastecard_v3_default_searchable(),
+                              'searchPolicy', public.tastecard_v3_search_policy());
   end if;
   select * into v_sens from public.profile_sensitive s where s.user_id = v_uid;
   select * into v_rec from public.account_recovery_codes r where r.user_id = v_uid;
@@ -1280,6 +1367,8 @@ begin
     'version', v_profile.version,
     'updatedAt', v_profile.updated_at,
     'searchable', v_profile.searchable,
+    'searchableExplicit', v_profile.searchable_explicit,
+    'searchPolicy', public.tastecard_v3_search_policy(),
     'adultConfirmed', v_profile.adult_confirmed,
     'card', jsonb_build_object(
       'nameKo', v_profile.name_ko, 'nameEn', v_profile.name_en,
@@ -1658,8 +1747,8 @@ $$;
 /**
  * 이름·핸들 검색 — 최소 식별정보만.
  *   p_mode 'handle'(기본): 핸들 일치/앞부분 일치. 핸들은 공유 목적의 식별자라 기본 허용.
- *   p_mode 'name'        : 이름 부분 일치. `searchable = true` 인 프로필만(기본 닫힘).
- *   p_mode 'both'        : 둘 다(이름은 여전히 searchable 필요).
+ *   p_mode 'name'        : 이름 부분 일치. `searchable = true` 인 프로필만(2026-12-18 확정: 기본 true — 본인이 끄면 제외).
+ *   p_mode 'both'        : 둘 다(기본 raw RPC 값은 'handle', 어댑터 기본은 'both').
  *   반환: userId·handle·displayName·matchKind·relationship 뿐.
  *         취향·연락처·알레르기·이메일은 **키 자체를 만들지 않습니다**.
  *   차단 양방향 제외 · 자기 자신 제외 · 페이지 20건 · offset 최대 200 · 사용자당 30회/시간.
@@ -1918,6 +2007,31 @@ begin
 end;
 $$;
 
+/** 대기 요청이 만료됐으면 그 자리에서 종결(expired)합니다 — 종료된 요청이 승인·거절·취소되지 않도록
+ *  승인·거절·취소·공개 범위 변경·재요청이 모두 이 헬퍼를 먼저 부릅니다.
+ *  반환: true = 방금 만료 처리함(호출자는 이미 종결된 요청으로 취급).
+ *  종결 시 임시 공개 회수·소개 삭제를 close_request 가 함께 합니다. */
+create or replace function public.tastecard_v3_expire_request_if_due(p_request uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_req public.follow_requests;
+begin
+  select * into v_req from public.follow_requests r where r.id = p_request for update;
+  if v_req.id is null or v_req.status <> 'pending' then
+    return false;
+  end if;
+  if v_req.expires_at is null or v_req.expires_at > now() then
+    return false;
+  end if;
+  perform public.tastecard_v3_close_request(p_request, 'expired');
+  return true;
+end;
+$$;
+
 /**
  * 팔로우 요청 보내기(단방향).
  * · 요청 단계 임시 공개는 **받은 요청 화면에서만** 쓰이고, 승인 뒤 권한으로 승계되지 않습니다.
@@ -1955,6 +2069,17 @@ begin
   if not exists (select 1 from public.profile_cards c where c.user_id = p_target) or v_is_blocked then
     raise exception '대상을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
   end if;
+  -- 지연 만료: 이 쌍의 만료된 대기 요청을 먼저 종결합니다(유니크 인덱스·request_exists 와 관계 표시가 어긋나지 않도록).
+  for v_req in
+    select r.id from public.follow_requests r
+     where r.status = 'pending'
+       and ((r.requester_id = v_uid and r.target_id = p_target)
+         or (r.requester_id = p_target and r.target_id = v_uid))
+       and r.expires_at is not null and r.expires_at <= now()
+     for update
+  loop
+    perform public.tastecard_v3_close_request(v_req.id, 'expired');
+  end loop;
   if exists (select 1 from public.follows f where f.follower_id = v_uid and f.followee_id = p_target) then
     raise exception '이미 팔로우 중입니다.' using errcode = 'P0001', hint = 'already_following';
   end if;
@@ -2066,6 +2191,9 @@ begin
   if v_req.status <> 'pending' then
     raise exception '이미 종료된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
+  if public.tastecard_v3_expire_request_if_due(p_request) then
+    raise exception '만료된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
 
   select * into v_sens from public.profile_sensitive s where s.user_id = v_uid;
   if coalesce(p_contact, false) and coalesce(v_sens.contact, '') = '' then
@@ -2116,6 +2244,9 @@ begin
   perform public.tastecard_v3_lock_pair(v_uid, v_req.requester_id);
   if v_req.status <> 'pending' then
     raise exception '이미 처리된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+  if public.tastecard_v3_expire_request_if_due(p_request) then
+    raise exception '만료된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
   -- 차단 관계이면 'blocked' 를 따로 알리지 않고 권한 오류로 닫습니다(차단 사실 은닉).
   if public.tastecard_v3_blocked(v_uid, v_req.requester_id) then
@@ -2173,6 +2304,9 @@ begin
   if v_req.status <> 'pending' then
     raise exception '이미 처리된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
+  if public.tastecard_v3_expire_request_if_due(p_request) then
+    raise exception '만료된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
   perform public.tastecard_v3_close_request(p_request, 'rejected');
   perform public.tastecard_v3_log_event('request_rejected', v_uid, v_req.requester_id, '{}'::jsonb);
   return public.tastecard_v3_request_json(p_request) || jsonb_build_object('direction', 'in');
@@ -2195,6 +2329,9 @@ begin
   end if;
   if v_req.status <> 'pending' then
     raise exception '이미 처리된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+  if public.tastecard_v3_expire_request_if_due(p_request) then
+    raise exception '만료된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
   perform public.tastecard_v3_close_request(p_request, 'cancelled');
   perform public.tastecard_v3_log_event('request_cancelled', v_uid, v_req.target_id, '{}'::jsonb);
@@ -2250,11 +2387,17 @@ $$;
  * 받은/보낸 요청 목록. 차단 관계는 양방향 제외.
  * pending 이 아닌 요청은 상대 명함·소개가 실리지 않습니다(임시 접근 즉시 회수).
  * 만료된 대기 요청은 조회 전에 먼저 종결 처리합니다("expired" 로 보입니다).
+ *
+ * Stage 4A.1 — 보낸 요청(out)의 다섯 상태(pending·accepted·rejected·cancelled·expired)를
+ * 모두 돌려주고, p_status 로 하나만 고를 수 있습니다. `counts` 에 상태별 건수를 함께 줍니다.
+ * (상태 문자열은 계약·mock 과 같이 영국식 `cancelled` 입니다.)
  */
+drop function if exists public.tastecard_v3_list_follow_requests(text, int, int);
 create or replace function public.tastecard_v3_list_follow_requests(
   p_direction text default 'in',
   p_cursor int default 0,
-  p_limit int default 20
+  p_limit int default 20,
+  p_status text default null
 )
 returns jsonb
 language plpgsql
@@ -2266,13 +2409,18 @@ declare
   v_dir text := lower(coalesce(p_direction, 'in'));
   v_cursor int := greatest(coalesce(p_cursor, 0), 0);
   v_limit int := least(greatest(coalesce(p_limit, 20), 1), 20);
+  v_status text := nullif(lower(btrim(coalesce(p_status, ''))), '');
   v_items jsonb := '[]'::jsonb;
   v_total int := 0;
+  v_counts jsonb := '{}'::jsonb;
   v_id uuid;
   v_doc jsonb;
 begin
   if v_dir not in ('in','out') then
     raise exception '방향이 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+  if v_status is not null and v_status not in ('pending','accepted','rejected','cancelled','expired') then
+    raise exception '요청 상태가 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
   if v_cursor > 200 then
     raise exception '목록이 너무 깁니다. 조건을 좁혀 주세요.' using errcode = '22023', hint = 'cursor_too_far';
@@ -2281,16 +2429,29 @@ begin
   -- 지연 만료: 다음 조회부터는 expired 로 보입니다.
   perform public.tastecard_v3_expire_requests(200);
 
+  -- 상태별 건수(필터 전) — 보낸/받은 요청 화면의 상태 탭에 그대로 쓸 수 있습니다.
+  select coalesce(jsonb_object_agg(s.status, s.n), '{}'::jsonb)
+    into v_counts
+    from (
+      select r.status, count(*)::int as n
+        from public.follow_requests r
+       where (case when v_dir = 'in' then r.target_id = v_uid else r.requester_id = v_uid end)
+         and not public.tastecard_v3_blocked(r.requester_id, r.target_id)
+       group by r.status
+    ) s;
+
   select count(*) into v_total
     from public.follow_requests r
    where (case when v_dir = 'in' then r.target_id = v_uid else r.requester_id = v_uid end)
-     and not public.tastecard_v3_blocked(r.requester_id, r.target_id);
+     and not public.tastecard_v3_blocked(r.requester_id, r.target_id)
+     and (v_status is null or r.status = v_status);
 
   for v_id in
     select r.id
       from public.follow_requests r
      where (case when v_dir = 'in' then r.target_id = v_uid else r.requester_id = v_uid end)
        and not public.tastecard_v3_blocked(r.requester_id, r.target_id)
+       and (v_status is null or r.status = v_status)
      order by r.created_at desc, r.id desc
      offset v_cursor limit v_limit
   loop
@@ -2304,7 +2465,9 @@ begin
     'items', v_items,
     'nextCursor', case when v_cursor + v_limit < v_total then v_cursor + v_limit else null end,
     'total', v_total,
-    'direction', v_dir
+    'direction', v_dir,
+    'status', v_status,
+    'counts', v_counts
   );
 end;
 $$;
@@ -3253,9 +3416,29 @@ end;
 $$;
 
 /**
- * 비공개 개인 기록 — **차단된 상대**에 대해 내가 쓴 메모 목록(Stage 4A 제안 반영).
- *   · 내 것(owner_id = 나)이고 차단 관계인 사람만 보여 줍니다. 상대가 차단했든 내가 차단했든 포함.
- *   · 메모 원문·마지막 수정 시각만 돌려줍니다(그룹 이름 등 상대 정보 없음).
+ * 개인 기록(비공개 보관 메모·그룹) 범위 — 지금 Following·Followers·Archive 로 관리할 수 없는 상대.
+ *   · 차단 관계(내가 차단했든 상대가 차단했든) 포함.
+ *   · 차단 해제 직후처럼 관계가 끝나 can_note 가 아닌 상대(비팔로우) 포함 — 기존에 내가 쓴 메모·그룹을
+ *     계속 조회·삭제할 수 있게 하기 위함(2026-12-18 사용자 검수 반영).
+ *   · 내가 쓴 메모·내 그룹 소속은 소유자 데이터이므로 조회·삭제를 허용합니다.
+ */
+create or replace function public.tastecard_v3_private_record_scope(p_uid uuid, p_other uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select p_uid is not null and p_other is not null and p_uid <> p_other
+     and not public.tastecard_v3_can_note(p_uid, p_other)
+$$;
+
+/**
+ * 비공개 개인 기록 — **차단된 상대 또는 관계 종료 후 비팔로우 상태**의 상대에 대해 내가 쓴 메모·그룹 소속.
+ *   · 내 것(owner_id = 나)만 봅니다. 상대가 나에 대해 쓴 기록은 보이지 않습니다.
+ *   · 메모만 있는 사람, 그룹 소속만 있는 사람(메모 없음) 모두 한 줄로 돌려줍니다.
+ *   · `note` 는 메모가 없으면 null, `groups` 는 내가 그 사람을 넣어 둔 내 그룹 이름 목록입니다.
+ *     (그룹 하나만 빼는 것은 `remove_private_group`, 메모·그룹 전부는 `remove_private_record`)
  */
 create or replace function public.tastecard_v3_list_private_records()
 returns jsonb
@@ -3268,21 +3451,49 @@ declare
   v_uid uuid := public.tastecard_v3_require_permanent();
   v_items jsonb;
 begin
-  select coalesce(jsonb_agg(jsonb_build_object(
-           'userId', n.followee_id, 'note', n.note, 'updatedAt', n.updated_at
-         ) order by n.updated_at desc, n.followee_id), '[]'::jsonb)
+  with note_rows as (
+    select n.followee_id as user_id, n.note as note, n.updated_at as note_updated_at
+      from public.personal_notes n
+     where n.owner_id = v_uid
+       and coalesce(n.note, '') <> ''
+  ),
+  group_rows as (
+    select distinct m.followee_id as user_id
+      from public.contact_group_members m
+     where m.owner_id = v_uid
+  ),
+  people as (
+    select coalesce(n.user_id, g.user_id) as user_id, n.note, n.note_updated_at
+      from note_rows n
+      full outer join group_rows g on g.user_id = n.user_id
+  ),
+  scoped as (
+    select p.user_id, p.note, p.note_updated_at
+      from people p
+     where public.tastecard_v3_private_record_scope(v_uid, p.user_id)
+  )
+  select coalesce(jsonb_agg(
+           jsonb_build_object(
+             'userId', s.user_id,
+             'note', s.note,
+             'updatedAt', s.note_updated_at,
+             'groups', coalesce((
+               select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) order by g.sort, g.created_at)
+                 from public.contact_groups g
+                 join public.contact_group_members m on m.group_id = g.id
+                where g.owner_id = v_uid and m.followee_id = s.user_id), '[]'::jsonb)
+           )
+           order by s.note_updated_at desc nulls last, s.user_id
+         ), '[]'::jsonb)
     into v_items
-    from public.personal_notes n
-   where n.owner_id = v_uid
-     and coalesce(n.note, '') <> ''
-     and public.tastecard_v3_blocked(v_uid, n.followee_id);
+    from scoped s;
   return jsonb_build_object('items', v_items, 'total', jsonb_array_length(v_items));
 end;
 $$;
 
 /**
- * 비공개 개인 기록 삭제 — 차단된 상대에 대해 내가 쓴 메모와 내 그룹 소속을 지웁니다(내 것만).
- *   · 차단 관계인 상대에게만 허용합니다(아니면 not_blocked).
+ * 비공개 개인 기록 삭제 — 차단되었거나 관계가 끝난(비팔로우) 상대에 대해 내가 쓴 메모와 내 그룹 소속을 지웁니다(내 것만).
+ *   · 지금 Following·Followers·Archive 로 관리 중인 상대(can_note=true)는 일반 경로로 정리하도록 `not_blocked` 로 거절합니다.
  *   · 상대에 대한 내 기록만 지우고, 상대가 나에 대해 쓴 기록은 건드리지 못합니다.
  */
 create or replace function public.tastecard_v3_remove_private_record(p_user uuid)
@@ -3300,8 +3511,9 @@ begin
   if p_user is null or p_user = v_uid then
     raise exception '대상을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
   end if;
-  if not public.tastecard_v3_blocked(v_uid, p_user) then
-    raise exception '차단 관계인 상대의 기록만 이 경로로 삭제할 수 있습니다.' using errcode = '22023', hint = 'not_blocked';
+  if not public.tastecard_v3_private_record_scope(v_uid, p_user) then
+    raise exception '지금 Following·Archive 에서 관리 중인 상대입니다. 그 화면에서 메모·그룹을 정리해 주세요.'
+      using errcode = '22023', hint = 'not_blocked';
   end if;
 
   delete from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
@@ -3313,6 +3525,38 @@ begin
                                         jsonb_build_object('notes', v_notes, 'groupMemberships', v_members));
   return jsonb_build_object('ok', true, 'removed', (v_notes + v_members) > 0,
                             'notesRemoved', v_notes, 'groupMembershipsRemoved', v_members);
+end;
+$$;
+
+/** 비공개 개인 기록에서 내 그룹 하나만 빼기 — 내 그룹 소속 한 행만 삭제합니다(내 그룹·내 소속만). */
+create or replace function public.tastecard_v3_remove_private_group(p_user uuid, p_group uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_n int := 0;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  if p_user is null or p_user = v_uid or p_group is null then
+    raise exception '대상을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+  if not public.tastecard_v3_private_record_scope(v_uid, p_user) then
+    raise exception '지금 Following·Archive 에서 관리 중인 상대입니다. 그 화면에서 메모·그룹을 정리해 주세요.'
+      using errcode = '22023', hint = 'not_blocked';
+  end if;
+  if not exists (select 1 from public.contact_groups g where g.id = p_group and g.owner_id = v_uid) then
+    raise exception '그룹을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+
+  delete from public.contact_group_members m
+   where m.owner_id = v_uid and m.followee_id = p_user and m.group_id = p_group;
+  get diagnostics v_n = row_count;
+  perform public.tastecard_v3_log_event('private_record_group_removed', v_uid, p_user,
+                                        jsonb_build_object('group', p_group, 'removed', v_n > 0));
+  return jsonb_build_object('ok', true, 'removed', v_n > 0, 'groupMembershipsRemoved', v_n);
 end;
 $$;
 
@@ -3586,7 +3830,9 @@ begin
 end;
 $$;
 
-/** 이름 검색 노출 선택 — 기본 false. 켜기/끌기 모두 문구 버전 확인을 요구합니다. */
+/** 이름 검색 노출 선택 — 2026-12-18 확정: 기본 허용(opt-out). 본인이 끌 때 `p_enabled=false`.
+ *  선택할 때마다 searchable_explicit=true 로 기록합니다(다음 정책 변경 때도 이 선택을 유지하기 위함).
+ *  문구 버전을 보내면 현재 버전과 대조합니다. */
 create or replace function public.tastecard_v3_set_searchable(
   p_enabled boolean default false,
   p_policy_version text default null
@@ -3611,7 +3857,10 @@ begin
     raise exception '먼저 내 명함을 만들어 주세요.' using errcode = 'P0001', hint = 'profile_required';
   end if;
 
-  update public.profile_cards c set searchable = coalesce(p_enabled, false) where c.user_id = v_uid;
+  update public.profile_cards c
+     set searchable = coalesce(p_enabled, false),
+         searchable_explicit = true
+   where c.user_id = v_uid;
   perform public.tastecard_v3_log_event(
     case when coalesce(p_enabled, false) then 'searchable_on' else 'searchable_off' end,
     v_uid, v_uid, jsonb_build_object('policyVersion', v_current, 'ack', v_ack is not null));
@@ -4010,6 +4259,9 @@ begin
        'tastecard_v3_policy_version', 'tastecard_v3_archive_policy_version',
        'tastecard_v3_search_policy', 'tastecard_v3_request_ttl_days',
        'tastecard_v3_reject_retry_days',
+       -- Stage 4A.1
+       'tastecard_v3_default_searchable', 'tastecard_v3_request_history_days',
+       'tastecard_v3_expire_request_if_due', 'tastecard_v3_private_record_scope',
        'tastecard_v3_pair_key', 'tastecard_v3_lock_pair', 'tastecard_v3_lock_archive_subject',
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
        'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
@@ -4048,6 +4300,7 @@ begin
        'tastecard_v3_list_archive', 'tastecard_v3_get_archive', 'tastecard_v3_delete_archive',
        'tastecard_v3_get_note', 'tastecard_v3_save_note', 'tastecard_v3_remove_note',
        'tastecard_v3_list_private_records', 'tastecard_v3_remove_private_record',
+       'tastecard_v3_remove_private_group',
        'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
        'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
@@ -4119,6 +4372,8 @@ begin
        'tastecard_v3_policy_version', 'tastecard_v3_archive_policy_version',
        'tastecard_v3_search_policy', 'tastecard_v3_request_ttl_days',
        'tastecard_v3_reject_retry_days',
+       'tastecard_v3_default_searchable', 'tastecard_v3_request_history_days',
+       'tastecard_v3_expire_request_if_due', 'tastecard_v3_private_record_scope',
        'tastecard_v3_pair_key', 'tastecard_v3_lock_pair', 'tastecard_v3_lock_archive_subject',
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
        'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
@@ -4158,6 +4413,7 @@ begin
        'tastecard_v3_list_archive', 'tastecard_v3_get_archive', 'tastecard_v3_delete_archive',
        'tastecard_v3_get_note', 'tastecard_v3_save_note', 'tastecard_v3_remove_note',
        'tastecard_v3_list_private_records', 'tastecard_v3_remove_private_record',
+       'tastecard_v3_remove_private_group',
        'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
        'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
@@ -4316,9 +4572,10 @@ create trigger archive_entries_block_guard
   for each row execute function public.tastecard_v3_archive_block_guard();
 
 -- ============================================================
--- 11c. 개인정보 정리 — 만료 요청·끝난 요청의 소개·복구 티켓·복원된 Archive 스냅샷
+-- 11c. 개인정보 정리 — 만료 요청·끝난 요청의 소개·요청 이력·복구 티켓·복원된 Archive 스냅샷
 --      pg_cron 이 service_role 로 주기 실행합니다(migrations/v3.0/README.md).
 --      기본값은 "남길 것을 최소로"입니다. p_dry_run=true 면 세기만 합니다.
+--      · 종결 요청 이력 보관 기간은 v3_settings.follow_request_history_days (0 = 삭제 안 함).
 -- ============================================================
 create or replace function public.tastecard_v3_prune_private_data(
   p_dry_run boolean default true,
@@ -4336,6 +4593,8 @@ declare
   v_events int := 0;
   v_restored int := 0;
   v_expired int := 0;
+  v_history_days int := public.tastecard_v3_request_history_days();
+  v_old_requests int := 0;
 begin
   -- 1) 끝난(또는 만료된) 요청의 소개 행 — 종결 즉시 지우는 것이 기본이지만 잔여분을 쓿어냅니다.
   select count(*) into v_intros
@@ -4363,10 +4622,19 @@ begin
     from public.follow_requests r
    where r.status = 'pending' and r.expires_at is not null and r.expires_at <= now();
 
+  -- 6) 종결된 지 오래된 요청 이력 — 보관 일수(follow_request_history_days)를 넘긴 행(0 이하는 삭제 안 함)
+  if v_history_days > 0 then
+    select count(*) into v_old_requests
+      from public.follow_requests r
+     where r.status <> 'pending'
+       and coalesce(r.responded_at, r.created_at) < now() - make_interval(days => greatest(v_history_days, 1));
+  end if;
+
   if v_dry then
     return jsonb_build_object('ok', true, 'dry_run', true,
       'terminalRequestIntros', v_intros, 'staleRecoveryTickets', v_tickets,
-      'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired);
+      'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired,
+      'oldTerminalRequests', v_old_requests, 'requestHistoryDays', v_history_days);
   end if;
 
   delete from public.follow_request_intros i
@@ -4380,11 +4648,17 @@ begin
      set card = null, handle = null, name_ko = null, name_en = null,
          card_updated_at = null, card_status = 'purged', updated_at = now()
    where a.status = 'restored' and a.card is not null;
+  if v_history_days > 0 then
+    delete from public.follow_requests r
+     where r.status <> 'pending'
+       and coalesce(r.responded_at, r.created_at) < now() - make_interval(days => greatest(v_history_days, 1));
+  end if;
   perform public.tastecard_v3_expire_requests(1000);
 
   return jsonb_build_object('ok', true, 'dry_run', false,
     'terminalRequestIntros', v_intros, 'staleRecoveryTickets', v_tickets,
-    'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired);
+    'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired,
+    'oldTerminalRequests', v_old_requests, 'requestHistoryDays', v_history_days);
 end;
 $$;
 

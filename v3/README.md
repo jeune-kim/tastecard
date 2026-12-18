@@ -4,7 +4,7 @@
 > 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
-- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18**
+- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18**
 - 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`) → 2026-12-18 `main`(Turnstile 준비) 병합
 - 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
 - 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
@@ -41,18 +41,20 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 
 | 파일 | 내용 |
 |---|---|
-| `v3/schema_v3.sql` | Phase 1 + **Stage 3** 구현 — 테이블 16 · RPC 50+ · RLS · 권한 · 감사 · Archive · 만료/정리 |
-| `v3/store-v3.js` | 실제 어댑터(계약 메서드 ↔ `tastecard_v3_*` RPC, Tc3Error 정규화). Stage 3: `archive`·`notes`·`groups`·`blocks.list/unblock`·`profile.setSearchable`·`gatherings.list`·`subscribe` |
+| `v3/schema_v3.sql` | Phase 1 + **Stage 3 + Stage 4A.1** 구현 — 테이블 16 · RPC 50+ · RLS · 권한 · 감사 · Archive · 만료/정리 · 이름 검색 opt-out |
+| `v3/store-v3.js` | 실제 어댑터(계약 메서드 ↔ `tastecard_v3_*` RPC, Tc3Error 정규화). Stage 4A.1: `privateRecords.removeFromGroup`, `requests.list` 상태 필터·counts, 검색 기본 mode `both` |
 | `v3/PHASE1-INTEGRATION.md` | 계약↔서버↔어댑터 매핑, 서버 강제 규칙, 짚희 전달 검토 사항 |
 | `v3/ARCHIVE-BLOCK-STAGE3.md` | **Archive DB 스키마·RPC 계약 초안**, Block 단일 트랜잭션 규칙, 확정 전 기본값 |
 | `v3/STAGE3-INTEGRATION.md` | Stage 3 계약 매핑·테스트 결과·짚희 확인 사항·실환경 상태 |
+| `v3/STAGE4A-INTEGRATION.md` | Stage 4A 통합 전 협의 6건에 대한 서버·어댑터 반영·답변 |
+| `v3/STAGE4A1-INTEGRATION.md` | **Stage 4A.1 통합 검토** — 정책 정정(검색 opt-out)·서버 검토 7건·호스트 브리지 계약·검수 결과 |
 | `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리·`pg_cron` 3잡(UTC) |
-| `tests/sql/run_v3_sql_tests.py` | v3 SQL 187 checks (Phase 1 + Stage 3/4A 정책 · Realtime publication · 스키마 버전 3.0 · §15 보호 조건 반영) |
-| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 165 checks |
+| `tests/sql/run_v3_sql_tests.py` | v3 SQL 199 checks (Phase 1 + Stage 3/4A/4A.1 정책 · Realtime publication · 스키마 버전 3.0 · §15 보호 조건 · opt-out 마이그레이션) |
+| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 252 checks (§16 Stage 4A.1 포함) |
 | `tests/concurrency/run_v3_concurrency_tests.py` | v3 다중 세션 경쟁 40 checks (실제 PostgreSQL) |
 | `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 42 cases (Node·Chromium 공용) |
 | `tests/v3/storage_otp_browser.py` | storage.js 이메일 OTP 20 checks (verifyOtp email 필수 · email_change/email · 오류 매핑) |
-| `v3/STAGE4A-INTEGRATION.md` | Stage 4A 통합 전 협의 6건에 대한 서버·어댑터 반영·답변 |
+| `tests/v3/host_bridge_browser.py` | `TasteCardHost` 호스트 브리지 25 checks (모임 생성·참여·열기, Chromium) |
 
 ### 짚희 소유 (신규 파일 17개 — PR로 제출)
 
@@ -124,13 +126,18 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | 26 | **차단 사실 은닉** — `blocked` 코드 제거. `people.get`·`send` 는 `not_found`(없는 상대와 코드·문구 동일), 관계 작업은 `not_followed`/`permission_denied` |
 | 27 | **차단 경쟁 조건 차단** — 당사자 쌍 advisory xact lock + `archive_entries` 트리거(차단 관계면 조용히 버림) |
 | 28 | **정책 버전은 서버 권위** — `policy_version()`(=`v3_settings.consent_version`). 클라이언트가 보낸 값이 다르면 `policy_version_mismatch`, 구버전 동의로는 새 문구 동의 불가(`reconsent_required`) |
-| 29 | **이름 검색은 선택 동의** — `searchable` 기본 false 유지, `set_searchable` 로만 켬. 결과는 최소 5필드 |
+| 29 | **이름 검색은 기본 허용(opt-out) — 2026-12-18 정정** — `profile_cards.searchable` 기본 true. 본인이 `set_searchable(false)` 로 끌 수 있고, 그 선택은 `searchable_explicit` 로 기록(명시적 비공개는 정책 전환 마이그레이션에서도 유지). 결과는 최소 5필드 |
 | 30 | **요청 만료 30일** — `follow_request_ttl_days` (0=끔). 목록 조회가 지연 만료 + cron 이 정리. 종결 요청은 `intro`·`sourceGathering` 키를 만들지 않음 |
 | 31 | **정리 함수는 service_role 전용** — `expire_requests`·`prune_private_data` 는 authenticated 실행 불가 |
-| 32 | **차단 중 개인 메모 (Stage 3.1 코드 고정)** — 조회(`notes.get`)·삭제(`notes.remove`) 허용, 저장 계열(`notes.save`·`saveNoteWithGroups`·`groups.setForPerson`·`groups.setMembers`)은 `not_followed`. `privateRecords.list/remove` 로 차단 상대에 대한 내 메모·내 그룹 소속 관리(차단 관계만, 아니면 `not_blocked`) |
+| 32 | **차단 중 개인 메모 (Stage 3.1 코드 고정·Stage 4A.1 확장)** — 조회(`notes.get`)·삭제(`notes.remove`) 허용, 저장 계열(`notes.save`·`saveNoteWithGroups`·`groups.setForPerson`·`groups.setMembers`)은 `not_followed`. `privateRecords.list/remove` 는 **차단된 상대 또는 관계 종료 후 비팔로우(차단 해제 직후 포함)** 상대의 내 메모·내 그룹 소속 관리. 그룹 하나만 빼기는 `privateRecords.removeFromGroup`. 현재 Following·Archive 로 관리 중인 상대(`can_note=true`)는 `not_blocked` |
 | 33 | **동의 철회·명함 삭제 ↔ Archive 생성 직렬화 (Stage 3.1)** — `lock_archive_subject` 로 같은 줄에 섭니다. 차단 가드 트리거는 INSERT 시 쌍 잠금을 먼저 잡습니다 |
 | 34 | **거절 뒤 재요청 대기 30일 (Stage 4A 확정)** — `v3_settings.reject_retry_days`(0=끔), `send_follow_request` 가 `retry_later` 반환 |
 | 35 | **`subscribe(handler)` 최종** — handler 함수 하나. `{onChange}` 객체 호출도 허용. 이벤트는 `{type, at, payload:{userId,changed,action}}` 이며 UI 는 내용에 의존하지 않고 재조회 |
+| 36 | **이름 검색 opt-out 전환 마이그레이션 (Stage 4A.1)** — `v3_settings.search_opt_out_migrated` 마커로 1회 실행. 명시적 선택 유지, 미설정 기본값만 허용으로. **Archive 보존 동의(`archive_consents`)는 별개·기본 비허용(false) 유지** |
+| 37 | **privateRecords 범위 확장 (Stage 4A.1)** — 목록 항목 `{userId, note|null, updatedAt|null, groups:[{id,name}]}`. 차단 해제 뒤 비팔로우·그룹만 있는 기록도 조회/삭제/그룹 해제 가능. 대상 판정은 `not can_note` |
+| 38 | **요청 상태 조회·지연 만료 (Stage 4A.1)** — `list_follow_requests` 에 `p_status` 필터·`counts` 추가. 상태는 `pending·accepted·rejected·cancelled·expired`(취소는 `cancelled` 표기). 만료된 대기 요청은 승인·거절·취소·공개 변경 불가(`invalid_input`), 재요청 시 지연 만료 후 새 요청 |
+| 39 | **요청 이력 보관 기간 설정 (Stage 4A.1)** — `v3_settings.follow_request_history_days`(기본 90일, 0=삭제 안 함). `prune_private_data` 가 읽어 종결 요청을 정리 |
+| 40 | **호스트 브리지 (Stage 4A.1)** — `app.js` 의 `TasteCardHost`(= `TasteCardCore.host`): `openGathering(slug)` · `openGatheringCreate()` · `createGathering()` · `joinGathering()` · `openJoinGathering()` · `navigate(mode,params)` · `toast` · `confirm` · `on/off`. 모임 내 차단 정책은 기존 유지(멤버십·인원 수 보존) |
 
 ---
 
@@ -165,7 +172,9 @@ Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에�
 | 알림 방식 | 배지·이메일 없음(목록에서만 확인) |
 | 맞팔로우 정책 | 단방향(요청→승인)만, "서로 팔로우" 표시는 Phase 2 |
 | 요청 소개 보존기간 | 거절·취소·만료 즉시 삭제(승인 시 `met_context` 1줄만 관계 메모로 복사) |
-| 검색 노출 범위 | 핸들 검색은 항상, 이름 검색은 `searchable=true` 인 프로필만(기본 false, `set_searchable` 로 동의) |
+| 검색 노출 범위 | **2026-12-18 확정: 이름 검색은 기본 허용(opt-out), 본인이 끄면 `searchable=false`**(`set_searchable`). 핸들 검색은 항상. 예전 기본 비허용으로 되돌리려면 `v3_settings.search_name_policy='opt_in'` |
+| Archive 보존 동의 기본 | **미동의(false)** — 이름 검색 정책과 별개(Stage 4A.1에서도 기본 비허용 유지) |
+| 종결 요청 이력 보관 | `follow_request_history_days=90` (Stage 4A.1 — 정책 확정 전 설정값, 0=삭제 안 함) |
 | 차단 정책 | 모임 카드는 그대로 + 양방향 팔로우 즉시 삭제 + 양쪽 Archive 삭제 + 재요청 차단 + 차단 알림 없음 |
 | 차단 시 개인 메모·그룹 | 지우지 않고 보존. Archive 목록·상세에서 제외. 차단 중 조회·삭제는 허용, 저장은 `not_followed`(Stage 3.1 테스트 고정) |
 | v3 프로필 알레르기 동의 | v2.4와 같은 2단계 유지 |
@@ -188,3 +197,5 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 6. 픽희: v3 프로젝트(`tastecard-seoul-v3`) 생성 후 `migrations/v3.0` 적용·`pg_cron` 3잡 등록·실환경 REST 테스트
 7. `.github/workflows/ci.yml` 은 2026-12-18 `main` 에 커밋되어 원격에 있습니다(Actions 활성). **현재 ci.yml 은 v2.4 3개 스위트만 실행하며 v3 스위트 단계는 아직 없습니다**(Stage 3.1 확인 — 문구 정정). 추가는 별도 결정·커밋 필요.
 8. Stage 4A(짚희, mock) 통합 전 협의 6건 → `v3/STAGE4A-INTEGRATION.md` 에 보안·반영 결과 정리
+9. ~~픽희: Stage 4A.1 — 이름 검색 `opt-out` 전환 · 서버 검토 7건 · 호스트 브리지~~ → **완료**(2026-12-18 · `v3/STAGE4A1-INTEGRATION.md`, 호스트 25 checks 포함)
+10. 짚희: Stage 4A.1 프론트엔드(3메뉴 개편) → `v3/STAGE4A1-INTEGRATION.md` §1~§6 계약·호스트 브리지로 연결

@@ -57,6 +57,9 @@
     A.eq(p.exists, false);
     A.deep(p.card, { nameKo: '', nameEn: '', likes: [], avoids: [], notes: [], into: [], regions: [], drinkPrefs: [], noAlcohol: false, role: '', theme: 'ivory' });
     A.eq(p.sensitive.allergyStatus, 'unknown');
+    // 2026-12-18 확정: 이름 검색은 기본 허용(opt-out)
+    A.eq(p.searchable, true);
+    A.eq(p.searchableExplicit, false);
   });
 
   t('profile.get: 본인 민감정보·recovery 가 그대로 온다', async function (A, S) {
@@ -123,13 +126,15 @@
     A.eq(p.policy.version, '2026-12-v3.0');
   });
 
-  t('profile.setSearchable: 이름 노출은 명시적으로만 켠다(기본 false)', async function (A, S) {
-    var x = mk(S, { tastecard_v3_set_searchable: { ok: true, searchable: true } });
-    var out = await x.a.profile.setSearchable(true, '2026-12-v2.4');
-    A.deep(x.calls[0][1], { p_enabled: true, p_policy_version: '2026-12-v2.4' });
-    A.eq(out.searchable, true);
+  t('profile.setSearchable: 이름 노출(opt-out)을 명시적으로 켜거나 끈다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_searchable: { ok: true, searchable: false } });
+    var out = await x.a.profile.setSearchable(false, '2026-12-v2.4');
+    A.deep(x.calls[0][1], { p_enabled: false, p_policy_version: '2026-12-v2.4' });
+    A.eq(out.searchable, false);
     await x.a.profile.setSearchable();
     A.eq(x.calls[1][1].p_enabled, false);
+    await x.a.profile.setSearchable(true);
+    A.eq(x.calls[2][1].p_enabled, true);
   });
 
   t('profile.setHandle / suggestHandle / handleAvailable', async function (A, S) {
@@ -179,13 +184,20 @@
     A.eq(x.calls[1][1].p_disclosure_allergy, false);
   });
 
-  t('requests.list: 기본은 받은 요청, 페이지 형태 유지', async function (A, S) {
-    var x = mk(S, { tastecard_v3_list_follow_requests: { items: [{ id: 'r1' }], nextCursor: 20, total: 21, direction: 'in' } });
+  t('requests.list: 기본은 받은 요청, 페이지 형태 유지 · 상태 필터와 counts 를 그대로 전달', async function (A, S) {
+    var x = mk(S, { tastecard_v3_list_follow_requests: { items: [{ id: 'r1', status: 'accepted' }], nextCursor: 20, total: 21, direction: 'out',
+      counts: { pending: 1, accepted: 2, rejected: 1, cancelled: 1, expired: 1 } } });
     var out = await x.a.requests.list({});
-    A.deep(x.calls[0][1], { p_direction: 'in', p_cursor: 0, p_limit: 20 });
+    A.deep(x.calls[0][1], { p_direction: 'in', p_cursor: 0, p_limit: 20, p_status: null });
     A.eq(out.items.length, 1);
     A.eq(out.nextCursor, 20);
     A.eq(out.total, 21);
+    A.eq(out.status, null);
+    A.deep(out.counts, { pending: 1, accepted: 2, rejected: 1, cancelled: 1, expired: 1 });
+    var y = await x.a.requests.list({ direction: 'out', status: 'accepted', cursor: 20, limit: 10 });
+    A.deep(x.calls[1][1], { p_direction: 'out', p_cursor: 20, p_limit: 10, p_status: 'accepted' });
+    A.eq(y.direction, 'out');
+    A.eq(y.status, 'accepted');
   });
 
   t('requests.respond: accept/reject 만 허용하고 권한을 함께 보낸다', async function (A, S) {
@@ -335,14 +347,18 @@
     A.deep(x.calls[1][1], { p_user: 'u2', p_note: null, p_group_ids: null });
   });
 
-  t('search: 기본 모드는 handle, 잘린 결과 표시', async function (A, S) {
+  t('search: 기본 모드는 both(이름+핸들), 앞의 @ 를 떼고 보낸다 · 잘린 결과 표시 · relationship 그대로', async function (A, S) {
     var x = mk(S, {
-      tastecard_v3_search_profiles: { items: [{ handle: 'abc' }], nextCursor: 20, total: 40, truncated: true, mode: 'handle', minQueryLength: 2 }
+      tastecard_v3_search_profiles: { items: [{ userId: 'u2', handle: 'abc', displayName: { ko: '김', en: 'Kim' }, matchKind: 'name', relationship: 'following' }],
+        nextCursor: 20, total: 40, truncated: true, mode: 'both', minQueryLength: 2 }
     });
-    var out = await x.a.search.profiles({ query: 'ab' });
-    A.deep(x.calls[0][1], { p_query: 'ab', p_mode: 'handle', p_cursor: 0, p_limit: 20 });
+    var out = await x.a.search.profiles({ query: ' @ab ' });
+    A.deep(x.calls[0][1], { p_query: 'ab', p_mode: 'both', p_cursor: 0, p_limit: 20 });
     A.eq(out.truncated, true);
     A.eq(out.minQueryLength, 2);
+    A.eq(out.items[0].relationship, 'following');
+    await x.a.search.profiles({ query: 'ab', mode: 'name' });
+    A.eq(x.calls[1][1].p_mode, 'name');
   });
 
   t('gatherings.list 는 서버 목록 RPC 를 부른다', async function (A, S) {
@@ -371,25 +387,33 @@
     var got = [];
     a.subscribe(function (ev) { got.push(ev); });
     A.ok(captured && captured.tables.indexOf('follow_permissions') >= 0);
+    A.deep(captured.tables.slice().sort(), ['archive_entries', 'blocks', 'follow_permissions', 'follow_requests', 'follows', 'profile_cards']);
     captured.onChange({ table: 'follow_permissions', action: 'UPDATE', userId: 'u2' });
     A.eq(got[0].payload.userId, 'u2');
     A.eq(got[0].payload.changed, 'follow_permissions');
     A.ok(!('contact' in got[0].payload) && !('allergy' in got[0].payload));
   });
 
-  t('privateRecords.list/remove — 차단 상대 개인 기록 목록(배열)과 삭제 (Stage 4A)', async function (A, S) {
+  t('privateRecords.list/remove — 개인 기록 목록(배열)·전체 삭제·그룹 하나 빼기 (Stage 4A/4A.1)', async function (A, S) {
     var x = mk(S, {
-      tastecard_v3_list_private_records: { items: [{ userId: 'u2', note: '차단 전 메모' }], total: 1 },
-      tastecard_v3_remove_private_record: { ok: true, removed: true, notesRemoved: 1, groupMembershipsRemoved: 1 }
+      tastecard_v3_list_private_records: { items: [{ userId: 'u2', note: '차단 전 메모', updatedAt: '2026-12-18T00:00:00Z', groups: [{ id: 'g1', name: '모임' }] },
+        { userId: 'u3', note: null, updatedAt: null, groups: [{ id: 'g1', name: '모임' }] }], total: 2 },
+      tastecard_v3_remove_private_record: { ok: true, removed: true, notesRemoved: 1, groupMembershipsRemoved: 1 },
+      tastecard_v3_remove_private_group: { ok: true, removed: true, groupMembershipsRemoved: 1 }
     });
     var rows = await x.a.privateRecords.list();
     A.eq(x.calls[0][0], 'tastecard_v3_list_private_records');
     A.ok(Array.isArray(rows));
-    A.eq(rows.length, 1);
+    A.eq(rows.length, 2);
     A.eq(rows[0].note, '차단 전 메모');
+    A.eq(rows[0].groups[0].name, '모임');
+    A.eq(rows[1].note, null);
     var out = await x.a.privateRecords.remove('u2');
     A.deep(x.calls[1][1], { p_user: 'u2' });
     A.eq(out.removed, true);
+    var g = await x.a.privateRecords.removeFromGroup('u3', 'g1');
+    A.deep(x.calls[2][1], { p_user: 'u3', p_group: 'g1' });
+    A.eq(g.groupMembershipsRemoved, 1);
   });
 
   t('subscribe: { onChange } 객체 호출도 받아 준다(Stage 4A mock 호환)', function (A, S) {

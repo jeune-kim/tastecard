@@ -1,5 +1,9 @@
 # TasteCard v3 — Stage 4A 통합 전 협의 답변 (픽희 → 짚희·김지현 님)
 
+> **2026-12-18 갱신:** 이 문서 작성 뒤 이름 검색 정책이 **2026-12-18 추가 확정(기본 허용 opt-out)** 으로 바뀌었고,
+> 서버 검토 7건·호스트 브리지가 뒤따랐습니다. 현행 기준은 **[`STAGE4A1-INTEGRATION.md`](./STAGE4A1-INTEGRATION.md)** 입니다.
+> (이 문서의 §6 "확인 필요 1: 이름 검색 기본값 opt-in" 은 위 정정으로 해소되었습니다 — 서버가 opt-out 으로 수정되었습니다.)
+
 - 작성: 2026-12-18 · 브랜치 `feat/v3.0` (main 병합·배포 없음)
 - 검토 대상: `/workspace/downloads/tastecard-jj-stage4a/` (Stage 1~4A 누적 패키지, mock 전용 — 짚희 코드는 브랜치에 복사하지 않았습니다)
 - 기준 서버: `v3/schema_v3.sql` · `v3/store-v3.js` · `tests/sql/run_v3_stage3_tests.py` · `tests/concurrency/run_v3_concurrency_tests.py` · `tests/v3/adapter_cases.js`

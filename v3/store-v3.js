@@ -127,6 +127,10 @@
       userId: userId || null,
       handle: null,
       version: 0,
+      // 2026-12-18 확정: 이름 검색은 기본 허용(opt-out). 명함이 없으면 아직 끄지 않은 상태다.
+      searchable: true,
+      searchableExplicit: false,
+      searchPolicy: null,
       card: {
         nameKo: '', nameEn: '', likes: [], avoids: [], notes: [], into: [],
         regions: [], drinkPrefs: [], noAlcohol: false, role: '', theme: 'ivory'
@@ -240,6 +244,8 @@
             version: out.version || 1,
             updatedAt: out.updatedAt || null,
             searchable: out.searchable === true,
+            searchableExplicit: out.searchableExplicit === true,
+            searchPolicy: out.searchPolicy || null,
             adultConfirmed: out.adultConfirmed === true,
             card: out.card || base.card,
             sensitive: out.sensitive || base.sensitive,
@@ -276,7 +282,7 @@
           p_policy_version: i.policyVersion || (policyCache && policyCache.consentVersion) || null
         }).then(function (d) { return unwrap(d, 'set_profile_sensitive'); });
       },
-      /** 이름 검색 노출 — 기본 닫힘. 켜기 전에 문구 버전을 서버 값으로 확인합니다. */
+      /** 이름 검색 노출 — 2026-12-18 확정: 기본 허용(opt-out). 본인이 끌 때 enabled=false. */
       setSearchable: function (enabled, policyVersion) {
         return call('tastecard_v3_set_searchable', {
           p_enabled: enabled === true,
@@ -326,10 +332,14 @@
         return call('tastecard_v3_list_follow_requests', {
           p_direction: o.direction === 'out' ? 'out' : 'in',
           p_cursor: o.cursor || 0,
-          p_limit: o.limit || 20
+          p_limit: o.limit || 20,
+          p_status: o.status || null
         }).then(function (d) {
           var out = page(d);
           out.direction = (d && d.direction) || o.direction;
+          out.status = (d && d.status) || o.status || null;
+          // 상태별 건수(pending/accepted/rejected/cancelled/expired) — 서버가 주면 그대로 전달
+          out.counts = (d && d.counts && typeof d.counts === 'object') ? d.counts : {};
           return out;
         });
       },
@@ -479,18 +489,24 @@
       }
     };
 
-    /* ---------- 비공개 개인 기록(차단된 상대에 대해 내가 쓴 메모) — Stage 4A ---------- */
+    /* ---------- 비공개 개인 기록(차단·관계 종료 후 상대에 대해 내가 쓴 메모·그룹) — Stage 4A/4A.1 ---------- */
     var privateRecords = {
-      /** Stage 4A UI(IntegrationSettings records)는 배열을 기대합니다. */
+      /** Stage 4A UI(IntegrationSettings records)는 배열을 기대합니다.
+       *  항목: { userId, note(text|null), updatedAt(ISO|null), groups:[{id,name}] } */
       list: function () {
         return call('tastecard_v3_list_private_records').then(function (d) {
           return (d && d.items) || [];
         });
       },
-      /** 차단된 상대에 대한 내 메모 + 내 그룹 소속을 삭제합니다(내 것만). */
+      /** 그 상대에 대한 내 메모 + 내 그룹 소속 전부를 삭제합니다(내 것만). */
       remove: function (userId) {
         return call('tastecard_v3_remove_private_record', { p_user: userId })
           .then(function (d) { return unwrap(d, 'remove_private_record'); });
+      },
+      /** 내 그룹 하나에서만 그 사람을 뺍니다(그룹 해제). */
+      removeFromGroup: function (userId, groupId) {
+        return call('tastecard_v3_remove_private_group', { p_user: userId, p_group: groupId })
+          .then(function (d) { return unwrap(d, 'remove_private_group'); });
       }
     };
 
@@ -537,14 +553,16 @@
     var search = {
       profiles: function (q) {
         var o = q || {};
+        // Stage 4A UI·mock 과 같은 기본값: 이름+핸들 함께 검색(both). 앞의 '@' 는 떼고 보냅니다.
+        var query = String(o.query == null ? '' : o.query).trim().replace(/^@/, '');
         return call('tastecard_v3_search_profiles', {
-          p_query: o.query || '',
-          p_mode: o.mode || 'handle',
+          p_query: query,
+          p_mode: o.mode || 'both',
           p_cursor: o.cursor || 0,
           p_limit: o.limit || 20
         }).then(function (d) {
           var out = page(d);
-          out.mode = (d && d.mode) || o.mode || 'handle';
+          out.mode = (d && d.mode) || o.mode || 'both';
           out.truncated = !!(d && d.truncated);
           out.minQueryLength = (d && d.minQueryLength) || 2;
           return out;

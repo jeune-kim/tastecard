@@ -86,8 +86,39 @@
     consent: false,
     inviteToken: null,
     myConsent: null,
-    session: { userId: null, lost: false }
+    session: { userId: null, lost: false },
+    // v3 호스트 브리지(Stage 4A.1) — 모임 생성 폼 프리필 · 모달 확인 Promise 취소 처리
+    hostPrefill: null,
+    modalCancel: null
   };
+
+  /* ------------------------------------------------------------
+     Host events — v3 UI(짚희 Stage 4A.1)가 모임 생성·참여·열기 결과를 받는 콜백 창구
+     ------------------------------------------------------------ */
+  var hostListeners = {};
+  function hostOn(name, cb) {
+    if (typeof cb !== 'function') return function () {};
+    var key = String(name || '');
+    (hostListeners[key] = hostListeners[key] || []).push(cb);
+    return function () { hostOff(key, cb); };
+  }
+  function hostOff(name, cb) {
+    var arr = hostListeners[String(name || '')];
+    if (!arr) return;
+    var i = arr.indexOf(cb);
+    if (i >= 0) arr.splice(i, 1);
+  }
+  function hostEmit(name, payload) {
+    var arr = (hostListeners[String(name || '')] || []).slice();
+    arr.forEach(function (cb) {
+      try { cb(payload || {}); } catch (e) { if (global.console) console.warn('[TasteCard host] ' + name, e); }
+    });
+    try {
+      if (typeof global.CustomEvent === 'function' && global.dispatchEvent) {
+        global.dispatchEvent(new global.CustomEvent('tastecard:host:' + name, { detail: payload || {} }));
+      }
+    } catch (e) { /* ignore */ }
+  }
 
   /* ------------------------------------------------------------
      Utils
@@ -1423,8 +1454,11 @@
     var r = parseRoute();
     state.route = r;
     state.shareCard = null;
+    if (r.name !== 'host') state.hostPrefill = null;
     cleanup();
     showView(r.name === 'missing' ? 'missing' : r.name);
+    hostEmit('route', { name: r.name, slug: r.slug || null });
+    if (r.name === 'gathering') hostEmit('gathering-opened', { slug: r.slug, hasToken: !!r.token });
 
     if (r.name === 'home') renderHome();
     else if (r.name === 'build') renderBuild();
@@ -1556,6 +1590,8 @@
     var title = $('#hostTitle');
     var region = $('#hostRegion');
     var name = $('#hostName');
+    if (title && !title.value && state.hostPrefill && state.hostPrefill.title) title.value = state.hostPrefill.title;
+    if (region && !region.value && state.hostPrefill && state.hostPrefill.region) region.value = state.hostPrefill.region;
     if (name && !name.value && state.myCard) name.value = state.myCard.nameKo;
     if (region && !region.value && state.myCard && state.myCard.regions.length) region.value = state.myCard.regions[0];
     // v2.4: 방장 폼에서도 수집 동의 없이는 알레르기 공유를 켤 수 없습니다.
@@ -1672,6 +1708,7 @@
           // 방금 발급된 토큰을 같은 탭의 sessionStorage 에도 보관합니다.
           // (모임방으로 이동하면 주소에 토큰이 없을 때 renderGathering 이 상태를 비우므로, 초대 링크가 사라지지 않게 합니다.)
           if (g.invite_token && Store.rememberInvite) Store.rememberInvite(g.slug, g.invite_token);
+          hostEmit('gathering-created', { id: g.id, slug: g.slug, via: 'host-form' });
           navigate('#g/' + g.slug);
         });
       })
@@ -2317,6 +2354,7 @@
             return refreshCards(g, false).then(function () {
               state.joined = true;
               state.gathering = Object.assign({}, state.gathering || g, { needs_join: false, member_count: state.gatheringCards.length });
+              hostEmit('gathering-joined', { id: g.id, slug: g.slug });
               paintGathering(state.gathering, state.gatheringCards);
             });
           });
@@ -3443,10 +3481,15 @@
   function closeModal() {
     var modal = $('#modal');
     if (!modal) return;
+    var cancel = state.modalCancel;
+    state.modalCancel = null;
     modal.hidden = true;
     document.body.classList.remove('is-locked');
     var content = $('#modalContent');
     if (content) content.innerHTML = '';
+    if (typeof cancel === 'function') {
+      try { cancel(); } catch (e) { /* ignore */ }
+    }
   }
 
   function openConfirm(title, text, confirmLabel, onConfirm) {
@@ -3845,7 +3888,203 @@
   }
 
   /* Expose pure helpers for tests / console */
+  /* ------------------------------------------------------------
+     v3 호스트 브리지 (Stage 4A.1) — 짚희 3메뉴 UI 가 받는 `host` 객체
+     · host.toast / host.confirm({title,text}) → Promise<boolean>
+     · host.openGathering(slug, {token}) → 기존 v2.4 모임방(#g/{slug}) 열기
+     · host.openGatheringCreate({title, defaultRegion}) → 기존 v2.4 모임 만들기(#/host)
+     · host.createGathering({title, adultConfirmed:true, defaultRegion}) → 모임 생성 후 모임방 열기
+     · host.joinGathering(초대 링크·코드·{slug, token}) / host.openJoinGathering() → 참여
+     · host.navigate(mode, params) — '#' 로 시작하면 앱 경로, 아니면 v3 내부 화면 전환(이벤트/등록 함수)
+     · host.on(name, cb) — 'gathering-opened' · 'gathering-created' · 'gathering-joined' · 'route' · 'navigate'
+     · host.flags — v3 기능 플래그(V3.enabled 등). 모임 내 차단 정책은 기존 유지(멤버십·인원 유지).
+     ------------------------------------------------------------ */
+  var v3Navigator = null;
+  function hostError(code, message) {
+    var e = new Error(message || code);
+    e.name = 'TasteCardHostError';
+    e.code = code;
+    return e;
+  }
+
+  function hostConfirm(opts) {
+    var o = opts || {};
+    var title = o.title || '확인';
+    var text = o.text || '';
+    var yesLabel = o.confirmLabel || o.confirm || '확인';
+    var noLabel = o.cancelLabel || '취소';
+    return new Promise(function (resolve) {
+      var done = false;
+      function finish(value) {
+        if (done) return;
+        done = true;
+        state.modalCancel = null;
+        closeModal();
+        resolve(value);
+      }
+      state.modalCancel = function () { if (!done) { done = true; resolve(false); } };
+      openModal(String(title).toUpperCase(), '' +
+        '<p style="font-size:14px;line-height:1.75;color:var(--ink-2)">' + esc(text) + '</p>' +
+        '<div class="modal-actions">' +
+          '<button class="btn btn-sm btn-solid" type="button" id="hostConfirmYes">' + esc(yesLabel) + '</button>' +
+          '<button class="btn btn-sm btn-line" type="button" id="hostConfirmNo">' + esc(noLabel) + '</button>' +
+        '</div>');
+      var yes = $('#hostConfirmYes');
+      var no = $('#hostConfirmNo');
+      if (yes) yes.addEventListener('click', function () { finish(true); });
+      if (no) no.addEventListener('click', function () { finish(false); });
+    });
+  }
+
+  function hostFlags() {
+    var v3 = CONFIG.V3 || {};
+    return {
+      v3Enabled: v3.enabled === true,
+      schemaExpect: v3.schemaExpect || null,
+      searchPolicy: (v3.search && v3.search.policy) || null,
+      // 모임 내 차단 정책은 추가 결정 전까지 기존 동작 유지 — 차단해도 모임 카드·멤버십·인원 수 그대로
+      gatheringBlockPolicy: 'keep',
+      // v3.0 기능 플래그(결정 전까지 전부 닫힘)
+      auth: (v3.auth && v3.auth.methods) || null,
+      notify: v3.notify || null
+    };
+  }
+
+  var hostBridge = {
+    version: '4A.1',
+    get flags() { return hostFlags(); },
+
+    /** 현재 앱 세션(익명/정식) — v3 UI 의 viewer 로 그대로 씁니다. */
+    session: function () {
+      var s = (Store && typeof Store.session === 'function' ? Store.session() : null) || state.session || {};
+      return {
+        userId: s.userId || null,
+        isPermanent: s.isPermanent === true,
+        handle: (state.myCard && state.myCard.handle) || null
+      };
+    },
+
+    currentRoute: function () {
+      var r = state.route || {};
+      return { name: r.name || null, slug: r.slug || null, token: r.token || null };
+    },
+
+    toast: function (message, tone) {
+      var text = String(message == null ? '' : message);
+      if (tone === 'error' && global.console) console.warn('[TasteCard host]', text);
+      toast(text);
+    },
+
+    confirm: hostConfirm,
+
+    /** 기존 v2.4 모임방 열기 — #g/{slug}(+ 기존 초대 토큰이 있으면 함께). */
+    openGathering: function (slug, opts) {
+      var s = str(slug).toLowerCase();
+      if (!/^[a-z0-9_-]{2,40}$/.test(s)) {
+        return Promise.reject(hostError('invalid_input', '모임 주소를 확인해 주세요.'));
+      }
+      var o = opts || {};
+      var token = o.token || (Store && Store.rememberedInvite ? Store.rememberedInvite(s) : '');
+      if (token && Store && Store.rememberInvite) Store.rememberInvite(s, token);
+      if (token) navigate('#g/' + s + '?t=' + encodeURIComponent(token));
+      else navigate('#g/' + s);
+      return Promise.resolve({ ok: true, slug: s });
+    },
+
+    /** 기존 v2.4 모임 만들기 화면(#/host) — 방장 카드 공유·성인 확인은 기존 폼이 그대로 받습니다. */
+    openGatheringCreate: function (opts) {
+      var o = opts || {};
+      state.hostPrefill = {
+        title: str(o.title).slice(0, 60),
+        region: str(o.defaultRegion || '').slice(0, 40)
+      };
+      hostEmit('gathering-create-requested', {});
+      navigate('#/host');
+      return Promise.resolve({ ok: true, route: '#/host' });
+    },
+
+    /** 모임 생성 콜백 — 이름·성인 확인을 받아 바로 만들고 모임방으로 이동합니다. (v2.4 Store.createGathering 그대로) */
+    createGathering: function (input) {
+      var i = input || {};
+      var title = str(i.title).slice(0, 60);
+      if (!title) return Promise.reject(hostError('invalid_input', '모임 이름을 입력해 주세요.'));
+      if (i.adultConfirmed !== true) return Promise.reject(hostError('adult_required', '만 19세 이상 자기확인이 필요합니다.'));
+      if (!Store || typeof Store.createGathering !== 'function') {
+        return Promise.reject(hostError('server_error', '모임을 만들 수 없습니다.'));
+      }
+      return Store.createGathering({
+        title: title,
+        defaultRegion: str(i.defaultRegion || '').slice(0, 40),
+        maxMembers: i.maxMembers,
+        adultConfirmed: true
+      }).then(function (g) {
+        if (g && g.invite_token && Store.rememberInvite) Store.rememberInvite(g.slug, g.invite_token);
+        state.inviteToken = (g && g.invite_token) || '';
+        hostEmit('gathering-created', { id: g.id, slug: g.slug, via: 'host.createGathering' });
+        navigate('#g/' + g.slug);
+        return { ok: true, id: g.id, slug: g.slug, title: g.title, inviteToken: g.invite_token || null };
+      });
+    },
+
+    /** 기존 v2.4 초대 코드 입력 모달 열기. */
+    openJoinGathering: function () {
+      openJoinModal();
+      return Promise.resolve({ ok: true, mode: 'modal' });
+    },
+
+    /** 모임 참여 콜백 — 초대 링크·코드 문자열 또는 {slug, token} 을 받아 모임방으로 이동합니다. */
+    joinGathering: function (input) {
+      var parsed = null;
+      if (input && typeof input === 'object') {
+        var slug = str(input.slug).toLowerCase();
+        if (!/^[a-z0-9_-]{2,40}$/.test(slug)) {
+          return Promise.reject(hostError('invalid_input', '모임 주소를 확인해 주세요.'));
+        }
+        parsed = { slug: slug, token: str(input.token || '') };
+      } else {
+        parsed = parseInviteInput(input == null ? '' : String(input));
+      }
+      if (!parsed || !parsed.slug) {
+        return Promise.reject(hostError('invalid_input', '초대 링크나 모임 주소를 확인해 주세요.'));
+      }
+      if (parsed.token && Store && Store.rememberInvite) Store.rememberInvite(parsed.slug.toLowerCase(), parsed.token);
+      hostEmit('gathering-joining', { slug: parsed.slug, hasToken: !!parsed.token });
+      navigate('#g/' + parsed.slug + (parsed.token ? '?t=' + encodeURIComponent(parsed.token) : ''));
+      return Promise.resolve({ ok: true, slug: parsed.slug, token: parsed.token || null });
+    },
+
+    /** '#' 경로는 앱 라우트, 그 밖의 mode 는 v3 UI 내부 화면 전환(등록된 navigator 또는 'navigate' 이벤트). */
+    navigate: function (mode, params) {
+      var m = String(mode == null ? '' : mode);
+      var p = params || null;
+      if (m.charAt(0) === '#') {
+        navigate(m);
+        return Promise.resolve({ ok: true, route: m });
+      }
+      if (m === 'gathering' && p && p.slug) return hostBridge.openGathering(p.slug, p);
+      if (m === 'host' || m === 'create-gathering') return hostBridge.openGatheringCreate(p);
+      var detail = { mode: m, params: p };
+      if (typeof v3Navigator === 'function') {
+        try { v3Navigator(detail); } catch (e) { if (global.console) console.warn('[TasteCard host] navigate', e); }
+      }
+      hostEmit('navigate', detail);
+      return Promise.resolve({ ok: true, mode: m });
+    },
+
+    /** v3 셸(3메뉴 UI)이 내부 화면 전환 함수를 등록하면 host.navigate 가 그 함수를 부릅니다. */
+    setNavigator: function (fn) {
+      v3Navigator = typeof fn === 'function' ? fn : null;
+      return function () { if (v3Navigator === fn) v3Navigator = null; };
+    },
+
+    on: hostOn,
+    off: hostOff
+  };
+  global.TasteCardHost = hostBridge;
+
     global.TasteCardCore = {
+    host: hostBridge,
+    hostEvents: { on: hostOn, off: hostOff },
     // 테스트/콘솔용 읽기 전용 스냅샷 (내 브라우저 메모리에 있는 현재 상태)
     _state: function () { return state; },
     normCard: normCard,

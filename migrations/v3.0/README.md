@@ -1,4 +1,4 @@
-# TasteCard v3.0 — 마이그레이션 (Stage 3)
+# TasteCard v3.0 — 마이그레이션 (Phase 1 + Stage 3 + Stage 4A.1)
 
 - 대상: **v3 전용 Supabase 프로젝트**(예: `tastecard-seoul-v3`, `ap-northeast-2`)
 - 파일: `v3/schema_v3.sql` (Phase 1 + Stage 3 가 한 파일에 누적, 재실행 멱등)
@@ -32,9 +32,11 @@
 | `v3_settings.schema_version` | `3.0-stage3` |
 | `v3_settings.recovery_enabled` | `off` (검토 전 기본) |
 | `v3_settings.archive_policy_version` | `2026-12-v3.0` |
-| `v3_settings.search_name_policy` | `opt_in` |
+| `v3_settings.search_name_policy` | `opt_out` (2026-12-18 확정 — 이름 검색 기본 허용) |
 | `v3_settings.follow_request_ttl_days` | `30` |
 | `v3_settings.reject_retry_days` | `30` (거절 뒤 재요청 대기 — Stage 4A 확정) |
+| `v3_settings.follow_request_history_days` | `90` (종결된 요청 이력 보관 일수 — Stage 4A.1, `0` = 삭제 안 함) |
+| `profile_cards.searchable` 기본값 | `true` · `searchable_explicit` 컬럼 · `search_opt_out_migrated` 마커 (verify §17) |
 | 테이블 수 · RLS | `16` · `16` |
 | 함수 권한 감사 `ok` | `true` |
 | anon 실행 가능 v3 함수 | `tastecard_v3_begin_recovery`, `tastecard_v3_redeem_recovery_ticket` 2개 |
@@ -88,11 +90,21 @@ v3 테이블만 지우면 되고 **v2.4 데이터에는 영향이 없습니다.*
 | 키 | 기본 | 켜는 방법 |
 |---|---|---|
 | `recovery_enabled` | `off` | 검토·테스트 완료 후 `update public.v3_settings set value='on' where key='recovery_enabled';` |
-| `search_name_policy` | `opt_in` | 사용자별 `profile_cards.searchable` 이 실제 노출을 결정합니다(기본 false) |
+| `search_name_policy` | `opt_out` | **2026-12-18 확정: 이름 검색 기본 허용(opt-out).** 사용자는 `set_searchable(false)` 로 본인만 끌 수 있습니다. 예전처럼 기본 비허용으로 되돌리려면 `value='opt_in'` 으로 바꿉니다(개별 선택은 `profile_cards.searchable`). |
 | `follow_request_ttl_days` | `30` | `0` 이면 자동 만료를 끕니다(권장하지 않음) |
 | `reject_retry_days` | `30` | 거절된 요청의 재요청 대기 일수(Stage 4A 확정). `0` 이면 제한 없음 |
+| `follow_request_history_days` | `90` | 종결된(accepted/rejected/cancelled/expired) 요청 이력 보관 일수(Stage 4A.1 — 정책 확정 전 설정값). `prune_private_data` 가 이 값을 읽어 `responded_at`(없으면 `created_at`) 기준으로 지웁니다. `0` 이면 자동 삭제 안 함(보관). `prune_private_data` 의 `p_audit_days` 와 달리 SQL 재실행으로 함수를 고치지 않고 이 값만 바꾸면 됩니다. |
 | `consent_version` | `2026-12-v2.4` | 동의·처리방침 문구를 바꾸면 올립니다 → 기존 사용자는 **재동의** 필요 |
 | `archive_policy_version` | `2026-12-v3.0` | Archive 안내 문구를 바꾸면 올립니다 → 기존 동의자는 재동의 필요 |
+
+### 3-1. 이름 검색 opt-out 전환 마이그레이션 (Stage 4A.1, 1회)
+
+`v3/schema_v3.sql` 2-14b 장이 `v3_settings.search_opt_out_migrated` 마커가 없을 때 한 번 돕니다.
+- 예전 opt-in 시기에 **명시적으로 선택한 기록**(`network_events` 의 `searchable_on`/`searchable_off`)이 있거나 현재 `searchable=true` 인 프로필은 `searchable_explicit=true` 로 표시하고 **현재 값을 그대로 둘니다**. (명시적으로 `searchable=false` 를 고른 기존 사용자는 비공개 유지)
+- 한 번도 선택하지 않아 예전 기본값 `false` 였던 프로필만 새 기본값 `true`(허용)로 옮깁니다.
+- 마커가 있으면 재실행해도 다시 돌지 않으므로 운영 중 사용자가 바꾼 선택을 되돌리지 않습니다.
+- `archive_consents.allow_archive` 의 기본값은 **여전히 false(비허용)** — 이름 검색과 별개입니다.
+- 이미 v3 스키마를 적용한 프로젝트는 `v3/schema_v3.sql` 을 한 번 더 실행하면 이 마이그레이션·Realtime replica identity·새 RPC 가 모두 반영됩니다(멱등). 확인은 `verify.sql` §17.
 
 ## 4. `pg_cron` 잡 (v3 프로젝트에만)
 
@@ -135,9 +147,10 @@ select cron.schedule('tc3-cleanup-anon', '17 19 * * *',
 
 ```bash
 python3 -m http.server 8811 &
-python3 tests/sql/run_v3_sql_tests.py          # 187 checks (Phase 1 + Stage 3/4A 정책 · Realtime publication · 스키마 버전 · §15 보호 조건 반영)
-python3 tests/sql/run_v3_stage3_tests.py       # 165 checks (Archive·Block·메모/그룹·검색·모임·만료·차단 중 메모·재요청 대기)
+python3 tests/sql/run_v3_sql_tests.py          # 199 checks (Phase 1 + Stage 3/4A/4A.1 정책 · Realtime publication · 스키마 버전 · §15 보호 조건 · opt-out 마이그레이션)
+python3 tests/sql/run_v3_stage3_tests.py       # 249 checks (Archive·Block·메모/그룹·검색·모임·만료·차단 중 메모·재요청 대기 + Stage 4A.1 §16)
 python3 tests/v3/adapter_browser.py            #  42 checks (store-v3.js 계약 + auth OTP 위임, Chromium)
+python3 tests/v3/host_bridge_browser.py        #  25 checks (TasteCardHost 호스트 브리지 — 모임 생성·참여·열기, Chromium)
 node --test tests/v3/adapter.test.mjs          #  같은 42 케이스를 Node 에서
 python3 tests/v3/storage_otp_browser.py        #  20 checks (storage.js 이메일 OTP — email 필수 · email_change/email · 오류 매핑)
 LD_PRELOAD=... NSS_WRAPPER_... python3 tests/concurrency/run_v3_concurrency_tests.py   # 40 checks (실제 PostgreSQL 다중 세션)

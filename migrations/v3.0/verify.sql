@@ -9,7 +9,9 @@ select 'settings' as section, key, value
  order by key;
 -- 기대: schema_version = 3.0-stage3, recovery_enabled = off,
 --       consent_version = 2026-12-v2.4, archive_policy_version = 2026-12-v3.0,
---       search_name_policy = opt_in, follow_request_ttl_days = 30, reject_retry_days = 30
+--       search_name_policy = opt_out (2026-12-18 확정: 이름 검색 기본 허용),
+--       follow_request_ttl_days = 30, reject_retry_days = 30,
+--       follow_request_history_days = 90 (Stage 4A.1 — 종결 요청 이력 보관 일수, 0 = 삭제 안 함)
 
 -- 2. 테이블 수·RLS ----------------------------------------------------
 select 'tables' as section,
@@ -99,7 +101,8 @@ select 'anon_cleanup_dry_run' as section,
 select 'prune_dry_run' as section,
        public.tastecard_v3_prune_private_data(true) as result;
 -- 기대: terminalRequestIntros / staleRecoveryTickets / oldAuditEvents /
---       restoredArchiveCards / expiredPendingRequests 건수(모두 0 이상)
+--       restoredArchiveCards / expiredPendingRequests / oldTerminalRequests 건수(모두 0 이상)
+--       requestHistoryDays = 90 (v3_settings.follow_request_history_days, 0 이면 이력 삭제 안 함)
 
 -- 13. v2.4 회귀 — 정책 RPC --------------------------------------------
 select 'v2.4_policy' as section, public.tastecard_policy() as result;
@@ -151,3 +154,16 @@ select 'realtime_publication' as section,
 -- 기대: v3_tables = 6, includes_sensitive = false, includes_archive_consents = false
 --       (supabase_realtime publication 이 없는 로컬 DB 에서는 v3_tables = 0 인 1행이 나옵니다.)
 --       목록: follows · follow_permissions · follow_requests · profile_cards · blocks · archive_entries
+
+-- 17. 이름 검색 opt-out 전환(Stage 4A.1) — 기본값·명시 선택 컬럼·마이그레이션 마커 ----
+select 'search_opt_out' as section,
+       (select column_default from information_schema.columns
+         where table_schema = 'public' and table_name = 'profile_cards' and column_name = 'searchable') as searchable_default,
+       (select count(*) from information_schema.columns
+         where table_schema = 'public' and table_name = 'profile_cards' and column_name = 'searchable_explicit') as has_explicit_column,
+       (select value from public.v3_settings where key = 'search_opt_out_migrated') as migrated_at,
+       (select count(*) from public.profile_cards where searchable = false and searchable_explicit = true) as explicit_opt_out,
+       (select count(*) from public.profile_cards where searchable = true and searchable_explicit = false) as default_allowed;
+-- 기대: searchable_default = true, has_explicit_column = 1, migrated_at is not null,
+--       explicit_opt_out = 명시적으로 비공개를 고른 프로필 수, default_allowed = 기본값으로 이름이 허용된 프로필 수
+--       (이미 비공개(searchable=false)를 명시적으로 고른 기존 사용자의 설정은 전환 뒤에도 유지됩니다.)

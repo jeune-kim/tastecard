@@ -213,8 +213,10 @@ def main():
         r.check("account_state 에 schemaVersion·recoveryEnabled 가 실린다",
                 str(st.get("schemaVersion", "")).startswith("3.0") and st.get("recoveryEnabled") is False,
                 json.dumps(st, ensure_ascii=False)[:300])
-        r.check("account_state 에 검색 정책·Archive 동의 상태가 실린다",
-                (st.get("searchPolicy") or {}).get("defaultSearchable") is False
+        r.check("account_state 에 검색 정책(opt-out)·Archive 동의 상태가 실린다",
+                (st.get("searchPolicy") or {}).get("defaultSearchable") is True
+                and (st.get("searchPolicy") or {}).get("nameExposure") == "opt_out"
+                and st.get("searchable") is True
                 and (st.get("archive") or {}).get("allowArchive") is False,
                 json.dumps(st, ensure_ascii=False)[:400])
 
@@ -299,6 +301,10 @@ def main():
 
         res = db.rpc("tastecard_v3_get_my_profile", {})
         mine = (res.get("rows") or [{}])[0].get("result") or {}
+        r.check("새 명함의 이름 검색은 기본 허용(opt-out) — searchable=true·explicit=false",
+                mine.get("searchable") is True and mine.get("searchableExplicit") is False
+                and (mine.get("searchPolicy") or {}).get("nameExposure") == "opt_out",
+                json.dumps({k: mine.get(k) for k in ("searchable", "searchableExplicit", "searchPolicy")}, ensure_ascii=False))
         r.check("내 명함 조회: exists·handle·card·sensitive·recovery 블록",
                 mine.get("exists") is True and mine.get("handle") == "jihyun"
                 and "card" in mine and "sensitive" in mine and "recovery" in mine,
@@ -790,9 +796,63 @@ def main():
                 json.dumps(res, ensure_ascii=False)[:300])
 
         # ============================================================
-        r.section("7. 검색 — 최소 필드 · searchable 기본 닫힘 · 차단 제외")
+        r.section("7. 검색 — 최소 필드 · 이름 검색 opt-out(기본 허용) · 차단 제외")
         db.as_owner()
         db.exec(f"""delete from public.blocks where blocker_id='{U1}' or blocked_id='{U1}'""")
+        # 2026-12-18 확정: 이름 검색은 기본 허용(opt-out). searchable 을 건드리지 않은 U2(김소영)가 이름으로 찾혀야 한다.
+        db.as_perm(U1, "jihyun@example.com")
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        opt_out_items = ((res.get("rows") or [{}])[0].get("result") or {}).get("items") or []
+        r.check("이름 검색 opt-out 기본값: 선택하지 않은 명함이 이름으로 찾힌다",
+                any(x.get("userId") == U2 and x.get("matchKind") == "name" for x in opt_out_items), opt_out_items)
+        db.as_perm(U2, "soyoung@example.com")
+        res = db.rpc("tastecard_v3_set_searchable", {"p_enabled": False, "p_policy_version": "2026-12-v2.4"})
+        r.check("본인이 이름 검색을 끌 수 있다(searchable=false)",
+                (result(res) or {}).get("searchable") is False
+                and (result(res).get("policy") or {}).get("nameExposure") == "opt_out", result(res))
+        row = db.one("select searchable, searchable_explicit from public.profile_cards where user_id = $1", [U2])
+        r.check("끈 선택은 searchable_explicit=true 로 기록된다",
+                row == {"searchable": False, "searchable_explicit": True}, row)
+        db.as_perm(U1, "jihyun@example.com")
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        r.check("끄면 이름으로 찾히지 않는다",
+                ((res.get("rows") or [{}])[0].get("result") or {}).get("items") == [], (res.get("rows") or [{}])[0].get("result"))
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "soyoung", "p_mode": "handle"})
+        r.check("이름을 꺼도 핸들 검색은 유지된다",
+                any(x.get("userId") == U2 for x in (((res.get("rows") or [{}])[0].get("result") or {}).get("items") or [])),
+                (res.get("rows") or [{}])[0].get("result"))
+        db.as_perm(U2, "soyoung@example.com")
+        res = db.rpc("tastecard_v3_set_searchable", {"p_enabled": True, "p_policy_version": "2026-12-v2.4"})
+        r.check("다시 켜면 searchable=true", (result(res) or {}).get("searchable") is True, result(res))
+
+        # --- opt-out 전환 마이그레이션: 명시적 비공개는 유지, 미설정 기본값만 허용으로 ---
+        M1 = "dd000000-0000-4000-8000-000000000001"   # 예전 opt-in 시기에 명시적으로 "끔"을 선택
+        M2 = "dd000000-0000-4000-8000-000000000002"   # 한 번도 선택하지 않음(예전 기본 false)
+        M3 = "dd000000-0000-4000-8000-000000000003"   # 예전에 이름 공개를 켬
+        db.as_owner()
+        for mu, mh in [(M1, "mig_one"), (M2, "mig_two"), (M3, "mig_three")]:
+            db.exec(f"insert into auth.users (id, is_anonymous) values ('{mu}', false) on conflict (id) do nothing")
+            db.exec(f"insert into public.profile_cards (user_id, handle, name_ko, searchable, adult_confirmed) values ('{mu}', '{mh}', '이전{mu[-1]}', {str(mu == M3).lower()}, true)")
+        db.exec(f"insert into public.network_events (actor, action) values ('{M1}', 'searchable_off')")
+        db.exec(f"insert into public.network_events (actor, action) values ('{M3}', 'searchable_on')")
+        db.exec("delete from public.v3_settings where key = 'search_opt_out_migrated'")
+        mig = db.rerun()
+        r.check("opt-out 마이그레이션 재실행이 오류 없이 끝난다", mig.get("ok") is True, json.dumps(mig, ensure_ascii=False)[:300])
+        rows_m = {x["user_id"]: x for x in (db.q("select user_id, searchable, searchable_explicit from public.profile_cards where user_id = any($1)", [[M1, M2, M3]]).get("rows") or [])}
+        r.check("명시적으로 끈 기존 사용자는 비공개(searchable=false) 유지",
+                (rows_m.get(M1) or {}).get("searchable") is False and (rows_m.get(M1) or {}).get("searchable_explicit") is True, rows_m.get(M1))
+        r.check("선택한 적 없는 기존 사용자는 새 기본값(허용)으로 전환",
+                (rows_m.get(M2) or {}).get("searchable") is True and (rows_m.get(M2) or {}).get("searchable_explicit") is False, rows_m.get(M2))
+        r.check("예전에 켰던 사용자는 허용 유지 + 명시 선택으로 기록",
+                (rows_m.get(M3) or {}).get("searchable") is True and (rows_m.get(M3) or {}).get("searchable_explicit") is True, rows_m.get(M3))
+        # 전환 뒤 사용자가 바꾼 선택은 재실행으로 되돌아가지 않는다.
+        db.as_perm(M2, "mig2@example.com")
+        db.rpc("tastecard_v3_set_searchable", {"p_enabled": False})
+        db.as_owner()
+        db.rerun()
+        row = db.one("select searchable from public.profile_cards where user_id = $1", [M2])
+        r.check("전환 뒤 사용자가 고른 비공개는 스키마 재실행에도 유지된다", (row or {}).get("searchable") is False, row)
+
         # 추가 프로필 25개(이름 검색용) + searchable 두 명
         for i in range(25):
             uid = f"90000000-0000-4000-8000-{i:012d}"
@@ -817,7 +877,7 @@ def main():
         named = ((res.get("rows") or [{}])[0].get("result") or {}).get("items") or []
         r.check("name 모드 + searchable=true 인 프로필만 이름으로 찾힌다",
                 sorted(x["matchKind"] for x in named) == ["name", "name"], named)
-        r.check("searchable 기본값(false)인 '대량20'은 이름 검색에서 빠진다",
+        r.check("명시적으로 searchable=false 인 '대량20'은 이름 검색에서 빠진다",
                 all(x["handle"] != "bulk_20" for x in named), [x["handle"] for x in named])
 
         res = db.rpc("tastecard_v3_search_profiles", {"p_query": "bulk", "p_mode": "handle", "p_limit": 100})
