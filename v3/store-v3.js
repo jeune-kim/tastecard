@@ -72,7 +72,13 @@
     not_member: { retryable: false },
     // Stage 4A — 거절 뒤 재요청 대기·차단 상대 전용 개인 기록
     retry_later: { retryable: true },
-    not_blocked: { retryable: false }
+    not_blocked: { retryable: false },
+    // 이메일 OTP 인증(storage.js auth — GoTrue 오류 코드)
+    otp_expired: { retryable: false },
+    email_address_invalid: { retryable: false },
+    over_email_send_rate_limit: { retryable: true, retryAfterMs: 60000 },
+    over_request_rate_limit: { retryable: true, retryAfterMs: 60000 },
+    email_change_not_allowed: { retryable: false }
   };
 
   function tc3Error(code, message, extra) {

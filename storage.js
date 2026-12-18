@@ -31,6 +31,10 @@
   var STORAGE_KEY = 'tastecard.demo.v4';
   var LEGACY_KEYS = ['tastecard.demo.v3', 'tastecard.demo.v2', 'tastecard.demo.v1'];
   var AUTH_UID_KEY = 'tastecard.auth.uid';
+  // 이메일 6자리 OTP 대기 상태(이메일·흐름). 새로고침 뒤에도 코드를 입력할 수 있게 1시간만 보관합니다.
+  var EMAIL_OTP_KEY = 'tastecard.auth.email_otp';
+  var EMAIL_OTP_TTL = 60 * 60 * 1000;
+  var EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
   // SDK 버전 고정(@supabase/supabase-js@2.48.1) + 자체 호스팅 + 무결성(SRI).
   // 외부 CDN 을 부르지 않습니다. 파일이 바뀌면 무결성 검사에서 실행이 막힙니다.
@@ -640,6 +644,39 @@
     try { global.localStorage.setItem(AUTH_UID_KEY, id || ''); } catch (e) { /* ignore */ }
   }
 
+  /* ---------- 이메일 OTP(6자리 코드) 대기 상태 ----------
+     GoTrue 의 verifyOtp 는 email 이 필수입니다(없으면 400 validation_failed).
+     · 익명 → 정식 계정 연결 : updateUser({ email }) → verifyOtp({ email, token, type: 'email_change' })
+     · 일반 이메일 로그인      : signInWithOtp({ email }) → verifyOtp({ email, token, type: 'email' })
+     어느 흐름으로 코드를 보냈는지(이메일·type) 저장했다가 verifyOtp 에 함께 보냅니다. */
+  function readEmailOtp() {
+    try {
+      var raw = global.localStorage.getItem(EMAIL_OTP_KEY);
+      if (!raw) return null;
+      var v = JSON.parse(raw);
+      if (!v || !v.email || typeof v.at !== 'number') return null;
+      if (Date.now() - v.at > EMAIL_OTP_TTL) {
+        global.localStorage.removeItem(EMAIL_OTP_KEY);
+        return null;
+      }
+      return {
+        email: String(v.email),
+        type: v.type === 'email' ? 'email' : 'email_change'
+      };
+    } catch (e) { return null; }
+  }
+
+  function writeEmailOtp(email, type) {
+    try {
+      global.localStorage.setItem(EMAIL_OTP_KEY,
+        JSON.stringify({ email: email, type: type, at: Date.now() }));
+    } catch (e) { /* ignore */ }
+  }
+
+  function clearEmailOtp() {
+    try { global.localStorage.removeItem(EMAIL_OTP_KEY); } catch (e) { /* ignore */ }
+  }
+
   function applySession(ns, created) {
     var id = ns.user.id;
     var prev = readStoredUid();
@@ -954,6 +991,20 @@
       e.raw = msg;
       return e;
     }
+    // Supabase Auth(GoTrue) 이메일 OTP 오류 코드
+    var authCode = String(err.code || '');
+    var authMap = {
+      otp_expired: '인증 코드가 만료되었거나 올바르지 않습니다. 코드를 다시 요청해 주세요.',
+      email_address_invalid: '이 이메일 주소는 사용할 수 없습니다. 다른 주소를 입력해 주세요.',
+      over_email_send_rate_limit: '메일 발송 요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.',
+      over_request_rate_limit: '요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.',
+      email_change_not_allowed: '이 계정에서는 이메일을 바꿀 수 없습니다.'
+    };
+    if (authCode && authMap[authCode]) {
+      var ae = makeError(authMap[authCode], authCode, { hint: authCode });
+      ae.raw = msg;
+      return ae;
+    }
     if (/relation .* does not exist/i.test(msg)) {
       return makeError('Supabase 테이블이 없습니다. supabase_schema.sql 을 먼저 실행해 주세요.', 'schema');
     }
@@ -1065,8 +1116,11 @@
     },
 
     /**
-     * 익명 → 정식 계정 연결 (이메일 6자리 OTP).
-     * · updateUser({email}) 는 **현재 세션의 user_id 를 유지**하므로 기존 모임 카드가 그대로 남습니다.
+     * 이메일 6자리 OTP 인증.
+     * · 익명 → 정식 계정 연결(startEmailLink): updateUser({email}) → verifyOtp type 'email_change'.
+     *   **현재 세션의 user_id 를 유지**하므로 기존 모임 카드가 그대로 남습니다.
+     * · 일반 이메일 로그인(sendEmailCode): signInWithOtp({email}) → verifyOtp type 'email'.
+     * · verifyOtp 에 email 이 없으면 GoTrue 가 400 validation_failed 를 돌려주므로 반드시 함께 보냅니다.
      * · 연결 직후에는 액세스 토큰의 is_anonymous 클레임이 늦게 갱신되므로 refreshSession() 을 부릅니다.
      * · v3 서버는 클레임이 아니라 auth.users.is_anonymous 컬럼을 봅니다.
      */
@@ -1083,26 +1137,70 @@
           } : null;
         }).catch(function (err) { throw mapError(err); });
       },
+      /**
+       * 일반 이메일 로그인 — 6자리 코드를 메일로 받습니다(signInWithOtp).
+       * 검증은 verifyEmailCode() 가 type 'email' 로 합니다.
+       */
+      sendEmailCode: function (email) {
+        var addr = String(email || '').trim();
+        if (!EMAIL_RE.test(addr)) {
+          return Promise.reject(makeError('이메일 주소를 확인해 주세요.', 'invalid_input'));
+        }
+        return ensureSupabase().then(function (sb) {
+          return captchaToken().then(function (tok) {
+            if (!tok && captchaEnabled()) {
+              throw makeError('보안 확인(CAPTCHA)을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.', 'captcha_failed');
+            }
+            var args = { email: addr };
+            if (tok) args.options = { captchaToken: tok };
+            return sb.auth.signInWithOtp(args);
+          });
+        }).then(function (r) {
+          if (r && r.error) throw r.error;
+          writeEmailOtp(addr, 'email');
+          return { pending: true, method: 'email_otp', email: addr, type: 'email' };
+        }).catch(function (err) { throw mapError(err); });
+      },
+      /**
+       * 익명 → 정식 계정 연결 — 현재 세션을 유지한 채 이메일을 붙입니다(updateUser).
+       * 검증은 verifyEmailCode() 가 type 'email_change' 로 합니다.
+       */
       startEmailLink: function (email) {
         var addr = String(email || '').trim();
-        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(addr)) {
+        if (!EMAIL_RE.test(addr)) {
           return Promise.reject(makeError('이메일 주소를 확인해 주세요.', 'invalid_input'));
         }
         return ensureSupabase().then(function (sb) {
           return sb.auth.updateUser({ email: addr });
         }).then(function (r) {
           if (r && r.error) throw r.error;
-          return { pending: true, method: 'email_otp', email: addr };
+          writeEmailOtp(addr, 'email_change');
+          return { pending: true, method: 'email_otp', email: addr, type: 'email_change' };
         }).catch(function (err) { throw mapError(err); });
       },
-      verifyEmailCode: function (code) {
+      /**
+       * 이메일로 받은 6자리 코드를 검증합니다.
+       * · verifyOtp 에 email 을 반드시 함께 보냅니다(빠지면 GoTrue 400 validation_failed).
+       * · 흐름별 type: 익명→계정 연결 'email_change', 일반 이메일 로그인 'email'.
+       * · options(email·type)를 주면 대기 상태보다 그 값을 우선합니다.
+       */
+      verifyEmailCode: function (code, options) {
         var token = String(code || '').replace(/\s+/g, '');
         if (!/^\d{6}$/.test(token)) {
           return Promise.reject(makeError('6자리 인증 코드를 입력해 주세요.', 'invalid_input'));
         }
+        var o = (options && typeof options === 'object') ? options : {};
+        var pending = readEmailOtp() || {};
+        var email = String(o.email || (typeof options === 'string' ? options : '') || pending.email || '').trim();
+        var type = (o.type === 'email' || o.type === 'email_change') ? o.type
+          : (pending.type === 'email' ? 'email' : 'email_change');
+        if (!email) {
+          return Promise.reject(makeError('인증 코드를 다시 요청해 주세요.', 'invalid_input'));
+        }
         return ensureSupabase().then(function (sb) {
-          return sb.auth.verifyOtp({ type: 'email', token: token }).then(function (r) {
+          return sb.auth.verifyOtp({ email: email, token: token, type: type }).then(function (r) {
             if (r && r.error) throw r.error;
+            clearEmailOtp();
             var ns = r && r.data && r.data.session;
             if (ns && ns.user) applySession(ns, false);
             // 연결 직후 클레임 갱신(서버는 컬럼을 보지만, 화면 상태도 맞춥니다).

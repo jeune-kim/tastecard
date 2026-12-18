@@ -114,11 +114,40 @@ select 'cron_jobs' as section, jobid, jobname, schedule, active
 --       세 잡 모두 active = true. 익명 정리 잡이 없으면 Archive 포함 v3 보호 조건이 돌지 않습니다.
 
 -- 15. 익명 정리 함수가 v3 보호 조건(Archive 포함)을 쓰는지 확인 -----------
+--   정리 함수는 보호 조건을 직접 나열하지 않고 tastecard_v3_has_network_data(uuid)
+--   헬퍼를 호출합니다. 그래서 ① 정리 함수가 헬퍼를 부르는지 ② 헬퍼가 Archive 두 테이블을
+--   포함한 v3 보호 테이블 10개를 실제로 보는지 를 확인합니다.
+with defs as (
+  select pg_get_functiondef('public.tastecard_v3_cleanup_orphan_anon_users(boolean)'::regprocedure) as cleanup_def,
+         pg_get_functiondef('public.tastecard_v3_has_network_data(uuid)'::regprocedure) as helper_def
+)
 select 'cleanup_source_has_archive_guard' as section,
-       (pg_get_functiondef('public.tastecard_v3_cleanup_orphan_anon_users(boolean)'::regprocedure)
-         like '%archive_entries%') as has_archive_entries,
-       (pg_get_functiondef('public.tastecard_v3_cleanup_orphan_anon_users(boolean)'::regprocedure)
-         like '%archive_consents%') as has_archive_consents,
-       (pg_get_functiondef('public.tastecard_v3_has_network_data(uuid)'::regprocedure)
-         like '%archive_entries%') as helper_has_archive_entries;
--- 기대: 세 값 모두 true
+       (cleanup_def like '%tastecard_v3_has_network_data%') as cleanup_uses_helper,
+       (helper_def like '%archive_entries%') as helper_has_archive_entries,
+       (helper_def like '%archive_consents%') as helper_has_archive_consents,
+       (helper_def like '%profile_cards%'
+        and helper_def like '%profile_sensitive%'
+        and helper_def like '%follows%'
+        and helper_def like '%follow_requests%'
+        and helper_def like '%personal_notes%'
+        and helper_def like '%contact_groups%'
+        and helper_def like '%contact_group_members%'
+        and helper_def like '%blocks%'
+        and helper_def like '%archive_entries%'
+        and helper_def like '%archive_consents%') as helper_guards_all_10
+  from defs;
+-- 기대: cleanup_uses_helper = true, helper_has_archive_entries = true,
+--       helper_has_archive_consents = true, helper_guards_all_10 = true
+--       (정리 함수 본문에 archive_entries 문자열이 직접 없다고 보호가 없는 것이 아닙니다.)
+
+-- 16. Realtime publication — v3 테이블 6개 -------------------------------
+select 'realtime_publication' as section,
+       count(*) filter (where tablename in ('follows','follow_permissions','follow_requests',
+                                            'profile_cards','blocks','archive_entries')) as v3_tables,
+       coalesce(bool_or(tablename = 'profile_sensitive'), false) as includes_sensitive,
+       coalesce(bool_or(tablename = 'archive_consents'), false) as includes_archive_consents
+  from pg_publication_tables
+ where pubname = 'supabase_realtime' and schemaname = 'public';
+-- 기대: v3_tables = 6, includes_sensitive = false, includes_archive_consents = false
+--       (supabase_realtime publication 이 없는 로컬 DB 에서는 v3_tables = 0 인 1행이 나옵니다.)
+--       목록: follows · follow_permissions · follow_requests · profile_cards · blocks · archive_entries

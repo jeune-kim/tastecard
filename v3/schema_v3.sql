@@ -4393,6 +4393,56 @@ grant execute on function public.tastecard_v3_prune_private_data(boolean, int) t
 revoke all on function public.tastecard_v3_archive_block_guard() from public, anon, authenticated;
 
 -- ============================================================
+-- 11d. Realtime — supabase_realtime publication 에 v3 테이블 6개를 멱등 추가
+--      · v3 실시간 구독 대상: follows · follow_permissions · follow_requests ·
+--        profile_cards · blocks · archive_entries (v3/STAGE3-INTEGRATION.md §7)
+--      · profile_sensitive(연락처·알레르기)·archive_consents·v3_settings 등은
+--        발행하지 않습니다(민감정보·운영 설정).
+--      · 로컬 PGlite·일반 PostgreSQL 에는 supabase_realtime publication 이 없을 수 있어
+--        존재할 때만, 그리고 아직 없는 테이블만 추가합니다(재실행 멱등).
+--      · RLS 가 켜진 테이블의 UPDATE/DELETE 도 policy 평가가 가능하도록
+--        replica identity full 을 함께 설정합니다(v2.4 cards 와 같은 방식).
+-- ============================================================
+do $$
+declare
+  v_tables text[] := array[
+    'follows', 'follow_permissions', 'follow_requests',
+    'profile_cards', 'blocks', 'archive_entries'
+  ];
+  v_table text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach v_table in array v_tables loop
+      if not exists (
+        select 1 from pg_publication_tables
+         where pubname = 'supabase_realtime'
+           and schemaname = 'public'
+           and tablename = v_table
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', v_table);
+      end if;
+      begin
+        execute format('alter table public.%I replica identity full', v_table);
+      exception when others then
+        raise notice 'replica identity 설정을 건너뜁니다(%): %', v_table, sqlerrm;
+      end;
+    end loop;
+  else
+    raise notice 'supabase_realtime publication 이 없어 v3 Realtime 등록을 건너뜁니다.';
+  end if;
+exception when others then
+  raise notice 'v3 Realtime 등록을 건너뜁니다: %', sqlerrm;
+end $$;
+
+-- ============================================================
+-- 11e. 스키마 버전 기록 — v2.4 베이스라인의 tastecard_schema_versions 에 3.0 행
+--      · 멱등(ON CONFLICT DO NOTHING). 재실행해도 행이 중복되지 않습니다.
+-- ============================================================
+insert into public.tastecard_schema_versions (version, notes)
+values ('3.0', 'v3.0 Stage 3 — Archive(보존 동의·원자 처리) · Block 강화 · 메모/그룹 · 검색 동의 · 모임 목록 · 만료/정리')
+on conflict (version) do nothing;
+
+-- ============================================================
 -- 12. 롤백 (자식 → 부모 순서)
 -- ============================================================
 -- drop trigger if exists archive_entries_block_guard on public.archive_entries;

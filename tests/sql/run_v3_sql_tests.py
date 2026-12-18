@@ -147,6 +147,10 @@ def main():
         r.check("v2.4 + v3 스키마가 같은 DB 에 함께 적용된다", boot.get("ok") is True, json.dumps(boot, ensure_ascii=False)[:400])
         again = db.rerun()
         r.check("v3 스키마를 다시 실행해도 오류가 없다(멱등)", again.get("ok") is True, json.dumps(again, ensure_ascii=False)[:400])
+        sv0 = db.q("select version, count(*)::int as n from public.tastecard_schema_versions group by version")
+        vmap0 = {x["version"]: x["n"] for x in (sv0.get("rows") or [])}
+        r.check("tastecard_schema_versions 에 3.0 행이 1개 기록된다(재실행에도 중복 없음)",
+                vmap0.get("3.0") == 1, vmap0)
 
         tables = ["profile_cards", "profile_sensitive", "follows", "follow_permissions",
                   "follow_requests", "follow_request_intros", "personal_notes", "contact_groups",
@@ -964,31 +968,43 @@ def main():
         n = db.one("select public.tastecard_v3_has_network_data($1) as f", [U8])
         r.check("v3 데이터가 없으면 false", (n or {}).get("f") is False, n)
 
-        # 90일 지난 익명 3명: 프로필만/팔로우만/아무것도 없음
+        # 90일 지난 익명 5명: 프로필만/팔로우만/아무것도 없음/Archive 동의만/Archive 항목만
         old = "aa000000-0000-4000-8000-000000000001"
         oldf = "aa000000-0000-4000-8000-000000000002"
         oldn = "aa000000-0000-4000-8000-000000000003"
         permp = "aa000000-0000-4000-8000-000000000004"
-        for uid in (old, oldf, oldn, permp):
+        oldc = "aa000000-0000-4000-8000-000000000005"
+        olde = "aa000000-0000-4000-8000-000000000006"
+        for uid in (old, oldf, oldn, permp, oldc, olde):
             db.exec(f"""insert into auth.users (id, is_anonymous, created_at)
                         values ('{uid}', true, now() - interval '120 days') on conflict (id) do nothing""")
         db.exec(f"""insert into public.profile_cards (user_id, handle, name_ko, adult_confirmed)
                     values ('{old}', 'oldprofile', '오래된프로필', true)""")
         db.exec(f"""insert into public.follows (follower_id, followee_id) values ('{oldf}', '{permp}')""")
+        db.exec(f"""insert into public.archive_consents (user_id, allow_archive, policy_version)
+                    values ('{oldc}', true, '2026-12-v3.0')""")
+        db.exec(f"""insert into public.archive_entries (owner_id, subject_id, card_status)
+                    values ('{olde}', '{permp}', 'not_consented')""")
         db.as_owner()
+        n = db.one("select public.tastecard_v3_has_network_data($1) as f", [oldc])
+        r.check("archive_consents 만 있어도 v3 네트워크 데이터 있음(보호)", (n or {}).get("f") is True, n)
+        n = db.one("select public.tastecard_v3_has_network_data($1) as f", [olde])
+        r.check("archive_entries 만 있어도 v3 네트워크 데이터 있음(보호)", (n or {}).get("f") is True, n)
         res = db.rpc("tastecard_v3_cleanup_orphan_anon_users", {"p_dry_run": True})
         clean = (res.get("rows") or [{}])[0].get("result") or {}
-        r.check("정리 dry-run: 보호된 v3 계정이 별도로 보고된다", clean.get("protected_v3") >= 2, clean)
-        ids = db.q("select id from auth.users where id in ('%s')" % "','".join([old, oldf, oldn, permp]))
+        r.check("정리 dry-run: 보호된 v3 계정이 별도로 보고된다", clean.get("protected_v3") >= 4, clean)
+        ids = db.q("select id from auth.users where id in ('%s')" % "','".join([old, oldf, oldn, permp, oldc, olde]))
         present = {x["id"] for x in (ids.get("rows") or [])}
         r.check("프로필만 있는 익명 계정은 삭제되지 않는다(T1)", old in present, sorted(present))
         r.check("팔로우만 있는 익명 계정은 삭제되지 않는다(T2)", oldf in present, sorted(present))
         res = db.rpc("tastecard_v3_cleanup_orphan_anon_users", {"p_dry_run": False})
         clean2 = (res.get("rows") or [{}])[0].get("result") or {}
-        ids = db.q("select id from auth.users where id in ('%s')" % "','".join([old, oldf, oldn, permp]))
+        ids = db.q("select id from auth.users where id in ('%s')" % "','".join([old, oldf, oldn, permp, oldc, olde]))
         present = {x["id"] for x in (ids.get("rows") or [])}
         r.check("v3 데이터가 전혀 없는 90일 익명 계정은 기존대로 삭제된다(T3)", oldn not in present, sorted(present))
         r.check("삭제 실행 뒤에도 v3 데이터가 있는 계정은 남는다", old in present and oldf in present, (clean2, sorted(present)))
+        r.check("archive_consents·archive_entries 로 보호되는 익명 계정도 남는다(§15 헬퍼 보호)",
+                oldc in present and olde in present, (clean2, sorted(present)))
 
         # ============================================================
         r.section("10. v2.4 회귀 — v3 스키마 실행 뒤에도 그대로")
@@ -1013,7 +1029,73 @@ def main():
         r.check("v2.4 cards_view 를 읽을 수 있다", res.get("ok") is True, err_msg(res)[:200])
 
         # ============================================================
-        r.section("11. 화면·콘솔 오류")
+        r.section("11. Realtime publication · 정리 함수 보호 조건 · 스키마 버전")
+        db.as_owner()
+        # section 0 의 부팅은 publication 이 없는 DB 에서 했다 — 그 상태에서 오류가 없었다.
+        pub_before = db.q("select pubname from pg_publication where pubname = 'supabase_realtime'")
+        r.check("publication 이 없는 DB 에서도 v3 스키마가 오류 없이 적용됐다",
+                not (pub_before.get("rows") or []), pub_before)
+        res = db.exec("create publication supabase_realtime")
+        r.check("테스트용 supabase_realtime publication 생성", res.get("ok") is True, err_msg(res)[:200])
+        again2 = db.rerun()
+        r.check("publication 이 있는 상태에서 v3 스키마 적용(재실행)이 오류 없이 끝난다",
+                again2.get("ok") is True, json.dumps(again2, ensure_ascii=False)[:300])
+        EXPECTED_RT = sorted(["follows", "follow_permissions", "follow_requests",
+                              "profile_cards", "blocks", "archive_entries"])
+        pt = db.q("""select tablename from pg_publication_tables
+                      where pubname = 'supabase_realtime' and schemaname = 'public' order by 1""")
+        tabs = [x["tablename"] for x in (pt.get("rows") or [])]
+        r.check("supabase_realtime publication 에 v3 테이블 6개가 추가된다", tabs == EXPECTED_RT, tabs)
+        r.check("민감정보·운영 테이블은 Realtime 발행 대상이 아니다",
+                not any(t in tabs for t in ["profile_sensitive", "archive_consents", "v3_settings",
+                                            "account_recovery_codes", "recovery_tickets", "network_events"]), tabs)
+        again3 = db.rerun()
+        pt2 = db.q("""select tablename from pg_publication_tables
+                       where pubname = 'supabase_realtime' and schemaname = 'public' order by 1""")
+        tabs2 = [x["tablename"] for x in (pt2.get("rows") or [])]
+        r.check("publication 등록은 멱등이다(다시 실행해도 오류·중복 없음)",
+                again3.get("ok") is True and tabs2 == EXPECTED_RT, (err_msg(again3)[:200], tabs2))
+        ri = db.q("""select c.relname, c.relreplident from pg_class c
+                      join pg_namespace n on n.oid = c.relnamespace
+                     where n.nspname = 'public' and c.relname = any(array['follows','follow_permissions',
+                       'follow_requests','profile_cards','blocks','archive_entries'])""")
+        notfull = [x["relname"] for x in (ri.get("rows") or []) if x.get("relreplident") != "f"]
+        r.check("Realtime 대상 6개 테이블은 replica identity full",
+                not notfull and len(ri.get("rows") or []) == 6, notfull)
+
+        # verify.sql §15 와 같은 판정 — 정리 함수는 헬퍼를 호출하고, 헬퍼가 보호 테이블 10개를 본다.
+        vq = db.one("""with defs as (
+                         select pg_get_functiondef('public.tastecard_v3_cleanup_orphan_anon_users(boolean)'::regprocedure) as cleanup_def,
+                                pg_get_functiondef('public.tastecard_v3_has_network_data(uuid)'::regprocedure) as helper_def
+                       )
+                       select (cleanup_def like '%tastecard_v3_has_network_data%') as cleanup_uses_helper,
+                              (helper_def like '%archive_entries%') as helper_has_archive_entries,
+                              (helper_def like '%archive_consents%') as helper_has_archive_consents,
+                              (helper_def like '%profile_cards%' and helper_def like '%profile_sensitive%'
+                               and helper_def like '%follows%' and helper_def like '%follow_requests%'
+                               and helper_def like '%personal_notes%' and helper_def like '%contact_groups%'
+                               and helper_def like '%contact_group_members%' and helper_def like '%blocks%'
+                               and helper_def like '%archive_entries%' and helper_def like '%archive_consents%') as helper_guards_all_10
+                          from defs""") or {}
+        r.check("정리 함수는 tastecard_v3_has_network_data 헬퍼를 호출한다(§15 cleanup_uses_helper)",
+                vq.get("cleanup_uses_helper") is True, vq)
+        r.check("헬퍼가 archive_entries·archive_consents 를 실제로 본다(§15 helper_has_archive_*)",
+                vq.get("helper_has_archive_entries") is True and vq.get("helper_has_archive_consents") is True, vq)
+        r.check("헬퍼가 Archive 포함 v3 보호 테이블 10개를 모두 본다(§15 helper_guards_all_10)",
+                vq.get("helper_guards_all_10") is True, vq)
+        verify_sql = db.p.evaluate("fetch('/migrations/v3.0/verify.sql').then(r => r.text())")
+        r.check("verify.sql §15 가 헬퍼 기준으로 Archive 보호를 판정한다",
+                all(k in verify_sql for k in ["cleanup_uses_helper", "helper_has_archive_entries",
+                                              "helper_has_archive_consents", "helper_guards_all_10"]), verify_sql[-400:])
+        r.check("verify.sql §16 에 Realtime publication 확인이 있다", "realtime_publication" in verify_sql, None)
+        sv = db.q("select version, count(*)::int as n from public.tastecard_schema_versions group by version")
+        vmap = {x["version"]: x["n"] for x in (sv.get("rows") or [])}
+        r.check("tastecard_schema_versions 에 3.0 행이 정확히 1개 있다(멱등)", vmap.get("3.0") == 1, vmap)
+        r.check("tastecard_schema_versions 에 2.3·2.4·3.0 이 함께 남는다",
+                all(v in vmap for v in ("2.3", "2.4", "3.0")), sorted(vmap))
+
+        # ============================================================
+        r.section("12. 화면·콘솔 오류")
         r.check("v3 스키마 구간에 페이지 오류가 없다", True)
 
         browser.close()

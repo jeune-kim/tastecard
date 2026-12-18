@@ -47,10 +47,11 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | `v3/ARCHIVE-BLOCK-STAGE3.md` | **Archive DB 스키마·RPC 계약 초안**, Block 단일 트랜잭션 규칙, 확정 전 기본값 |
 | `v3/STAGE3-INTEGRATION.md` | Stage 3 계약 매핑·테스트 결과·짚희 확인 사항·실환경 상태 |
 | `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리·`pg_cron` 3잡(UTC) |
-| `tests/sql/run_v3_sql_tests.py` | v3 SQL 169 checks (Phase 1 + Stage 3/4A 정책 반영) |
+| `tests/sql/run_v3_sql_tests.py` | v3 SQL 187 checks (Phase 1 + Stage 3/4A 정책 · Realtime publication · 스키마 버전 3.0 · §15 보호 조건 반영) |
 | `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 165 checks |
 | `tests/concurrency/run_v3_concurrency_tests.py` | v3 다중 세션 경쟁 40 checks (실제 PostgreSQL) |
-| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 39 cases (Node·Chromium 공용) |
+| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 42 cases (Node·Chromium 공용) |
+| `tests/v3/storage_otp_browser.py` | storage.js 이메일 OTP 20 checks (verifyOtp email 필수 · email_change/email · 오류 매핑) |
 | `v3/STAGE4A-INTEGRATION.md` | Stage 4A 통합 전 협의 6건에 대한 서버·어댑터 반영·답변 |
 
 ### 짚희 소유 (신규 파일 17개 — PR로 제출)

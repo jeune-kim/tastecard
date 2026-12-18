@@ -13,9 +13,17 @@
    - Anonymous sign-ins = **ON**
    - Email = **ON** (6자리 OTP)
    - Manual Linking = **ON** (익명 → 정식 identity 연결)
+   - **메일 템플릿**: Authentication → Email Templates → **Email Change** 템플릿에
+     `{{ .Token }}` 이 들어가야 6자리 코드가 메일 본문에 표시됩니다. 기본 템플릿에는
+     링크(`{{ .ConfirmationURL }}`)만 있어 6자리 코드가 보이지 않습니다.
+     - 익명 → 정식 계정 연결(`updateUser({email})`)은 **Email Change** 템플릿의 `{{ .Token }}` 을 씁니다.
+     - 일반 이메일 로그인(`signInWithOtp`, `storage.js auth.sendEmailCode`)은
+       Magic Link / Confirm signup 템플릿에도 `{{ .Token }}` 을 둡니다.
+     - `storage.js` 는 `verifyOtp({ email, token, type })` 로 검증합니다 — 연결은 `type: 'email_change'`,
+       일반 로그인은 `type: 'email'` 이며 `email` 은 필수입니다(없으면 GoTrue 가 400 `validation_failed`).
    - (선택) Attack Protection → CAPTCHA + Turnstile 키 (v2.4 4단계와 같은 설정)
 2. SQL Editor → `supabase_schema.sql` (v2.4) 실행 — 이미 적용되어 있으면 생략(멱등)
-3. SQL Editor → `v3/schema_v3.sql` 실행
+3. SQL Editor → `v3/schema_v3.sql` 실행 (테이블 · RPC · RLS · 권한 · Realtime publication · `tastecard_schema_versions` 3.0 행 포함)
 4. Project Settings → API → **Reload schema cache**
 5. `migrations/v3.0/verify.sql` 실행 → 아래 값 확인
 
@@ -33,8 +41,41 @@
 | RLS 쓰기 정책 수 | `0` (모든 쓰기는 RPC) |
 | `archive_entries_block_guard` 트리거 | 존재 |
 | `expire_requests`·`prune_private_data` | authenticated 실행 불가 / service_role 실행 가능 |
-| `cleanup_orphan_anon_users` | authenticated 실행 불가 / service_role 실행 가능 · Archive 포함 v3 보호 조건 10개 |
+| `cleanup_orphan_anon_users` | authenticated 실행 불가 / service_role 실행 가능 · `tastecard_v3_has_network_data` 헬퍼 경유 · Archive 포함 v3 보호 조건 10개 |
 | `pg_cron` 3잡 (`cron.job`) | `tc3-expire-requests` · `tc3-prune-private` · `tc3-cleanup-anon` 등록됨 |
+| Realtime publication (verify §16) | v3 테이블 6개 · `profile_sensitive`·`archive_consents` 미포함 |
+
+## 1-1. Realtime publication (`supabase_realtime`)
+
+`v3/schema_v3.sql` 11d 장이 v3 테이블 6개를 `supabase_realtime` publication 에 **멱등**으로 추가합니다.
+
+| 테이블 | 용도 |
+|---|---|
+| `follows` | 팔로우 관계 변동 |
+| `follow_permissions` | 상대별 연락처·알레르기 공개 권한 변동 |
+| `follow_requests` | 요청 도착·수락·거절 |
+| `profile_cards` | 상대 명함 갱신 |
+| `blocks` | 차단 |
+| `archive_entries` | 보관 명함(Archive) 변동 |
+
+- `profile_sensitive`(연락처·알레르기) · `archive_consents` · `v3_settings` 등은 **발행하지 않습니다.**
+- Supabase 프로젝트에는 `supabase_realtime` publication 이 기본으로 있으므로 `v3/schema_v3.sql` 을 실행하면
+  자동으로 추가됩니다(이미 들어 있는 테이블은 건너뜀). publication 이 없는 로컬 PostgreSQL/PGlite 에서는
+  아무 일도 하지 않고 통과합니다. 같은 루프에서 `replica identity full` 도 함께 설정합니다(v2.4 `cards` 와 같은 방식).
+- 이미 스키마를 적용한 프로젝트는 **`v3/schema_v3.sql` 을 한 번 더 실행**하면 됩니다(멱등).
+  수동으로 추가할 때는 아래를 한 번씩 실행합니다(이미 들어 있는 테이블을 다시 추가하면 오류가 나므로 스키마 재실행 권장).
+  ```sql
+  alter publication supabase_realtime add table public.follows;
+  alter publication supabase_realtime add table public.follow_permissions;
+  alter publication supabase_realtime add table public.follow_requests;
+  alter publication supabase_realtime add table public.profile_cards;
+  alter publication supabase_realtime add table public.blocks;
+  alter publication supabase_realtime add table public.archive_entries;
+  ```
+- 확인: `migrations/v3.0/verify.sql` §16 (`v3_tables = 6`, `includes_sensitive = false`, `includes_archive_consents = false`).
+  또는 Supabase Dashboard → Database → Publications → `supabase_realtime`.
+- RLS 는 그대로 적용됩니다. 구독은 로그인한 사용자 토큰으로 하고, payload 는 id·동작만 받아 재조회합니다
+  (`v3/STAGE3-INTEGRATION.md` §7).
 
 ## 2. 되돌리기(롤백)
 
@@ -85,16 +126,20 @@ select cron.schedule('tc3-cleanup-anon', '17 19 * * *',
 - `tastecard_cleanup_orphan_anon_users()` 본문에 v3 보호 조건 **10개**(`NOT EXISTS`) 추가
   (`archive_entries`·`archive_consents` 포함). v3 프로젝트에서는 같은 조건을 가진
   `tastecard_v3_cleanup_orphan_anon_users()` 가 대신합니다.
-- `tastecard_schema_versions` 에 `3.0` 기록.
+  v3 정리 함수는 조건을 직접 나열하지 않고 `tastecard_v3_has_network_data(uuid)` 헬퍼를 호출합니다
+  (`verify.sql` §15 는 정리 함수의 헬퍼 호출과 헬퍼의 10개 테이블 참조를 함께 확인합니다).
+- `tastecard_schema_versions` 에 `3.0` 기록 — `v3/schema_v3.sql` 11e 장이
+  `insert ... on conflict (version) do nothing` 으로 기록합니다(재실행해도 중복 없음).
 
 ## 6. 테스트
 
 ```bash
 python3 -m http.server 8811 &
-python3 tests/sql/run_v3_sql_tests.py          # 169 checks (Phase 1 + Stage 3/4A 정책 반영)
+python3 tests/sql/run_v3_sql_tests.py          # 187 checks (Phase 1 + Stage 3/4A 정책 · Realtime publication · 스키마 버전 · §15 보호 조건 반영)
 python3 tests/sql/run_v3_stage3_tests.py       # 165 checks (Archive·Block·메모/그룹·검색·모임·만료·차단 중 메모·재요청 대기)
-python3 tests/v3/adapter_browser.py            #  39 checks (store-v3.js 계약, Chromium)
-node --test tests/v3/adapter.test.mjs          #  같은 39 케이스를 Node 에서
+python3 tests/v3/adapter_browser.py            #  42 checks (store-v3.js 계약 + auth OTP 위임, Chromium)
+node --test tests/v3/adapter.test.mjs          #  같은 42 케이스를 Node 에서
+python3 tests/v3/storage_otp_browser.py        #  20 checks (storage.js 이메일 OTP — email 필수 · email_change/email · 오류 매핑)
 LD_PRELOAD=... NSS_WRAPPER_... python3 tests/concurrency/run_v3_concurrency_tests.py   # 40 checks (실제 PostgreSQL 다중 세션)
 ```
 

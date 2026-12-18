@@ -460,5 +460,49 @@
     A.eq(e.code, 'server_error');
   });
 
+  t('auth.startLink: 인증 모듈의 startEmailLink 에 이메일을 넘기고 잘못된 방식은 거절한다', async function (A, S) {
+    var seen = [];
+    var authImpl = {
+      startEmailLink: function (email) {
+        seen.push(email);
+        return Promise.resolve({ pending: true, method: 'email_otp', email: email, type: 'email_change' });
+      }
+    };
+    var a = S.create({ rpc: makeRpc({}).rpc, session: function () { return { userId: 'u1', isPermanent: false }; }, auth: authImpl });
+    var out = await a.auth.startLink({ method: 'email_otp', email: 'new@example.com' });
+    A.deep(seen, ['new@example.com']);
+    A.eq(out.type, 'email_change');
+    var e = await A.rejects(a.auth.startLink({ method: 'sms', email: 'new@example.com' }));
+    A.eq(e.code, 'invalid_input');
+    A.eq(seen.length, 1);
+  });
+
+  t('auth.verify: 코드를 verifyEmailCode 에 넘기고 연결 뒤 refresh 를 부른다', async function (A, S) {
+    var seen = [];
+    var authImpl = {
+      verifyEmailCode: function (code) { seen.push(['verify', code]); return Promise.resolve({ userId: 'u1', isPermanent: true }); },
+      refresh: function () { seen.push(['refresh']); return Promise.resolve({ userId: 'u1', isPermanent: true }); }
+    };
+    var a = S.create({ rpc: makeRpc({}).rpc, session: function () { return { userId: 'u1', isPermanent: true }; }, auth: authImpl });
+    var out = await a.auth.verify({ code: '123456' });
+    A.deep(seen, [['verify', '123456'], ['refresh']]);
+    A.eq(out.isPermanent, true);
+  });
+
+  t('auth: 이메일 OTP 오류 코드(otp_expired·rate limit)를 Tc3Error 로 보존한다', async function (A, S) {
+    var a1 = S.create({ rpc: makeRpc({}).rpc, auth: { verifyEmailCode: function () {
+      return Promise.reject({ message: '인증 코드가 만료되었거나 올바르지 않습니다.', code: 'otp_expired', hint: 'otp_expired' });
+    } } });
+    var e1 = await A.rejects(a1.auth.verify({ code: '123456' }));
+    A.eq(e1.code, 'otp_expired');
+    A.eq(e1.retryable, false);
+    var a2 = S.create({ rpc: makeRpc({}).rpc, auth: { startEmailLink: function () {
+      return Promise.reject({ message: '메일 발송 요청이 너무 잦습니다.', code: 'over_email_send_rate_limit', hint: 'over_email_send_rate_limit' });
+    } } });
+    var e2 = await A.rejects(a2.auth.startLink({ email: 'a@b.c' }));
+    A.eq(e2.code, 'over_email_send_rate_limit');
+    A.eq(e2.retryable, true);
+  });
+
   return { cases: CASES, makeRpc: makeRpc };
 });

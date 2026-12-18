@@ -82,8 +82,9 @@
 | 스위트 | 결과 |
 |---|---|
 | v3 Stage 3 SQL (`tests/sql/run_v3_stage3_tests.py`) | **165 / 165** (Stage 3.1 차단 중 메모 API 15건 · Stage 4A privateRecords·재요청 대기 13건 추가) |
-| v3 Phase 1 SQL (`tests/sql/run_v3_sql_tests.py`) | **169 / 169** (Stage 3/4A 정책 반영, 거절 뒤 retry_later 1건 추가) |
-| 어댑터 계약 (`tests/v3/adapter_browser.py`, Chromium) | **39 / 39** (privateRecords·subscribe 객체 호환·retry_later 3건 추가) |
+| v3 Phase 1 SQL (`tests/sql/run_v3_sql_tests.py`) | **187 / 187** (Stage 3/4A 정책 · Realtime publication · 스키마 버전 3.0 · §15 보호 조건 · Archive 보호 익명 정리 반영) |
+| 어댑터 계약 (`tests/v3/adapter_browser.py`, Chromium) | **42 / 42** (privateRecords·subscribe 객체 호환·retry_later + auth OTP 위임·오류 코드 3건 추가) |
+| storage 이메일 OTP (`tests/v3/storage_otp_browser.py`, Chromium) | **20 / 20** (verifyOtp email 필수 · 익명 연결 email_change · 일반 로그인 email · 오류 매핑 · 새로고침 대기 상태) |
 | v3 다중 세션 경쟁 (`tests/concurrency/run_v3_concurrency_tests.py`, 실제 PostgreSQL) | **40 / 40** (Unfollow/Remove follower ↔ Block · Archive ↔ 동의 철회/명함 삭제 · Block 도중/해제 직후 재시도) |
 | v2.4 회귀 SQL (`tests/sql/run_sql_tests.py`) | **296 / 296** |
 | v2.4 회귀 E2E (`tests/e2e.py`) | **370 / 370** |
