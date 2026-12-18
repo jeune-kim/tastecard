@@ -207,8 +207,12 @@ def main():
                 st.get("isPermanent") is True and st.get("emailLinked") is True and st.get("hasProfile") is False,
                 json.dumps(st, ensure_ascii=False)[:300])
         r.check("account_state 에 schemaVersion·recoveryEnabled 가 실린다",
-                st.get("schemaVersion") == "3.0-phase1" and st.get("recoveryEnabled") is False,
+                str(st.get("schemaVersion", "")).startswith("3.0") and st.get("recoveryEnabled") is False,
                 json.dumps(st, ensure_ascii=False)[:300])
+        r.check("account_state 에 검색 정책·Archive 동의 상태가 실린다",
+                (st.get("searchPolicy") or {}).get("defaultSearchable") is False
+                and (st.get("archive") or {}).get("allowArchive") is False,
+                json.dumps(st, ensure_ascii=False)[:400])
 
         db.as_anon_user(U2)
         res = db.rpc("tastecard_v3_account_state", {})
@@ -401,9 +405,21 @@ def main():
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U1})
         stage = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("요청 대기 중에는 request_stage 뷰", stage.get("view") == "request_stage", json.dumps(stage, ensure_ascii=False)[:250])
-        r.check("request_stage 에 소개·출처 모임만 있고 취향·연락처·알레르기 키는 없다",
-                stage.get("intro", {}).get("company") == "삼성SDI"
-                and not (set(stage.keys()) & {"card", "contact", "allergy"}), list(stage.keys()))
+        # Stage 3: 요청 단계의 소개·임시 명함은 **그 요청의 수신자**에게만. 요청자는 상태만 봅니다.
+        r.check("요청자(보낸 쪽)의 request_stage 에는 내 소개·취향·연락처·알레르기 키가 없다",
+                not (set(stage.keys()) & {"intro", "card", "contact", "allergy"})
+                and stage.get("requestDirection") == "out" and stage.get("requestId"),
+                list(stage.keys()))
+        db.as_perm(U1, "jihyun@example.com")
+        res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U3})
+        stage_in = (res.get("rows") or [{}])[0].get("result") or {}
+        r.check("수신자(받은 쪽)에게는 request_stage 에 요청 소개가 실린다",
+                stage_in.get("view") == "request_stage"
+                and (stage_in.get("intro") or {}).get("company") == "삼성SDI"
+                and not (set(stage_in.keys()) & {"card", "contact", "allergy"}),
+                json.dumps(stage_in, ensure_ascii=False)[:300])
+        r.check("요청 단계에서는 요청자·수신자 모두 상대의 취향 카드를 받지 않는다",
+                "card" not in stage_in and "card" not in stage, (list(stage_in.keys()), list(stage.keys())))
 
         # 승인 (Phase 2 RPC 는 아직 없으므로 DB 로 관계를 만든다 — RPC 계약 검증은 백엔드 단위에서)
         db.as_owner()
@@ -451,8 +467,16 @@ def main():
         db.exec(f"""insert into public.blocks (blocker_id, blocked_id) values ('{U1}', '{U3}')""")
         db.as_perm(U3, "third@example.com")
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U1})
-        r.check("차단 관계에서는 blocked 코드로 닫힌다(짚희 계약과 동일)",
-                err_hint(res) == "blocked", (err_hint(res), err_msg(res)[:150]))
+        r.check("차단 관계는 blocked 가 아니라 not_found 로 닫힌다(차단 은닉 — Stage 3)",
+                err_hint(res) == "not_found" and err_code(res) == "P0001", (err_hint(res), err_code(res), err_msg(res)[:150]))
+        blocked_msg = err_msg(res)
+        res_missing = db.rpc("tastecard_v3_get_shared_profile", {"p_user": "99999999-9999-4999-8999-999999999999"})
+        r.check("차단된 상대와 없는 상대의 오류 코드·문구가 완전히 같다",
+                err_hint(res_missing) == err_hint(res) and err_code(res_missing) == err_code(res)
+                and err_msg(res_missing) == blocked_msg,
+                (err_hint(res_missing), err_code(res_missing), err_msg(res_missing)[:150]))
+        db.as_owner()
+        db.exec(f"""delete from public.blocks where blocker_id='{U1}' and blocked_id='{U3}'""")
 
         db.as_perm(U1, "jihyun@example.com")
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U1})
@@ -659,9 +683,11 @@ def main():
                 (res.get("rows") or [{}])[0].get("result"))
         db.as_perm(V1, "a@example.com")
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": V2})
-        r.check("차단된 쪽은 상대 프로필에서 blocked 를 받는다", err_hint(res) == "blocked", err_hint(res))
+        r.check("차단된 쪽도 상대 프로필에서 not_found 를 받는다(차단 사실 미노출)",
+                err_hint(res) == "not_found", err_hint(res))
         res = db.rpc("tastecard_v3_send_follow_request", {"p_target": V2})
-        r.check("차단 중에는 다시 요청할 수 없다", err_hint(res) in ("blocked", "request_exists"), err_hint(res))
+        r.check("차단 중에는 다시 요청할 수 없다(없는 상대와 같은 not_found)",
+                err_hint(res) in ("not_found", "request_exists"), err_hint(res))
         res = db.rpc("tastecard_v3_search_profiles", {"p_query": "req_b", "p_mode": "handle"})
         r.check("차단 상대는 검색에서도 빠진다",
                 ((res.get("rows") or [{}])[0].get("result") or {}).get("items") == [], (res.get("rows") or [{}])[0].get("result"))

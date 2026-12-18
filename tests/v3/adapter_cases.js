@@ -97,8 +97,39 @@
     var x = mk(S, { tastecard_v3_set_profile_sensitive: { ok: true, allergyStatus: 'unknown' } });
     await x.a.profile.setSensitive({ contact: '010-1', allergies: ['갑각류'], allergyStatus: 'listed' });
     A.deep(x.calls[0][1], {
-      p_contact: '010-1', p_allergies: ['갑각류'], p_allergy_status: 'listed', p_allergy_collect_consent: false
+      p_contact: '010-1', p_allergies: ['갑각류'], p_allergy_status: 'listed', p_allergy_collect_consent: false,
+      p_policy_version: null
     });
+  });
+
+  t('profile.setSensitive: 화면이 보여 준 정책 버전을 그대로 실어 보낸다', async function (A, S) {
+    var h = makeRpc({
+      tastecard_v3_set_profile_sensitive: { ok: true, policyVersion: '2026-12-v2.4', policyVersionAcknowledged: true }
+    });
+    var a = S.create({ rpc: h.rpc, session: function () { return { userId: 'u1', isPermanent: true }; },
+                       policyVersion: '2026-12-v2.4' });
+    var out = await a.profile.setSensitive({ contact: '', allergyCollectConsent: false });
+    A.eq(h.calls[0][1].p_policy_version, '2026-12-v2.4');
+    A.eq(out.policyVersion, '2026-12-v2.4');
+  });
+
+  t('profile.get: policy 블록(서버 버전·재동의 필요)을 그대로 넘긴다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_get_my_profile: {
+      ok: true, exists: true, userId: 'u1', version: 2,
+      policy: { version: '2026-12-v3.0', sensitiveVersion: '2026-12-v2.4', reconsentRequired: true }
+    } });
+    var p = await x.a.profile.get();
+    A.eq(p.policy.reconsentRequired, true);
+    A.eq(p.policy.version, '2026-12-v3.0');
+  });
+
+  t('profile.setSearchable: 이름 노출은 명시적으로만 켠다(기본 false)', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_searchable: { ok: true, searchable: true } });
+    var out = await x.a.profile.setSearchable(true, '2026-12-v2.4');
+    A.deep(x.calls[0][1], { p_enabled: true, p_policy_version: '2026-12-v2.4' });
+    A.eq(out.searchable, true);
+    await x.a.profile.setSearchable();
+    A.eq(x.calls[1][1].p_enabled, false);
   });
 
   t('profile.setHandle / suggestHandle / handleAvailable', async function (A, S) {
@@ -207,14 +238,101 @@
     A.deep(x.calls[1][1], { p_follower: 'u2', p_contact: true, p_allergy: false });
   });
 
-  t('blocks add/remove', async function (A, S) {
+  t('blocks add/remove/unblock/list', async function (A, S) {
     var x = mk(S, {
-      tastecard_v3_block_user: { ok: true, blocked: true },
-      tastecard_v3_unblock_user: { ok: true, blocked: false }
+      tastecard_v3_block_user: { ok: true, blocked: true, endedFollows: 2, removedArchives: 2, cancelledRequests: 1 },
+      tastecard_v3_unblock_user: { ok: true, blocked: false, restored: false },
+      tastecard_v3_list_blocks: { items: [{ userId: 'u2', blockedAt: '2026-12-18T00:00:00Z' }], total: 1 }
     });
-    await x.a.blocks.add('u2');
+    var b = await x.a.blocks.add('u2');
+    A.eq(b.removedArchives, 2);
     await x.a.blocks.remove('u2');
-    A.deep(x.calls.map(function (c) { return c[0]; }), ['tastecard_v3_block_user', 'tastecard_v3_unblock_user']);
+    await x.a.blocks.unblock('u2');
+    A.deep(x.calls.map(function (c) { return c[0]; }),
+      ['tastecard_v3_block_user', 'tastecard_v3_unblock_user', 'tastecard_v3_unblock_user']);
+    var list = await x.a.blocks.list({});
+    A.eq(list.total, 1);
+    A.eq(list.items[0].userId, 'u2');
+    A.deep(x.calls[3][1], { p_cursor: 0, p_limit: 20 });
+  });
+
+  t('archive.consent / setConsent 는 문구 버전을 받아 그대로 보낸다', async function (A, S) {
+    var x = mk(S, {
+      tastecard_v3_archive_consent_state: { allowArchive: false, policyVersion: '2026-12-v3.0' },
+      tastecard_v3_set_archive_consent: { ok: true, allowArchive: true, policyVersion: '2026-12-v3.0', purgedSnapshots: 0 }
+    });
+    var st = await x.a.archive.consent();
+    A.eq(st.allowArchive, false);
+    var out = await x.a.archive.setConsent(true, '2026-12-v3.0');
+    A.deep(x.calls[1][1], { p_allow: true, p_policy_version: '2026-12-v3.0' });
+    A.eq(out.allowArchive, true);
+    await x.a.archive.setConsent(false);
+    A.eq(x.calls[2][1].p_allow, false);
+  });
+
+  t('archive.list 는 필터·정렬·페이지를 그대로 전달하고 페이지 형태를 돌려준다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_list_archive: { items: [{ userId: 'u2', cardStatus: 'preserved' }], nextCursor: null, total: 1 } });
+    var out = await x.a.archive.list({ query: '김', groupIds: ['g1'], sort: 'name', cursor: 20, limit: 10 });
+    A.deep(x.calls[0][1], { p_query: '김', p_group_ids: ['g1'], p_sort: 'name', p_cursor: 20, p_limit: 10 });
+    A.eq(out.total, 1);
+    A.eq(out.items[0].cardStatus, 'preserved');
+  });
+
+  t('archive.get / remove: 삭제는 확인 없이는 서버를 부르지 않는다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_get_archive: { userId: 'u2', cardStatus: 'not_consented', note: null, groups: [] },
+                    tastecard_v3_delete_archive: { ok: true, removed: true } });
+    var d = await x.a.archive.get('u2');
+    A.eq(d.cardStatus, 'not_consented');
+    var e = await A.rejects(x.a.archive.remove('u2'));
+    A.eq(e.code, 'confirm_required');
+    A.eq(x.calls.length, 1);
+    await x.a.archive.remove('u2', true);
+    A.deep(x.calls[1][1], { p_subject: 'u2', p_confirm: true });
+  });
+
+  t('notes get/save/remove 와 DTO', async function (A, S) {
+    var x = mk(S, {
+      tastecard_v3_get_note: { userId: 'u2', note: '삼성 기획', updatedAt: '2026-12-18T00:00:00Z' },
+      tastecard_v3_save_note: { userId: 'u2', note: '새 메모', updatedAt: '2026-12-18T01:00:00Z' },
+      tastecard_v3_remove_note: { ok: true, removed: true }
+    });
+    var g = await x.a.notes.get('u2');
+    A.eq(g.note, '삼성 기획');
+    var s = await x.a.notes.save('u2', '새 메모');
+    A.deep(x.calls[1][1], { p_user: 'u2', p_note: '새 메모' });
+    A.eq(s.note, '새 메모');
+    await x.a.notes.remove('u2');
+    A.deep(x.calls[2][1], { p_user: 'u2' });
+  });
+
+  t('groups: list/create/rename/remove/setMembers/setForPerson — 계약 DTO 반환', async function (A, S) {
+    var x = mk(S, {
+      tastecard_v3_list_groups: { items: [{ id: 'g1', name: '모임', memberCount: 2 }], total: 1 },
+      tastecard_v3_create_group: { ok: true, group: { id: 'g2', name: '가족', memberCount: 0 } },
+      tastecard_v3_rename_group: { ok: true, group: { id: 'g2', name: '가족·친척' } },
+      tastecard_v3_remove_group: { ok: true, removed: true },
+      tastecard_v3_set_group_members: { ok: true, group: { id: 'g2', name: '가족·친척', memberCount: 1 } },
+      tastecard_v3_set_groups_for_person: { ok: true, userId: 'u2', groups: [{ id: 'g2', name: '가족·친척' }] }
+    });
+    A.eq((await x.a.groups.list()).length, 1);
+    A.eq((await x.a.groups.create('가족')).id, 'g2');
+    A.deep(x.calls[1][1], { p_name: '가족' });
+    A.eq((await x.a.groups.rename('g2', '가족·친척')).name, '가족·친척');
+    A.eq((await x.a.groups.setMembers('g2', ['u2'])).memberCount, 1);
+    A.deep(x.calls[3][1], { p_group: 'g2', p_user_ids: ['u2'] });
+    var per = await x.a.groups.setForPerson('u2', ['g2']);
+    A.deep(x.calls[4][1], { p_user: 'u2', p_group_ids: ['g2'] });
+    A.eq(per.groups[0].id, 'g2');
+    await x.a.groups.remove('g1');
+    A.deep(x.calls[5][1], { p_group: 'g1' });
+  });
+
+  t('saveNoteWithGroups: null 은 "건드리지 않음"으로 전달(부분 저장 없음)', async function (A, S) {
+    var x = mk(S, { tastecard_v3_save_note_and_groups: { ok: true, note: { note: 'n' }, groups: [] } });
+    await x.a.saveNoteWithGroups('u2', 'n', ['g1']);
+    A.deep(x.calls[0][1], { p_user: 'u2', p_note: 'n', p_group_ids: ['g1'] });
+    await x.a.saveNoteWithGroups('u2', null, null);
+    A.deep(x.calls[1][1], { p_user: 'u2', p_note: null, p_group_ids: null });
   });
 
   t('search: 기본 모드는 handle, 잘린 결과 표시', async function (A, S) {
@@ -227,10 +345,45 @@
     A.eq(out.minQueryLength, 2);
   });
 
-  t('gatherings.list 는 아직 구현되지 않았음을 분명히 알린다', async function (A, S) {
+  t('gatherings.list 는 서버 목록 RPC 를 부른다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_list_gatherings: { items: [{ id: 'g1', title: '모임', role: 'host', memberCount: 3 }], total: 1 } });
+    var out = await x.a.gatherings.list({ cursor: 0, limit: 10 });
+    A.deep(x.calls[0][1], { p_cursor: 0, p_limit: 10 });
+    A.eq(out.items[0].role, 'host');
+    A.eq(out.total, 1);
+  });
+
+  t('subscribe: 실시간 통로가 없으면 아무 일도 하지 않는 해지 함수', function (A, S) {
     var x = mk(S, {});
-    var e = await A.rejects(x.a.gatherings.list());
-    A.eq(e.code, 'not_implemented');
+    var off = x.a.subscribe(function () {});
+    A.eq(typeof off, 'function');
+    off();
+  });
+
+  t('subscribe: 이벤트는 민감정보 없이 id·테이블만 전달한다', function (A, S) {
+    var captured = null;
+    var h = makeRpc({});
+    var a = S.create({
+      rpc: h.rpc,
+      session: function () { return { userId: 'u1', isPermanent: true }; },
+      realtime: function (opts) { captured = opts; return function () {}; }
+    });
+    var got = [];
+    a.subscribe(function (ev) { got.push(ev); });
+    A.ok(captured && captured.tables.indexOf('follow_permissions') >= 0);
+    captured.onChange({ table: 'follow_permissions', action: 'UPDATE', userId: 'u2' });
+    A.eq(got[0].payload.userId, 'u2');
+    A.eq(got[0].payload.changed, 'follow_permissions');
+    A.ok(!('contact' in got[0].payload) && !('allergy' in got[0].payload));
+  });
+
+  t('오류 정규화: 정책 동의 코드도 Tc3Error 로 온다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_archive_consent: { error: { message: '문구 변경', hint: 'policy_version_mismatch', code: '22023' } } });
+    A.eq((await A.rejects(x.a.archive.setConsent(true, 'old'))).code, 'policy_version_mismatch');
+    var y = mk(S, { tastecard_v3_set_profile_sensitive: { error: { message: '재동의', hint: 'reconsent_required', code: '22023' } } });
+    var e = await A.rejects(y.a.profile.setSensitive({}));
+    A.eq(e.code, 'reconsent_required');
+    A.eq(e.retryable, false);
   });
 
   t('오류 정규화: 서버 hint → Tc3Error 코드·재시도 여부', async function (A, S) {

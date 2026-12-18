@@ -40,6 +40,9 @@
    - 2026-12-17  Phase 0 스텁 (픽희).
    - 2026-12-18  Phase 1 구현 (픽희) — 테이블 14 · RPC 20 · RLS · 권한 · 감사.
                  짚희 Stage 1 계약(v3-api-contract.md)과 대조해 DTO·오류 코드를 맞춤.
+   - 2026-12-18  Stage 3 (픽희) — Archive(보존 동의·원자 처리·RLS) · Block 강화(단일 트랜잭션) ·
+                 개인 메모/그룹 RPC · 모임 목록 · 이름 검색 선택 동의 · 요청 만료/개인정보 정리 ·
+                 정책 버전 동의 · 차단 상대 오류 은닉(not_found 로 통일).
    ============================================================ */
 
 -- ============================================================
@@ -419,6 +422,106 @@ begin
 end;
 $$;
 
+-- ------------------------------------------------------------
+-- 1-8. 정책 버전 — 서버가 권위를 갖고, 클라이언트가 보낸 값은 "표시된 문구 버전"과 대조합니다.
+--      문구를 바꾸면 v3_settings 값만 올리면 됩니다(SQL Editor).
+-- ------------------------------------------------------------
+create or replace function public.tastecard_v3_policy_version()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v text := public.tastecard_v3_setting('consent_version');
+begin
+  if v is null or btrim(v) = '' then
+    return public.tastecard_consent_version();   -- v2.4 와 같은 문구 버전을 기본값으로
+  end if;
+  return v;
+end;
+$$;
+
+create or replace function public.tastecard_v3_archive_policy_version()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v text := public.tastecard_v3_setting('archive_policy_version');
+begin
+  return coalesce(nullif(btrim(coalesce(v, '')), ''), '2026-12-v3.0');
+end;
+$$;
+
+/** 이름 검색 정책 — 노출은 기본 닫힘(opt_in). 사용자가 켠 프로필만 이름으로 찾힙니다. */
+create or replace function public.tastecard_v3_search_policy()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  return jsonb_build_object(
+    'nameExposure', coalesce(public.tastecard_v3_setting('search_name_policy'), 'opt_in'),
+    'defaultSearchable', false,
+    'minQueryLength', 2,
+    'version', public.tastecard_v3_policy_version()
+  );
+end;
+$$;
+
+/** 대기 요청 만료 일수(0 이하 = 만료 없음, 정책 확정 전 기본 30일). */
+create or replace function public.tastecard_v3_request_ttl_days()
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v text := public.tastecard_v3_setting('follow_request_ttl_days');
+  v_n int;
+begin
+  begin
+    v_n := nullif(btrim(coalesce(v, '')), '')::int;
+  exception when others then
+    v_n := 30;
+  end;
+  return coalesce(v_n, 30);
+end;
+$$;
+
+-- ------------------------------------------------------------
+-- 1-9. 당사자 쌍 잠금 — 팔로우 종료·Archive 생성·차단·요청이 같은 순서로 줄을 서게 합니다.
+--      (차단과 Archive 생성의 경쟁 조건을 막는 유일한 지점)
+-- ------------------------------------------------------------
+create or replace function public.tastecard_v3_pair_key(p_a uuid, p_b uuid)
+returns bigint
+language sql
+immutable
+set search_path = public, pg_temp
+as $$
+  select hashtextextended(least(p_a::text, p_b::text) || ':' || greatest(p_a::text, p_b::text), 0)
+$$;
+
+create or replace function public.tastecard_v3_lock_pair(p_a uuid, p_b uuid)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  -- 한 트랜잭션이 끝날 때 자동으로 풀립니다(명시적 unlock 없음).
+  perform pg_advisory_xact_lock(public.tastecard_v3_pair_key(p_a, p_b));
+end;
+$$;
+
 -- ============================================================
 -- 2. 테이블 14개
 -- ============================================================
@@ -478,6 +581,10 @@ create table if not exists public.profile_sensitive (
     check (allergy_collect_consent or (cardinality(allergies) = 0 and allergy_status = 'unknown')),
   constraint profile_sensitive_contact_len check (char_length(contact) <= 80)
 );
+
+-- Stage 3: 동의 문구 버전 기록(서버 권위). 기존 DB 에도 더해집니다.
+alter table public.profile_sensitive add column if not exists policy_version text;
+alter table public.profile_sensitive add column if not exists policy_consented_at timestamptz;
 
 -- 2-3. follows — 단방향 관계(요청→승인).
 create table if not exists public.follows (
@@ -616,9 +723,60 @@ create table if not exists public.v3_settings (
   value text not null,
   updated_at timestamptz not null default now()
 );
-insert into public.v3_settings (key, value)
-values ('recovery_enabled', 'off'), ('schema_version', '3.0-phase1')
-on conflict (key) do nothing;
+insert into public.v3_settings (key, value) values ('recovery_enabled', 'off')
+on conflict (key) do nothing;   -- 운영자가 켠 값을 되돌리지 않습니다.
+
+insert into public.v3_settings (key, value) values
+  ('schema_version', '3.0-stage3'),
+  ('consent_version', '2026-12-v2.4'),        -- 동의·처리방침 문구 버전(서버 권위)
+  ('archive_policy_version', '2026-12-v3.0'), -- Archive 사전 안내·보존 동의 문구 버전
+  ('search_name_policy', 'opt_in'),           -- 이름 검색은 사용자가 켤 때만(기본 false)
+  ('follow_request_ttl_days', '30')           -- 대기 요청 자동 만료(0 = 끔)
+on conflict (key) do update set value = excluded.value, updated_at = now()
+where public.v3_settings.value <> excluded.value;
+
+-- 2-15. archive_consents — "팔로우가 끝나도 내 기본 명함을 상대 명함첩에 보존해도 되는가".
+--   행이 없으면 **미동의(닫힘)** 입니다. 명함 소유자만 쓸 수 있고(RPC 전용),
+--   철회하면 지금까지 보존된 내 명함 스냅샷을 모두 지웁니다(값 삭제 + 상태 revoked).
+create table if not exists public.archive_consents (
+  user_id         uuid primary key references auth.users(id) on delete cascade,
+  allow_archive   boolean not null default false,
+  policy_version  text not null,
+  consented_at    timestamptz,
+  revoked_at      timestamptz,
+  updated_at      timestamptz not null default now()
+);
+
+-- 2-16. archive_entries — 팔로우 종료 시 보존되는 **마지막 기본 명함**. 소유자(받는 사람)만 열람.
+--   · card 에는 기본 명함 필드만 들어갑니다. **연락처·알레르기는 컬럼 자체가 없습니다.**
+--   · card_status='not_consented' 이면 명함 스냅샷을 저장하지 않습니다(사전 동의 없음).
+--   · 개인 메모·그룹은 personal_notes·contact_group_members 에 그대로 남아 여기서 join 됩니다.
+create table if not exists public.archive_entries (
+  id            uuid primary key default gen_random_uuid(),
+  owner_id      uuid not null references auth.users(id) on delete cascade,
+  subject_id    uuid not null references auth.users(id) on delete cascade,
+  reason        text not null default 'unfollowed'
+                check (reason in ('unfollowed','follower_removed','profile_deleted')),
+  card          jsonb,                     -- 기본 명함 스냅샷(연락처·알레르기 없음)
+  handle        text,
+  name_ko       text,
+  name_en       text,
+  card_updated_at timestamptz,             -- 스냅샷의 "마지막 업데이트" 날짜
+  card_status   text not null default 'not_consented'
+                check (card_status in ('preserved','not_consented','revoked','purged')),
+  status        text not null default 'archived'
+                check (status in ('archived','restored')),
+  consent_version    text,
+  consent_confirmed_at timestamptz,
+  archived_at   timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  unique (owner_id, subject_id),
+  constraint archive_entries_no_self check (owner_id <> subject_id)
+);
+create index if not exists archive_entries_owner_idx
+  on public.archive_entries (owner_id, status, archived_at desc);
+create index if not exists archive_entries_subject_idx
+  on public.archive_entries (subject_id, card_status);
 
 -- ============================================================
 -- 3. 내부 헬퍼 — 공개 프로필 조각 만들기
@@ -665,8 +823,10 @@ as $$
      and exists (select 1 from public.follows f where f.follower_id = p_other and f.followee_id = p_me) then 'mutual'
     when exists (select 1 from public.follows f where f.follower_id = p_me and f.followee_id = p_other) then 'following'
     when exists (select 1 from public.follows f where f.follower_id = p_other and f.followee_id = p_me) then 'follower'
-    when exists (select 1 from public.follow_requests r where r.requester_id = p_me and r.target_id = p_other and r.status = 'pending') then 'pending_out'
-    when exists (select 1 from public.follow_requests r where r.requester_id = p_other and r.target_id = p_me and r.status = 'pending') then 'pending_in'
+    when exists (select 1 from public.follow_requests r where r.requester_id = p_me and r.target_id = p_other
+                  and r.status = 'pending' and (r.expires_at is null or r.expires_at > now())) then 'pending_out'
+    when exists (select 1 from public.follow_requests r where r.requester_id = p_other and r.target_id = p_me
+                  and r.status = 'pending' and (r.expires_at is null or r.expires_at > now())) then 'pending_in'
     else 'none'
   end;
 $$;
@@ -740,7 +900,15 @@ begin
     'hasSensitive', v_sens.user_id is not null,
     'recoveryEnabled', public.tastecard_v3_recovery_enabled(),
     'hasRecoveryCode', exists (select 1 from public.account_recovery_codes r where r.user_id = v_uid),
-    'schemaVersion', public.tastecard_v3_setting('schema_version')
+    'schemaVersion', public.tastecard_v3_setting('schema_version'),
+    'policy', jsonb_build_object('version', public.tastecard_v3_policy_version()),
+    'searchPolicy', public.tastecard_v3_search_policy(),
+    'searchable', coalesce(v_profile.searchable, false),
+    'archive', jsonb_build_object(
+      'allowArchive', coalesce((select a.allow_archive from public.archive_consents a where a.user_id = v_uid), false),
+      'policyVersion', public.tastecard_v3_archive_policy_version(),
+      'consentedAt', (select a.consented_at from public.archive_consents a where a.user_id = v_uid)
+    )
   );
 end;
 $$;
@@ -1054,6 +1222,7 @@ declare
   v_profile public.profile_cards;
   v_sens public.profile_sensitive;
   v_rec public.account_recovery_codes;
+  v_current text := public.tastecard_v3_policy_version();
 begin
   select * into v_profile from public.profile_cards c where c.user_id = v_uid;
   if v_profile.user_id is null then
@@ -1087,6 +1256,14 @@ begin
       'enabled', public.tastecard_v3_recovery_enabled(),
       'hasCode', v_rec.user_id is not null and v_rec.used_at is null,
       'issuedAt', v_rec.rotated_at
+    ),
+    -- 화면이 "지금 보여 준 문구 버전"을 서버 값과 맞추는 데 씁니다(불일치면 재동의).
+    'policy', jsonb_build_object(
+      'version', v_current,
+      'sensitiveVersion', v_sens.policy_version,
+      'consentedAt', v_sens.policy_consented_at,
+      'reconsentRequired', (v_sens.user_id is not null and v_sens.policy_version is not null
+                            and v_sens.policy_version <> v_current)
     )
   );
 end;
@@ -1102,7 +1279,8 @@ create or replace function public.tastecard_v3_set_profile_sensitive(
   p_contact text default '',
   p_allergies jsonb default '[]'::jsonb,
   p_allergy_status text default 'unknown',
-  p_allergy_collect_consent boolean default false
+  p_allergy_collect_consent boolean default false,
+  p_policy_version text default null
 )
 returns jsonb
 language plpgsql
@@ -1116,12 +1294,30 @@ declare
   v_status text := lower(coalesce(p_allergy_status, 'unknown'));
   v_consent boolean := coalesce(p_allergy_collect_consent, false);
   v_revoked int := 0;
+  v_current text := public.tastecard_v3_policy_version();
+  v_ack text := nullif(btrim(coalesce(p_policy_version, '')), '');
+  v_prev text;
 begin
   perform public.tastecard_v3_touch_user(auth.uid());
   if not exists (select 1 from public.profile_cards c where c.user_id = v_uid) then
     raise exception '먼저 내 명함을 만들어 주세요.' using errcode = 'P0001', hint = 'profile_required';
   end if;
   perform public.tastecard_v3_rate_check('user:' || v_uid::text, 'rl:set_sensitive', 60, interval '1 hour');
+
+  -- 정책 버전: 서버가 권위입니다. 클라이언트가 보낸 값은 "화면에 보여 준 문구 버전"과 대조합니다.
+  select s.policy_version into v_prev from public.profile_sensitive s where s.user_id = v_uid;
+  if v_ack is not null and v_ack <> v_current then
+    raise exception '약관 문구가 바뀌었습니다. 새 문구를 확인해 주세요.'
+      using errcode = '22023', hint = 'policy_version_mismatch',
+            detail = jsonb_build_object('currentVersion', v_current, 'sentVersion', v_ack,
+                                        'reconsentRequired', true)::text;
+  end if;
+  if v_ack is null and v_prev is not null and v_prev <> v_current then
+    -- 구버전 동의로는 새 문구 동의를 대신할 수 없습니다.
+    raise exception '새 약관 문구에 다시 동의해 주세요.'
+      using errcode = '22023', hint = 'reconsent_required',
+            detail = jsonb_build_object('currentVersion', v_current, 'storedVersion', v_prev)::text;
+  end if;
 
   if v_status not in ('listed','none','unknown') then
     raise exception '알레르기 상태 값이 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_input';
@@ -1147,10 +1343,14 @@ begin
   end if;
 
   insert into public.profile_sensitive (
-    user_id, contact, allergies, allergy_status, allergy_collect_consent, allergy_collect_consented_at, updated_at
+    user_id, contact, allergies, allergy_status, allergy_collect_consent, allergy_collect_consented_at,
+    policy_version, policy_consented_at, updated_at
   ) values (
     v_uid, v_contact, v_allergies, v_status, v_consent,
-    case when v_consent then now() else null end, now()
+    case when v_consent then now() else null end,
+    coalesce(v_ack, v_current),
+    case when v_ack is not null then now() else null end,
+    now()
   )
   on conflict (user_id) do update set
     contact = excluded.contact,
@@ -1160,6 +1360,8 @@ begin
     allergy_collect_consented_at = case
       when excluded.allergy_collect_consent then coalesce(public.profile_sensitive.allergy_collect_consented_at, now())
       else null end,
+    policy_version = excluded.policy_version,
+    policy_consented_at = coalesce(excluded.policy_consented_at, public.profile_sensitive.policy_consented_at),
     updated_at = now();
 
   -- 철회는 즉시 접근 회수로 이어집니다(행은 남기고 권한만 끕니다).
@@ -1183,7 +1385,9 @@ begin
   perform public.tastecard_v3_log_event(
     case when v_consent then 'sensitive_saved' else 'sensitive_withdrawn' end,
     v_uid, v_uid,
-    jsonb_build_object('contact', v_contact <> '', 'allergyStatus', v_status, 'contactGrantsRevoked', v_revoked)
+    jsonb_build_object('contact', v_contact <> '', 'allergyStatus', v_status,
+                       'contactGrantsRevoked', v_revoked,
+                       'policyVersion', coalesce(v_ack, v_current), 'policyAcknowledged', v_ack is not null)
   );
 
   return jsonb_build_object(
@@ -1191,7 +1395,9 @@ begin
     'contact', v_contact,
     'allergies', to_jsonb(v_allergies),
     'allergyStatus', v_status,
-    'allergyCollectConsent', v_consent
+    'allergyCollectConsent', v_consent,
+    'policyVersion', coalesce(v_ack, v_current),
+    'policyVersionAcknowledged', v_ack is not null
   );
 end;
 $$;
@@ -1220,6 +1426,13 @@ begin
   delete from public.follows where follower_id = v_uid or followee_id = v_uid;       -- permissions CASCADE
   delete from public.account_recovery_codes where user_id = v_uid;
   delete from public.recovery_tickets where user_id = v_uid;
+  -- Archive: 내 명함 스냅샷을 모두 지우고(상대 명함첩에 있던 사본), 내가 보관한 사본도 지웁니다.
+  update public.archive_entries a
+     set card = null, handle = null, name_ko = null, name_en = null,
+         card_updated_at = null, card_status = 'purged', updated_at = now()
+   where a.subject_id = v_uid and a.card_status <> 'purged';
+  delete from public.archive_entries a where a.owner_id = v_uid;
+  delete from public.archive_consents c where c.user_id = v_uid;
   delete from public.profile_sensitive where user_id = v_uid;
   delete from public.profile_cards where user_id = v_uid;
 
@@ -1233,9 +1446,9 @@ $$;
 /**
  * 상대 프로필. 짚희 계약의 두 뷰를 한 엔드포인트로 돌려줍니다.
  *   view='following'      : 취향 카드 + (권한이 있을 때만) contact/allergy + myNote/myGroups
- *   view='request_stage'  : 이름·핸들·요청 소개·출처 모임까지 (취향·민감 키 없음)
+ *   view='request_stage'  : 이름·핸들 + **요청 소개(수신자에게만)** + 출처 모임 (취향·민감 키 없음)
  *   view='minimal'        : userId·handle·displayName·relationship 만
- *   차단 관계이면 not_found 로 닫힙니다(존재 자체를 알리지 않음).
+ *   차단 관계이면 not_found 로 닫힙니다(없는 상대와 코드·문구·모양이 완전히 같음 — 차단 은닉).
  */
 create or replace function public.tastecard_v3_get_shared_profile(p_user uuid)
 returns jsonb
@@ -1257,17 +1470,17 @@ declare
   v_allergy jsonb;
   v_note text := null;
   v_groups jsonb := '[]'::jsonb;
+  v_is_blocked boolean;
 begin
   if p_user is null then
     raise exception '대상을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
   end if;
-  if public.tastecard_v3_blocked(v_uid, p_user) then
-    -- 짚희 계약(Stage 1·2)의 'blocked' 코드와 맞춥니다. UI 는 이 코드에서 화면을 닫습니다.
-    raise exception '열람할 수 없는 상대입니다.' using errcode = '42501', hint = 'blocked';
-  end if;
 
+  -- 차단 여부를 먼저 답하지 않습니다: 같은 함수·같은 순서로 평가한 뒤 없거나 차단이면 같은 오류.
+  v_is_blocked := public.tastecard_v3_blocked(v_uid, p_user);
   select * into v_profile from public.profile_cards c where c.user_id = p_user;
-  if v_profile.user_id is null then
+  if v_profile.user_id is null or v_is_blocked then
+    -- Stage 3: 차단된 상대도 '없는 상대'와 **똑같은** 오류 코드·문구로 닫습니다(차단 사실 은닉).
     raise exception '대상을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
   end if;
 
@@ -1338,13 +1551,42 @@ begin
       where r.status = 'pending'
         and ((r.requester_id = v_uid and r.target_id = p_user)
           or (r.requester_id = p_user and r.target_id = v_uid))
+        and (r.expires_at is null or r.expires_at > now())
       order by r.created_at desc limit 1;
-    if v_req.id is not null then
-      select * into v_intro from public.follow_request_intros i where i.request_id = v_req.id;
-      if v_req.source_gathering_id is not null then
-        select jsonb_build_object('id', g.id, 'title', g.title)
-          into v_gathering from public.gatherings g where g.id = v_req.source_gathering_id;
-      end if;
+
+    -- 만료된 대기 요청은 어느 쪽에도 임시 접근을 열지 않습니다 → minimal 로 내려갑니다.
+    if v_req.id is null then
+      return jsonb_build_object(
+        'view', 'minimal',
+        'userId', v_profile.user_id,
+        'handle', v_profile.handle,
+        'displayName', jsonb_build_object('ko', v_profile.name_ko, 'en', v_profile.name_en),
+        'relationship', v_rel
+      );
+    end if;
+
+    select * into v_intro from public.follow_request_intros i where i.request_id = v_req.id;
+    if v_req.source_gathering_id is not null then
+      select jsonb_build_object('id', g.id, 'title', g.title)
+        into v_gathering from public.gatherings g where g.id = v_req.source_gathering_id;
+    end if;
+
+    -- 요청 "단계"의 명함·소개는 그 요청의 **수신자**에게만 실립니다.
+    --   요청자에게는 상대의 이름·핸들까지(minimal 급)이고, 요청 상태만 덧붙입니다.
+    if v_rel = 'pending_in' then
+      return jsonb_build_object(
+        'view', 'request_stage',
+        'userId', v_profile.user_id,
+        'handle', v_profile.handle,
+        'displayName', jsonb_build_object('ko', v_profile.name_ko, 'en', v_profile.name_en),
+        'relationship', v_rel,
+        'requestId', v_req.id,
+        'intro', case when v_intro.request_id is null then null else jsonb_build_object(
+          'company', v_intro.company, 'title', v_intro.title, 'school', v_intro.school,
+          'metContext', v_intro.met_context, 'intro', v_intro.intro, 'greeting', v_intro.greeting
+        ) end,
+        'sourceGathering', v_gathering
+      );
     end if;
 
     return jsonb_build_object(
@@ -1353,11 +1595,9 @@ begin
       'handle', v_profile.handle,
       'displayName', jsonb_build_object('ko', v_profile.name_ko, 'en', v_profile.name_en),
       'relationship', v_rel,
-      'intro', case when v_intro.request_id is null then null else jsonb_build_object(
-        'company', v_intro.company, 'title', v_intro.title, 'school', v_intro.school,
-        'metContext', v_intro.met_context, 'intro', v_intro.intro, 'greeting', v_intro.greeting
-      ) end,
-      'sourceGathering', v_gathering
+      'requestId', v_req.id,
+      'requestDirection', 'out',
+      'requestExpiresAt', v_req.expires_at
     );
   end if;
 
@@ -1554,6 +1794,7 @@ declare
   v_requester jsonb;
   v_target jsonb;
   v_proj jsonb;
+  v_doc jsonb;
 begin
   select * into v_req from public.follow_requests r where r.id = p_request;
   if v_req.id is null then
@@ -1591,21 +1832,27 @@ begin
     end if;
   end if;
 
-  return jsonb_build_object(
+  -- 종결 요청은 소개·임시 공개·출처 모임 **키를 만들지 않습니다**(pending 에서만 존재).
+  v_doc := jsonb_build_object(
     'id', v_req.id,
     'status', v_req.status,
     'requester', v_requester,
     'target', v_target,
-    'intro', case when v_req.status = 'pending' and v_intro.request_id is not null
-                  then jsonb_build_object(
-                    'company', v_intro.company, 'title', v_intro.title, 'school', v_intro.school,
-                    'metContext', v_intro.met_context, 'intro', v_intro.intro, 'greeting', v_intro.greeting)
-                  else null end,
-    'sourceGathering', case when v_req.status = 'pending' then v_gathering else null end,
     'createdAt', v_req.created_at,
     'expiresAt', v_req.expires_at,
     'respondedAt', v_req.responded_at
   );
+  if v_req.status = 'pending' then
+    if v_intro.request_id is not null then
+      v_doc := v_doc || jsonb_build_object('intro', jsonb_build_object(
+        'company', v_intro.company, 'title', v_intro.title, 'school', v_intro.school,
+        'metContext', v_intro.met_context, 'intro', v_intro.intro, 'greeting', v_intro.greeting));
+    end if;
+    if v_gathering is not null then
+      v_doc := v_doc || jsonb_build_object('sourceGathering', v_gathering);
+    end if;
+  end if;
+  return v_doc;
 end;
 $$;
 
@@ -1650,17 +1897,19 @@ declare
   v_req public.follow_requests;
   v_id uuid;
   v_intro jsonb;
+  v_is_blocked boolean;
 begin
   perform public.tastecard_v3_touch_user(v_uid);
+  -- 같은 두 사람의 관계 변경(차단·종료·Archive·요청)은 한 줄로 서게 합니다.
+  perform public.tastecard_v3_lock_pair(v_uid, p_target);
 
   if p_target is null or p_target = v_uid then
     raise exception '자기 자신에게는 요청할 수 없습니다.' using errcode = '22023', hint = 'self_follow';
   end if;
-  if not exists (select 1 from public.profile_cards c where c.user_id = p_target) then
+  -- 없는 상대와 차단된 상대는 **같은 오류**로 답합니다(차단 사실 은닉). 두 경우 모두 같은 함수를 평가합니다.
+  v_is_blocked := public.tastecard_v3_blocked(v_uid, p_target);
+  if not exists (select 1 from public.profile_cards c where c.user_id = p_target) or v_is_blocked then
     raise exception '대상을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
-  end if;
-  if public.tastecard_v3_blocked(v_uid, p_target) then
-    raise exception '요청할 수 없는 상대입니다.' using errcode = '42501', hint = 'blocked';
   end if;
   if exists (select 1 from public.follows f where f.follower_id = v_uid and f.followee_id = p_target) then
     raise exception '이미 팔로우 중입니다.' using errcode = 'P0001', hint = 'already_following';
@@ -1714,10 +1963,13 @@ begin
   end if;
 
   insert into public.follow_requests (
-    requester_id, target_id, status, source_gathering_id, disclosure_contact, disclosure_allergy
+    requester_id, target_id, status, source_gathering_id, disclosure_contact, disclosure_allergy, expires_at
   ) values (
     v_uid, p_target, 'pending', p_source_gathering,
-    coalesce(p_disclosure_contact, false), coalesce(p_disclosure_allergy, false)
+    coalesce(p_disclosure_contact, false), coalesce(p_disclosure_allergy, false),
+    case when public.tastecard_v3_request_ttl_days() > 0
+         then now() + make_interval(days => public.tastecard_v3_request_ttl_days())
+         else null end
   ) returning id into v_id;
 
   if v_intro <> '{}'::jsonb
@@ -1804,11 +2056,14 @@ begin
   if v_req.id is null or v_req.target_id <> v_uid then
     raise exception '요청을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
   end if;
+  -- 같은 두 사람의 관계 변경은 한 줄로 서게 합니다(Archive 생성·차단과 경쟁하지 않도록).
+  perform public.tastecard_v3_lock_pair(v_uid, v_req.requester_id);
   if v_req.status <> 'pending' then
     raise exception '이미 처리된 요청입니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
+  -- 차단 관계이면 'blocked' 를 따로 알리지 않고 권한 오류로 닫습니다(차단 사실 은닉).
   if public.tastecard_v3_blocked(v_uid, v_req.requester_id) then
-    raise exception '처리할 수 없는 요청입니다.' using errcode = '42501', hint = 'blocked';
+    raise exception '요청을 처리할 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
   end if;
 
   -- 권한 값 검증(없는 값을 공개하도록 승인할 수 없음) — 실패는 닫힘.
@@ -1834,6 +2089,11 @@ begin
         updated_at = now();
 
   perform public.tastecard_v3_close_request(p_request, 'accepted');
+  -- 관계가 다시 살아났으니 양쪽에 남아 있던 Archive 스냅샷은 지웁니다(최소 보관 — 새 명함을 쓰면 됨).
+  -- 개인 메모·그룹은 별도 테이블이라 그대로 남습니다.
+  delete from public.archive_entries a
+   where (a.owner_id = v_uid and a.subject_id = v_req.requester_id)
+      or (a.owner_id = v_req.requester_id and a.subject_id = v_uid);
   perform public.tastecard_v3_log_event('request_accepted', v_uid, v_req.requester_id, '{}'::jsonb);
 
   return public.tastecard_v3_request_json(p_request) || jsonb_build_object('direction', 'in');
@@ -1887,8 +2147,53 @@ end;
 $$;
 
 /**
+ * 대기 요청 만료 처리 — 만료된 요청은 임시 공개를 즉시 회수하고 소개를 지웁니다.
+ * · 목록 조회가 먼저 한 번 불러(지연 만료) 주고, `pg_cron` 이 같은 함수를 주기적으로 돌립니다.
+ * · 한 번에 p_limit 건까지만(잠금 경합 회피). 반환: {ok, expired}
+ */
+create or replace function public.tastecard_v3_expire_requests(p_limit int default 200)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_ids uuid[];
+  v_n int := 0;
+begin
+  with due as (
+    select r.id
+      from public.follow_requests r
+     where r.status = 'pending'
+       and r.expires_at is not null
+       and r.expires_at <= now()
+     order by r.expires_at
+     limit least(greatest(coalesce(p_limit, 200), 1), 1000)
+     for update skip locked
+  ), upd as (
+    update public.follow_requests r
+       set status = 'expired',
+           responded_at = now(),
+           disclosure_contact = false,
+           disclosure_allergy = false
+      from due
+     where r.id = due.id
+    returning r.id
+  )
+  select coalesce(array_agg(id), '{}'::uuid[]) into v_ids from upd;
+
+  v_n := coalesce(array_length(v_ids, 1), 0);
+  if v_n > 0 then
+    delete from public.follow_request_intros i where i.request_id = any (v_ids);
+  end if;
+  return jsonb_build_object('ok', true, 'expired', v_n);
+end;
+$$;
+
+/**
  * 받은/보낸 요청 목록. 차단 관계는 양방향 제외.
  * pending 이 아닌 요청은 상대 명함·소개가 실리지 않습니다(임시 접근 즉시 회수).
+ * 만료된 대기 요청은 조회 전에 먼저 종결 처리합니다("expired" 로 보입니다).
  */
 create or replace function public.tastecard_v3_list_follow_requests(
   p_direction text default 'in',
@@ -1897,7 +2202,6 @@ create or replace function public.tastecard_v3_list_follow_requests(
 )
 returns jsonb
 language plpgsql
-stable
 security definer
 set search_path = public, pg_temp
 as $$
@@ -1917,6 +2221,9 @@ begin
   if v_cursor > 200 then
     raise exception '목록이 너무 깁니다. 조건을 좁혀 주세요.' using errcode = '22023', hint = 'cursor_too_far';
   end if;
+
+  -- 지연 만료: 다음 조회부터는 expired 로 보입니다.
+  perform public.tastecard_v3_expire_requests(200);
 
   select count(*) into v_total
     from public.follow_requests r
@@ -1946,7 +2253,91 @@ begin
 end;
 $$;
 
-/** 팔로우 취소(내가 상대를) — 즉시 접근 회수(follow_permissions CASCADE). */
+/**
+ * 관계 종료 시 Archive 만들기 — **팔로우 삭제와 같은 트랜잭션**에서 호출합니다.
+ *   · 상대(명함 소유자)의 사전 보존 동의가 없으면 명함을 **저장하지 않습니다**(card_status='not_consented').
+ *   · 저장하는 것은 기본 명함 필드뿐 — 연락처·알레르기는 컬럼도 없습니다.
+ *   · 차단 관계이면 아무것도 만들지 않습니다(차단이 이깁니다).
+ *   · 반환: 'preserved' | 'not_consented' | 'skipped'
+ */
+create or replace function public.tastecard_v3_archive_from_relationship(
+  p_owner uuid,
+  p_subject uuid,
+  p_reason text
+)
+returns text
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_consent public.archive_consents;
+  v_card public.profile_cards;
+  v_status text := 'not_consented';
+  v_reason text := case when p_reason in ('unfollowed','follower_removed','profile_deleted')
+                         then p_reason else 'unfollowed' end;
+begin
+  if p_owner is null or p_subject is null or p_owner = p_subject then
+    return 'skipped';
+  end if;
+  if public.tastecard_v3_blocked(p_owner, p_subject) then
+    return 'skipped';
+  end if;
+
+  select * into v_consent from public.archive_consents c where c.user_id = p_subject;
+
+  if coalesce(v_consent.allow_archive, false) then
+    select * into v_card from public.profile_cards c where c.user_id = p_subject;
+    insert into public.archive_entries (
+      owner_id, subject_id, reason, card, handle, name_ko, name_en, card_updated_at,
+      card_status, status, consent_version, consent_confirmed_at, archived_at, updated_at
+    ) values (
+      p_owner, p_subject, v_reason,
+      case when v_card.user_id is null then null else jsonb_build_object(
+        'nameKo', v_card.name_ko, 'nameEn', v_card.name_en,
+        'likes', to_jsonb(v_card.likes), 'avoids', to_jsonb(v_card.avoids),
+        'notes', to_jsonb(v_card.notes), 'into', to_jsonb(v_card."into"),
+        'regions', to_jsonb(v_card.regions), 'drinkPrefs', to_jsonb(v_card.drink_preferences),
+        'noAlcohol', v_card.no_alcohol, 'role', v_card.role, 'theme', v_card.theme
+      ) end,
+      v_card.handle, v_card.name_ko, v_card.name_en, v_card.updated_at,
+      case when v_card.user_id is null then 'not_consented' else 'preserved' end,
+      'archived', v_consent.policy_version, v_consent.consented_at, now(), now()
+    )
+    on conflict (owner_id, subject_id) do update set
+      reason = excluded.reason,
+      card = excluded.card,
+      handle = excluded.handle,
+      name_ko = excluded.name_ko,
+      name_en = excluded.name_en,
+      card_updated_at = excluded.card_updated_at,
+      card_status = excluded.card_status,
+      status = 'archived',
+      consent_version = excluded.consent_version,
+      consent_confirmed_at = excluded.consent_confirmed_at,
+      archived_at = now(),
+      updated_at = now();
+    v_status := case when v_card.user_id is null then 'not_consented' else 'preserved' end;
+  else
+    -- 동의가 없어도 "관계가 끝났다"는 사실과 내 메모·그룹은 남깁니다(상대 개인정보는 보관 안 함).
+    insert into public.archive_entries (
+      owner_id, subject_id, reason, card, handle, name_ko, name_en, card_updated_at,
+      card_status, status, consent_version, consent_confirmed_at, archived_at, updated_at
+    ) values (
+      p_owner, p_subject, v_reason, null, null, null, null, null,
+      'not_consented', 'archived', null, null, now(), now()
+    )
+    on conflict (owner_id, subject_id) do update set
+      reason = excluded.reason, card = null, handle = null, name_ko = null, name_en = null,
+      card_updated_at = null, card_status = 'not_consented', status = 'archived',
+      updated_at = now();
+  end if;
+
+  return v_status;
+end;
+$$;
+
+/** 팔로우 취소(내가 상대를) — 관계 종료와 **같은 트랜잭션**에서 내 Archive 에 마지막 명함을 보존합니다. */
 create or replace function public.tastecard_v3_unfollow(p_target uuid)
 returns jsonb
 language plpgsql
@@ -1956,15 +2347,23 @@ as $$
 declare
   v_uid uuid := public.tastecard_v3_require_permanent();
   v_n int := 0;
+  v_archive text := 'skipped';
 begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  perform public.tastecard_v3_lock_pair(v_uid, p_target);
+
   delete from public.follows f where f.follower_id = v_uid and f.followee_id = p_target;
   get diagnostics v_n = row_count;
-  perform public.tastecard_v3_log_event('unfollowed', v_uid, p_target, jsonb_build_object('removed', v_n));
-  return jsonb_build_object('ok', true, 'removed', v_n > 0);
+  if v_n > 0 then
+    v_archive := public.tastecard_v3_archive_from_relationship(v_uid, p_target, 'unfollowed');
+  end if;
+  perform public.tastecard_v3_log_event('unfollowed', v_uid, p_target,
+                                        jsonb_build_object('removed', v_n > 0, 'archive', v_archive));
+  return jsonb_build_object('ok', true, 'removed', v_n > 0, 'archived', v_archive);
 end;
 $$;
 
-/** 팔로워 제거(내 명함 접근 회수) — 그 사람이 나를 팔로우하는 관계만 끊습니다. */
+/** 팔로워 제거(내 명함 접근 회수) — 그 사람이 나를 팔로우하는 관계만 끊고 내 Archive 에 보존합니다. */
 create or replace function public.tastecard_v3_remove_follower(p_follower uuid)
 returns jsonb
 language plpgsql
@@ -1974,12 +2373,19 @@ as $$
 declare
   v_uid uuid := public.tastecard_v3_require_permanent();
   v_n int := 0;
+  v_archive text := 'skipped';
 begin
   perform public.tastecard_v3_touch_user(v_uid);
+  perform public.tastecard_v3_lock_pair(v_uid, p_follower);
+
   delete from public.follows f where f.follower_id = p_follower and f.followee_id = v_uid;
   get diagnostics v_n = row_count;
-  perform public.tastecard_v3_log_event('follower_removed', v_uid, p_follower, jsonb_build_object('removed', v_n));
-  return jsonb_build_object('ok', true, 'removed', v_n > 0);
+  if v_n > 0 then
+    v_archive := public.tastecard_v3_archive_from_relationship(v_uid, p_follower, 'follower_removed');
+  end if;
+  perform public.tastecard_v3_log_event('follower_removed', v_uid, p_follower,
+                                        jsonb_build_object('removed', v_n > 0, 'archive', v_archive));
+  return jsonb_build_object('ok', true, 'removed', v_n > 0, 'archived', v_archive);
 end;
 $$;
 
@@ -2240,8 +2646,15 @@ end;
 $$;
 
 /**
- * 차단 — 모임 카드·멤버십은 그대로 두고, 인맥(양방향 팔로우·권한·대기 요청)만 즉시 끊습니다.
- * 차단 해제 전에는 다시 요청할 수 없습니다(요청 RPC 가 blocked 로 거절).
+ * 차단 — **한 RPC = 한 트랜잭션**으로 서버가 아래를 모두 처리합니다(UI 선택 없음).
+ *   ① 양방향 팔로우 종료(권한 행 CASCADE)
+ *   ② 양쪽 Archive 에 저장된 상대방 명함 삭제
+ *   ③ 대기 요청 취소 + 소개·임시 공개 권한 제거
+ *   ④ 상호 검색·열람·팔로우 요청 차단(다른 RPC 가 blocks 를 보고 닫힘)
+ *   ⑤ 차단 알림 미발송 — 상대가 읽을 수 있는 어떤 행도 만들지 않음(감사 로그는 내부 전용)
+ *   · 내가 쓴 개인 메모·그룹은 지우지 않습니다(소유자 데이터). 목록·상세에서는 숨기고,
+ *     차단 확인 정책 확정 전까지 보존하는 안전 기본값입니다.
+ *   · 같은 두 사람의 관계 변경과 겹치지 않게 당사자 쌍 잠금을 잡습니다.
  */
 create or replace function public.tastecard_v3_block_user(p_target uuid)
 returns jsonb
@@ -2252,19 +2665,36 @@ as $$
 declare
   v_uid uuid := public.tastecard_v3_require_permanent();
   v_req record;
+  v_follows int := 0;
+  v_requests int := 0;
+  v_archives int := 0;
 begin
   perform public.tastecard_v3_touch_user(v_uid);
   if p_target is null or p_target = v_uid then
     raise exception '자기 자신은 차단할 수 없습니다.' using errcode = '22023', hint = 'invalid_input';
   end if;
+  if not exists (select 1 from auth.users u where u.id = p_target) then
+    raise exception '대상을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+
+  perform public.tastecard_v3_lock_pair(v_uid, p_target);
 
   insert into public.blocks (blocker_id, blocked_id) values (v_uid, p_target)
   on conflict (blocker_id, blocked_id) do nothing;
 
+  -- ① 양방향 팔로우 종료
   delete from public.follows f
    where (f.follower_id = v_uid and f.followee_id = p_target)
       or (f.follower_id = p_target and f.followee_id = v_uid);
+  get diagnostics v_follows = row_count;
 
+  -- ② 양쪽 Archive 에서 상대방 명함 삭제(내 쪽·상대 쪽 모두)
+  delete from public.archive_entries a
+   where (a.owner_id = v_uid and a.subject_id = p_target)
+      or (a.owner_id = p_target and a.subject_id = v_uid);
+  get diagnostics v_archives = row_count;
+
+  -- ③ 대기 요청 취소 + 임시 공개·소개 제거
   for v_req in
     select r.id from public.follow_requests r
      where r.status = 'pending'
@@ -2272,13 +2702,28 @@ begin
          or (r.requester_id = p_target and r.target_id = v_uid))
   loop
     perform public.tastecard_v3_close_request(v_req.id, 'cancelled');
+    v_requests := v_requests + 1;
   end loop;
 
-  perform public.tastecard_v3_log_event('blocked', v_uid, p_target, '{}'::jsonb);
-  return jsonb_build_object('ok', true, 'blocked', true);
+  perform public.tastecard_v3_log_event('blocked', v_uid, p_target, jsonb_build_object(
+    'endedFollows', v_follows, 'cancelledRequests', v_requests, 'removedArchives', v_archives,
+    'notified', false, 'noteRetention', 'kept'));
+
+  return jsonb_build_object(
+    'ok', true, 'blocked', true,
+    'endedFollows', v_follows,
+    'cancelledRequests', v_requests,
+    'removedArchives', v_archives,
+    'notified', false
+  );
 end;
 $$;
 
+/**
+ * 차단 해제 — 차단 행만 지웁니다.
+ * · 이전 팔로우 관계·Archive·요청은 **자동 복구하지 않습니다**(다시 요청·승인이 필요).
+ * · 차단 중에 쌓인 상대의 메모는 내 것이므로 그대로 둡니다(정책 확정 전).
+ */
 create or replace function public.tastecard_v3_unblock_user(p_target uuid)
 returns jsonb
 language plpgsql
@@ -2287,10 +2732,828 @@ set search_path = public, pg_temp
 as $$
 declare
   v_uid uuid := public.tastecard_v3_require_permanent();
+  v_n int := 0;
 begin
+  perform public.tastecard_v3_lock_pair(v_uid, p_target);
   delete from public.blocks b where b.blocker_id = v_uid and b.blocked_id = p_target;
-  perform public.tastecard_v3_log_event('unblocked', v_uid, p_target, '{}'::jsonb);
-  return jsonb_build_object('ok', true, 'blocked', false);
+  get diagnostics v_n = row_count;
+  perform public.tastecard_v3_log_event('unblocked', v_uid, p_target, jsonb_build_object('removed', v_n > 0));
+  return jsonb_build_object('ok', true, 'blocked', false, 'removed', v_n > 0, 'restored', false);
+end;
+$$;
+
+/** 차단 목록 — 내가 차단한 사람만(비공개). 상대에게는 알리지 않습니다. */
+create or replace function public.tastecard_v3_list_blocks(
+  p_cursor int default 0,
+  p_limit int default 20
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_cursor int := greatest(coalesce(p_cursor, 0), 0);
+  v_limit int := least(greatest(coalesce(p_limit, 20), 1), 50);
+  v_total int := 0;
+  v_items jsonb;
+begin
+  select count(*) into v_total from public.blocks b where b.blocker_id = v_uid;
+
+  select coalesce(jsonb_agg(item order by ord), '[]'::jsonb)
+    into v_items
+    from (
+      select jsonb_build_object(
+               'userId', b.blocked_id,
+               'handle', c.handle,
+               'displayName', jsonb_build_object('ko', c.name_ko, 'en', c.name_en),
+               'blockedAt', b.created_at
+             ) as item,
+             row_number() over (order by b.created_at desc, b.blocked_id) as ord
+        from public.blocks b
+        left join public.profile_cards c on c.user_id = b.blocked_id
+       where b.blocker_id = v_uid
+       order by b.created_at desc, b.blocked_id
+       offset v_cursor limit v_limit
+    ) s;
+
+  return jsonb_build_object(
+    'items', v_items,
+    'nextCursor', case when v_cursor + v_limit < v_total then v_cursor + v_limit else null end,
+    'total', v_total
+  );
+end;
+$$;
+
+-- ============================================================
+-- 6c. RPC — Archive (보존 동의 · 목록 · 상세 · 삭제)
+--     정책: Unfollow/Remove follower 로 관계가 끝나면 마지막 기본 명함을 보존.
+--           단, 명함 소유자의 **사전 보존 동의**가 있을 때만 값을 저장합니다(기본 닫힘).
+--           연락처·알레르기는 저장 자체를 하지 않습니다. 개인 메모·그룹은 별도 테이블이라 그대로 남습니다.
+-- ============================================================
+/** 내 보존 동의 상태 — 화면 안내문의 초기값. */
+create or replace function public.tastecard_v3_archive_consent_state()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_row public.archive_consents;
+begin
+  select * into v_row from public.archive_consents a where a.user_id = v_uid;
+  return jsonb_build_object(
+    'allowArchive', coalesce(v_row.allow_archive, false),
+    'policyVersion', public.tastecard_v3_archive_policy_version(),
+    'storedVersion', v_row.policy_version,
+    'consentedAt', v_row.consented_at,
+    'revokedAt', v_row.revoked_at,
+    'reconsentRequired', (v_row.user_id is not null and v_row.policy_version is not null
+                          and v_row.policy_version <> public.tastecard_v3_archive_policy_version())
+  );
+end;
+$$;
+
+/**
+ * 보존 동의/철회 — 명함 소유자의 결정입니다.
+ *   · 켜기: 문구 버전을 확인해야 저장됩니다(policyVersion 불일치 → policy_version_mismatch).
+ *   · 끄기: 그 순간까지 보존된 **내 명함 스냅샷을 모두 삭제**합니다(행은 "동의 철회"로 남김).
+ *   · 재동의해도 이미 지운 스냅샷은 되살아나지 않습니다(다시 팔로우→종료해야 생김).
+ */
+create or replace function public.tastecard_v3_set_archive_consent(
+  p_allow boolean default false,
+  p_policy_version text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_current text := public.tastecard_v3_archive_policy_version();
+  v_ack text := nullif(btrim(coalesce(p_policy_version, '')), '');
+  v_allow boolean := coalesce(p_allow, false);
+  v_purged int := 0;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+
+  if v_ack is not null and v_ack <> v_current then
+    raise exception '안내 문구가 바뀌었습니다. 새 문구를 확인해 주세요.'
+      using errcode = '22023', hint = 'policy_version_mismatch',
+            detail = jsonb_build_object('currentVersion', v_current, 'sentVersion', v_ack,
+                                        'reconsentRequired', true)::text;
+  end if;
+  if v_allow and v_ack is null then
+    raise exception '보존 안내를 확인해야 동의할 수 있습니다.'
+      using errcode = '22023', hint = 'policy_version_required',
+            detail = jsonb_build_object('currentVersion', v_current)::text;
+  end if;
+
+  insert into public.archive_consents (user_id, allow_archive, policy_version, consented_at, revoked_at, updated_at)
+  values (v_uid, v_allow, v_current,
+          case when v_allow then now() else null end,
+          case when v_allow then null else now() end,
+          now())
+  on conflict (user_id) do update set
+    allow_archive = excluded.allow_archive,
+    policy_version = excluded.policy_version,
+    consented_at = case when excluded.allow_archive then now() else public.archive_consents.consented_at end,
+    revoked_at = case when excluded.allow_archive then null else now() end,
+    updated_at = now();
+
+  if not v_allow then
+    update public.archive_entries a
+       set card = null, handle = null, name_ko = null, name_en = null,
+           card_updated_at = null, card_status = 'revoked', updated_at = now()
+     where a.subject_id = v_uid and a.card_status <> 'revoked';
+    get diagnostics v_purged = row_count;
+  end if;
+
+  perform public.tastecard_v3_log_event(
+    case when v_allow then 'archive_consent_on' else 'archive_consent_off' end,
+    v_uid, v_uid,
+    jsonb_build_object('policyVersion', v_current, 'purgedSnapshots', v_purged)
+  );
+
+  return jsonb_build_object(
+    'ok', true,
+    'allowArchive', v_allow,
+    'policyVersion', v_current,
+    'purgedSnapshots', v_purged
+  );
+end;
+$$;
+
+/**
+ * Archive 목록 — 내가 보관 중인 사람들(소유자만).
+ *   · 관계가 끝난 시점의 마지막 기본 명함 + 마지막 업데이트 날짜 + "업데이트 중단" 표시.
+ *   · 내 메모·그룹은 지금 값(계속 수정 가능)을 함께 보여 줍니다.
+ *   · 차단한 상대는 제외(양방향), 동의 철회/삭제된 스냅샷은 값 없이 표시합니다.
+ *   · 검색은 보존된 명함 필드와 **내 메모·내 그룹 이름**만 봅니다.
+ */
+create or replace function public.tastecard_v3_list_archive(
+  p_query text default null,
+  p_group_ids uuid[] default null,
+  p_sort text default 'recent',
+  p_cursor int default 0,
+  p_limit int default 20
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_q text := public.tastecard_v3_norm(coalesce(p_query, ''));
+  v_sort text := lower(coalesce(p_sort, 'recent'));
+  v_cursor int := greatest(coalesce(p_cursor, 0), 0);
+  v_limit int := least(greatest(coalesce(p_limit, 20), 1), 50);
+  v_groups uuid[] := coalesce(p_group_ids, '{}'::uuid[]);
+  v_items jsonb;
+  v_total int := 0;
+begin
+  if v_sort not in ('recent','name','archived') then
+    raise exception '정렬 방식이 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+  if v_cursor > 500 then
+    raise exception '목록이 너무 깁니다. 조건을 좁혀 주세요.' using errcode = '22023', hint = 'cursor_too_far';
+  end if;
+
+  select count(*) into v_total
+    from public.archive_entries a
+    left join public.personal_notes n on n.owner_id = v_uid and n.followee_id = a.subject_id
+   where a.owner_id = v_uid and a.status = 'archived'
+     and not public.tastecard_v3_blocked(v_uid, a.subject_id)
+     and (cardinality(v_groups) = 0 or (
+           select count(distinct m.group_id) from public.contact_group_members m
+            where m.owner_id = v_uid and m.followee_id = a.subject_id
+              and m.group_id = any (v_groups)
+         ) = cardinality(v_groups))
+     and (v_q = ''
+          or position(v_q in public.tastecard_v3_norm(coalesce(a.name_ko, ''))) > 0
+          or position(v_q in public.tastecard_v3_norm(coalesce(a.name_en, ''))) > 0
+          or position(v_q in public.tastecard_v3_norm(coalesce(a.handle, ''))) > 0
+          or position(v_q in public.tastecard_v3_norm(coalesce(n.note, ''))) > 0
+          or exists (select 1 from public.contact_group_members m2
+                       join public.contact_groups g2 on g2.id = m2.group_id
+                      where m2.owner_id = v_uid and m2.followee_id = a.subject_id
+                        and position(v_q in public.tastecard_v3_norm(g2.name)) > 0));
+
+  select coalesce(jsonb_agg(item order by ord), '[]'::jsonb)
+    into v_items
+    from (
+      select jsonb_build_object(
+               'userId', a.subject_id,
+               'handle', a.handle,
+               'displayName', case when a.card_status = 'preserved'
+                                   then jsonb_build_object('ko', a.name_ko, 'en', a.name_en)
+                                   else null end,
+               'card', a.card,
+               'cardStatus', a.card_status,
+               'archivedAt', a.archived_at,
+               'lastUpdatedAt', a.card_updated_at,
+               'frozen', true,
+               'reason', a.reason,
+               'consentVersion', a.consent_version,
+               'note', n.note,
+               'groups', coalesce((
+                 select jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) order by g.sort, g.created_at)
+                   from public.contact_groups g
+                   join public.contact_group_members m3 on m3.group_id = g.id
+                  where g.owner_id = v_uid and m3.followee_id = a.subject_id), '[]'::jsonb)
+             ) as item,
+             row_number() over (
+               order by case when v_sort = 'name' then a.name_ko else null end asc nulls last,
+                        case when v_sort = 'archived' then a.archived_at else null end desc nulls last,
+                        case when v_sort = 'recent' then a.card_updated_at else null end desc nulls last,
+                        a.archived_at desc
+             ) as ord
+        from public.archive_entries a
+        left join public.personal_notes n on n.owner_id = v_uid and n.followee_id = a.subject_id
+       where a.owner_id = v_uid and a.status = 'archived'
+         and not public.tastecard_v3_blocked(v_uid, a.subject_id)
+         and (cardinality(v_groups) = 0 or (
+               select count(distinct m.group_id) from public.contact_group_members m
+                where m.owner_id = v_uid and m.followee_id = a.subject_id
+                  and m.group_id = any (v_groups)
+             ) = cardinality(v_groups))
+         and (v_q = ''
+              or position(v_q in public.tastecard_v3_norm(coalesce(a.name_ko, ''))) > 0
+              or position(v_q in public.tastecard_v3_norm(coalesce(a.name_en, ''))) > 0
+              or position(v_q in public.tastecard_v3_norm(coalesce(a.handle, ''))) > 0
+              or position(v_q in public.tastecard_v3_norm(coalesce(n.note, ''))) > 0
+              or exists (select 1 from public.contact_group_members m2
+                           join public.contact_groups g2 on g2.id = m2.group_id
+                          where m2.owner_id = v_uid and m2.followee_id = a.subject_id
+                            and position(v_q in public.tastecard_v3_norm(g2.name)) > 0))
+       order by case when v_sort = 'name' then a.name_ko else null end asc nulls last,
+                case when v_sort = 'archived' then a.archived_at else null end desc nulls last,
+                case when v_sort = 'recent' then a.card_updated_at else null end desc nulls last,
+                a.archived_at desc
+       offset v_cursor limit v_limit
+    ) s;
+
+  return jsonb_build_object(
+    'items', v_items,
+    'nextCursor', case when v_cursor + v_limit < v_total then v_cursor + v_limit else null end,
+    'total', v_total
+  );
+end;
+$$;
+
+/** Archive 상세 — 보존된 명함 한 장 + 내 메모·그룹. 차단 상대는 not_found 로 닫힙니다. */
+create or replace function public.tastecard_v3_get_archive(p_subject uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_row public.archive_entries;
+  v_note text;
+  v_groups jsonb := '[]'::jsonb;
+begin
+  if p_subject is null then
+    raise exception '보관된 명함을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+  select * into v_row from public.archive_entries a
+   where a.owner_id = v_uid and a.subject_id = p_subject and a.status = 'archived';
+  if v_row.id is null or public.tastecard_v3_blocked(v_uid, p_subject) then
+    raise exception '보관된 명함을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+
+  select n.note into v_note from public.personal_notes n
+   where n.owner_id = v_uid and n.followee_id = p_subject;
+  select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) order by g.sort, g.created_at), '[]'::jsonb)
+    into v_groups
+    from public.contact_groups g
+    join public.contact_group_members m on m.group_id = g.id
+   where g.owner_id = v_uid and m.followee_id = p_subject;
+
+  return jsonb_build_object(
+    'userId', v_row.subject_id,
+    'handle', v_row.handle,
+    'displayName', case when v_row.card_status = 'preserved'
+                        then jsonb_build_object('ko', v_row.name_ko, 'en', v_row.name_en) else null end,
+    'card', v_row.card,
+    'cardStatus', v_row.card_status,
+    'archivedAt', v_row.archived_at,
+    'lastUpdatedAt', v_row.card_updated_at,
+    'frozen', true,
+    'reason', v_row.reason,
+    'consentVersion', v_row.consent_version,
+    'note', v_note,
+    'groups', v_groups,
+    'liveRelationship', public.tastecard_v3_relationship(v_uid, p_subject)
+  );
+end;
+$$;
+
+/** 내 Archive 에서 한 사람치 보관을 지웁니다(내 사본 삭제 — 되돌릴 수 없음). 확인 필요. */
+create or replace function public.tastecard_v3_delete_archive(p_subject uuid, p_confirm boolean default false)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_n int := 0;
+begin
+  if p_confirm is not true then
+    raise exception '삭제하려면 확인이 필요합니다.' using errcode = '22023', hint = 'confirm_required';
+  end if;
+  delete from public.archive_entries a where a.owner_id = v_uid and a.subject_id = p_subject;
+  get diagnostics v_n = row_count;
+  perform public.tastecard_v3_log_event('archive_deleted', v_uid, p_subject, jsonb_build_object('removed', v_n > 0));
+  return jsonb_build_object('ok', true, 'removed', v_n > 0);
+end;
+$$;
+
+-- ============================================================
+-- 6d. RPC — 개인 메모 · 그룹 (Phase 3)
+--     둘 다 **내 것**이고 소유자만 읽고 씁니다. 상대는 권한도 알 수 없습니다.
+--     대상 검증: 지금 팔로우 중·내 팔로워·내 Archive 에 있는 사람만(그 외 not_followed).
+-- ============================================================
+/** 메모·그룹을 쓸 수 있는 상대인가 — 지금 팔로우 중이거나 내 Archive 에 있는 사람(차단 제외). */
+create or replace function public.tastecard_v3_can_note(p_uid uuid, p_other uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select case
+    when p_uid is null or p_other is null or p_uid = p_other then false
+    when public.tastecard_v3_blocked(p_uid, p_other) then false
+    else exists (select 1 from public.follows f
+                  where (f.follower_id = p_uid and f.followee_id = p_other)
+                     or (f.follower_id = p_other and f.followee_id = p_uid))
+      or exists (select 1 from public.archive_entries a
+                  where a.owner_id = p_uid and a.subject_id = p_other and a.status = 'archived')
+  end
+$$;
+
+/** 메모·그룹을 쓸 수 있는 상대인지 — 아니면 예외(not_followed). */
+create or replace function public.tastecard_v3_assert_note_target(p_uid uuid, p_other uuid)
+returns void
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if p_other is null or p_other = p_uid then
+    raise exception '대상을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+  if not public.tastecard_v3_can_note(p_uid, p_other) then
+    raise exception '팔로우 관계가 없습니다.' using errcode = '42501', hint = 'not_followed';
+  end if;
+end;
+$$;
+
+create or replace function public.tastecard_v3_get_note(p_user uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_row public.personal_notes;
+begin
+  select * into v_row from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
+  return jsonb_build_object(
+    'userId', p_user,
+    'note', v_row.note,
+    'updatedAt', v_row.updated_at
+  );
+end;
+$$;
+
+create or replace function public.tastecard_v3_save_note(p_user uuid, p_note text default '')
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_note text := public.tastecard_v3_clean_text(p_note, 1000);
+  v_row public.personal_notes;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  perform public.tastecard_v3_assert_note_target(v_uid, p_user);
+  perform public.tastecard_v3_rate_check('user:' || v_uid::text, 'rl:note', 300, interval '1 hour');
+
+  if v_note = '' then
+    delete from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
+    return jsonb_build_object('userId', p_user, 'note', null, 'updatedAt', null);
+  end if;
+
+  insert into public.personal_notes (owner_id, followee_id, note, updated_at)
+  values (v_uid, p_user, v_note, now())
+  on conflict (owner_id, followee_id) do update set note = excluded.note, updated_at = now()
+  returning * into v_row;
+
+  return jsonb_build_object('userId', v_row.followee_id, 'note', v_row.note, 'updatedAt', v_row.updated_at);
+end;
+$$;
+
+create or replace function public.tastecard_v3_remove_note(p_user uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_n int := 0;
+begin
+  delete from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
+  get diagnostics v_n = row_count;
+  return jsonb_build_object('ok', true, 'removed', v_n > 0);
+end;
+$$;
+
+/** 내 그룹 목록 — 인원 수 포함(멤버 id 는 기본으로 내보내지 않음). */
+create or replace function public.tastecard_v3_list_groups()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_items jsonb;
+begin
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', g.id, 'name', g.name, 'sort', g.sort, 'createdAt', g.created_at,
+           'memberCount', (select count(*) from public.contact_group_members m where m.group_id = g.id)
+         ) order by g.sort, g.created_at), '[]'::jsonb)
+    into v_items
+    from public.contact_groups g
+   where g.owner_id = v_uid;
+  return jsonb_build_object('items', v_items, 'total', jsonb_array_length(v_items));
+end;
+$$;
+
+create or replace function public.tastecard_v3_group_json(p_group uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_g public.contact_groups;
+begin
+  select * into v_g from public.contact_groups g where g.id = p_group;
+  if v_g.id is null then
+    return null;
+  end if;
+  return jsonb_build_object(
+    'id', v_g.id, 'name', v_g.name, 'sort', v_g.sort, 'createdAt', v_g.created_at,
+    'memberCount', (select count(*) from public.contact_group_members m where m.group_id = v_g.id)
+  );
+end;
+$$;
+
+create or replace function public.tastecard_v3_create_group(p_name text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_name text := public.tastecard_v3_clean_text(p_name, 30);
+  v_id uuid;
+  v_count int := 0;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  if v_name = '' then
+    raise exception '그룹 이름을 입력해 주세요.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+  perform public.tastecard_v3_rate_check('user:' || v_uid::text, 'rl:group', 120, interval '1 hour');
+
+  select count(*) into v_count from public.contact_groups g where g.owner_id = v_uid;
+  if v_count >= 50 then
+    raise exception '그룹은 50개까지 만들 수 있습니다.' using errcode = '22023', hint = 'group_limit';
+  end if;
+  if exists (select 1 from public.contact_groups g where g.owner_id = v_uid and lower(g.name) = lower(v_name)) then
+    raise exception '같은 이름의 그룹이 있습니다.' using errcode = '22023', hint = 'group_exists';
+  end if;
+
+  insert into public.contact_groups (owner_id, name, sort)
+  values (v_uid, v_name, v_count)
+  returning id into v_id;
+
+  return jsonb_build_object('ok', true, 'group', public.tastecard_v3_group_json(v_id));
+end;
+$$;
+
+create or replace function public.tastecard_v3_rename_group(p_group uuid, p_name text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_name text := public.tastecard_v3_clean_text(p_name, 30);
+  v_row public.contact_groups;
+begin
+  select * into v_row from public.contact_groups g where g.id = p_group and g.owner_id = v_uid for update;
+  if v_row.id is null then
+    raise exception '그룹을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+  if v_name = '' then
+    raise exception '그룹 이름을 입력해 주세요.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+  if exists (select 1 from public.contact_groups g
+              where g.owner_id = v_uid and g.id <> p_group and lower(g.name) = lower(v_name)) then
+    raise exception '같은 이름의 그룹이 있습니다.' using errcode = '22023', hint = 'group_exists';
+  end if;
+  update public.contact_groups g set name = v_name where g.id = p_group;
+  return jsonb_build_object('ok', true, 'group', public.tastecard_v3_group_json(p_group));
+end;
+$$;
+
+create or replace function public.tastecard_v3_remove_group(p_group uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_n int := 0;
+begin
+  delete from public.contact_groups g where g.id = p_group and g.owner_id = v_uid;
+  get diagnostics v_n = row_count;
+  if v_n = 0 then
+    raise exception '그룹을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+  return jsonb_build_object('ok', true, 'removed', true);
+end;
+$$;
+
+/**
+ * 그룹 구성원 전체 교체 — 원자적(한 트랜잭션).
+ *   · 그룹 소유자만, 각 대상은 "지금 팔로우 중이거나 내 Archive 에 있는 사람"만.
+ *   · 한 명이라도 검증에 실패하면 **아무 것도 바뀌지 않습니다**.
+ */
+create or replace function public.tastecard_v3_set_group_members(p_group uuid, p_user_ids uuid[] default '{}'::uuid[])
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_ids uuid[] := coalesce(p_user_ids, '{}'::uuid[]);
+  v_id uuid;
+  v_bad uuid;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  if not exists (select 1 from public.contact_groups g where g.id = p_group and g.owner_id = v_uid for update) then
+    raise exception '그룹을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+  if cardinality(v_ids) > 500 then
+    raise exception '한 그룹의 인원이 너무 많습니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+
+  for v_id in select distinct unnest(v_ids) loop
+    if not public.tastecard_v3_can_note(v_uid, v_id) then
+      v_bad := v_id;
+      raise exception '그룹에 넣을 수 없는 사람이 있습니다.' using errcode = '42501', hint = 'not_followed',
+            detail = jsonb_build_object('userId', v_bad)::text;
+    end if;
+  end loop;
+
+  delete from public.contact_group_members m where m.group_id = p_group;
+  insert into public.contact_group_members (group_id, followee_id, owner_id)
+  select p_group, x, v_uid from (select distinct unnest(v_ids) as x) s;
+
+  return jsonb_build_object('ok', true, 'group', public.tastecard_v3_group_json(p_group));
+end;
+$$;
+
+/**
+ * 한 사람의 그룹 소속만 교체 — 여러 그룹을 동시에 편집할 때 잃어버린 갱신(lost update)을 막는 delta 방식.
+ *   · 내 그룹 id 만 허용(남의 그룹 id → permission_denied).
+ *   · 이 사람의 기존 소속만 지우고 다시 넣습니다. 다른 사람 소속은 건드리지 않습니다.
+ */
+create or replace function public.tastecard_v3_set_groups_for_person(p_user uuid, p_group_ids uuid[] default '{}'::uuid[])
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_ids uuid[] := coalesce(p_group_ids, '{}'::uuid[]);
+  v_hit int := 0;
+  v_groups jsonb := '[]'::jsonb;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  perform public.tastecard_v3_assert_note_target(v_uid, p_user);
+
+  select count(*) into v_hit from public.contact_groups g
+   where g.id = any (v_ids) and g.owner_id = v_uid;
+  if v_hit <> cardinality(v_ids) then
+    raise exception '그룹을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+
+  delete from public.contact_group_members m where m.owner_id = v_uid and m.followee_id = p_user;
+  insert into public.contact_group_members (group_id, followee_id, owner_id)
+  select x, p_user, v_uid from (select distinct unnest(v_ids) as x) s;
+
+  select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) order by g.sort, g.created_at), '[]'::jsonb)
+    into v_groups
+    from public.contact_groups g
+    join public.contact_group_members m on m.group_id = g.id
+   where g.owner_id = v_uid and m.followee_id = p_user;
+
+  return jsonb_build_object('ok', true, 'userId', p_user, 'groups', v_groups);
+end;
+$$;
+
+/**
+ * 메모 + 그룹을 **한 트랜잭션으로** 저장 — 화면이 둘을 같이 저장할 때 중간 실패 상태를 만들지 않습니다.
+ *   p_note 가 null 이면 메모는 건드리지 않고, p_group_ids 가 null 이면 그룹은 건드리지 않습니다.
+ */
+create or replace function public.tastecard_v3_save_note_and_groups(
+  p_user uuid,
+  p_note text default null,
+  p_group_ids uuid[] default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_note jsonb;
+  v_groups jsonb;
+  v_note_text text;
+  v_ids uuid[];
+  v_hit int := 0;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  perform public.tastecard_v3_assert_note_target(v_uid, p_user);
+  perform public.tastecard_v3_rate_check('user:' || v_uid::text, 'rl:note', 300, interval '1 hour');
+
+  if p_note is not null then
+    v_note_text := public.tastecard_v3_clean_text(p_note, 1000);
+    if v_note_text = '' then
+      delete from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
+    else
+      insert into public.personal_notes (owner_id, followee_id, note, updated_at)
+      values (v_uid, p_user, v_note_text, now())
+      on conflict (owner_id, followee_id) do update set note = excluded.note, updated_at = now();
+    end if;
+  end if;
+
+  if p_group_ids is not null then
+    v_ids := coalesce(p_group_ids, '{}'::uuid[]);
+    select count(*) into v_hit from public.contact_groups g
+     where g.id = any (v_ids) and g.owner_id = v_uid;
+    if v_hit <> cardinality(v_ids) then
+      raise exception '그룹을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+    end if;
+    delete from public.contact_group_members m where m.owner_id = v_uid and m.followee_id = p_user;
+    insert into public.contact_group_members (group_id, followee_id, owner_id)
+    select x, p_user, v_uid from (select distinct unnest(v_ids) as x) s;
+  end if;
+
+  select jsonb_build_object('userId', p_user, 'note', n.note, 'updatedAt', n.updated_at) into v_note
+    from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
+  if v_note is null then
+    v_note := jsonb_build_object('userId', p_user, 'note', null, 'updatedAt', null);
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) order by g.sort, g.created_at), '[]'::jsonb)
+    into v_groups
+    from public.contact_groups g
+    join public.contact_group_members m on m.group_id = g.id
+   where g.owner_id = v_uid and m.followee_id = p_user;
+
+  return jsonb_build_object('ok', true, 'note', v_note, 'groups', v_groups);
+end;
+$$;
+
+/** 이름 검색 노출 선택 — 기본 false. 켜기/끌기 모두 문구 버전 확인을 요구합니다. */
+create or replace function public.tastecard_v3_set_searchable(
+  p_enabled boolean default false,
+  p_policy_version text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_current text := public.tastecard_v3_policy_version();
+  v_ack text := nullif(btrim(coalesce(p_policy_version, '')), '');
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  if v_ack is not null and v_ack <> v_current then
+    raise exception '안내 문구가 바뀌었습니다. 새 문구를 확인해 주세요.'
+      using errcode = '22023', hint = 'policy_version_mismatch',
+            detail = jsonb_build_object('currentVersion', v_current, 'sentVersion', v_ack)::text;
+  end if;
+  if not exists (select 1 from public.profile_cards c where c.user_id = v_uid) then
+    raise exception '먼저 내 명함을 만들어 주세요.' using errcode = 'P0001', hint = 'profile_required';
+  end if;
+
+  update public.profile_cards c set searchable = coalesce(p_enabled, false) where c.user_id = v_uid;
+  perform public.tastecard_v3_log_event(
+    case when coalesce(p_enabled, false) then 'searchable_on' else 'searchable_off' end,
+    v_uid, v_uid, jsonb_build_object('policyVersion', v_current, 'ack', v_ack is not null));
+
+  return jsonb_build_object(
+    'ok', true,
+    'searchable', coalesce(p_enabled, false),
+    'policy', public.tastecard_v3_search_policy()
+  );
+end;
+$$;
+
+-- ============================================================
+-- 6e. RPC — 모임 목록 (v2.4 에 없던 목록 API)
+-- ============================================================
+/**
+ * 내 모임 목록 — 참여 중인 모임 + 역할·인원·마지막 활동.
+ * 읽기 전용(v2.4 테이블 변경 없음). 차단한 사람이 방장이어도 모임 카드·멤버십은 그대로 둡니다(정책 유지).
+ */
+create or replace function public.tastecard_v3_list_gatherings(
+  p_cursor int default 0,
+  p_limit int default 20
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_cursor int := greatest(coalesce(p_cursor, 0), 0);
+  v_limit int := least(greatest(coalesce(p_limit, 20), 1), 50);
+  v_total int := 0;
+  v_items jsonb;
+begin
+  select count(*) into v_total
+    from public.gathering_members m
+    join public.gatherings g on g.id = m.gathering_id
+   where m.user_id = v_uid;
+
+  select coalesce(jsonb_agg(item order by ord), '[]'::jsonb)
+    into v_items
+    from (
+      select jsonb_build_object(
+               'id', g.id,
+               'slug', g.slug,
+               'title', g.title,
+               'status', g.status,
+               'role', m.role,
+               'memberCount', (select count(*) from public.gathering_members m2 where m2.gathering_id = g.id),
+               'createdAt', g.created_at,
+               'expiresAt', g.expires_at,
+               'lastActivityAt', greatest(
+                 g.updated_at,
+                 coalesce((select max(c.updated_at) from public.cards c where c.gathering_id = g.id), g.updated_at),
+                 coalesce((select max(m3.joined_at) from public.gathering_members m3 where m3.gathering_id = g.id), g.updated_at)
+               )
+             ) as item,
+             row_number() over (order by g.updated_at desc, g.created_at desc) as ord
+        from public.gathering_members m
+        join public.gatherings g on g.id = m.gathering_id
+       where m.user_id = v_uid
+       order by g.updated_at desc, g.created_at desc
+       offset v_cursor limit v_limit
+    ) s;
+
+  return jsonb_build_object(
+    'items', v_items,
+    'nextCursor', case when v_cursor + v_limit < v_total then v_cursor + v_limit else null end,
+    'total', v_total
+  );
 end;
 $$;
 
@@ -2489,6 +3752,8 @@ alter table public.network_events         enable row level security;
 alter table public.account_recovery_codes enable row level security;
 alter table public.recovery_tickets       enable row level security;
 alter table public.v3_settings            enable row level security;
+alter table public.archive_consents       enable row level security;
+alter table public.archive_entries        enable row level security;
 
 -- profile_cards: 본인 또는 내가 팔로우하는 사람(취향 카드는 팔로워에게 공개)
 drop policy if exists profile_cards_select on public.profile_cards;
@@ -2555,6 +3820,17 @@ create policy blocks_select on public.blocks
   for select to authenticated
   using (blocker_id = auth.uid());
 
+-- Archive: **소유자만** 열람. 상대(명함 주인)도 내 Archive 를 볼 수 없습니다.
+drop policy if exists archive_entries_select on public.archive_entries;
+create policy archive_entries_select on public.archive_entries
+  for select to authenticated
+  using (owner_id = auth.uid());
+
+drop policy if exists archive_consents_select on public.archive_consents;
+create policy archive_consents_select on public.archive_consents
+  for select to authenticated
+  using (user_id = auth.uid());
+
 -- network_events·account_recovery_codes·recovery_tickets·v3_settings: 정책 없음 = 아무도 못 읽음
 --   (service_role·SECURITY DEFINER 만 접근)
 
@@ -2563,12 +3839,14 @@ revoke all on public.profile_cards, public.profile_sensitive, public.follows,
               public.follow_permissions, public.follow_requests, public.follow_request_intros,
               public.personal_notes, public.contact_groups, public.contact_group_members,
               public.blocks, public.network_events, public.account_recovery_codes,
-              public.recovery_tickets, public.v3_settings
+              public.recovery_tickets, public.v3_settings,
+              public.archive_consents, public.archive_entries
   from public, anon, authenticated;
 
 grant select on public.profile_cards, public.follows, public.follow_permissions,
                 public.follow_requests, public.follow_request_intros, public.personal_notes,
-                public.contact_groups, public.contact_group_members, public.blocks
+                public.contact_groups, public.contact_group_members, public.blocks,
+                public.archive_consents, public.archive_entries
   to authenticated;
 grant select on public.profile_sensitive to authenticated;  -- RLS 로 본인만
 grant usage, select on sequence public.network_events_id_seq to service_role;
@@ -2597,7 +3875,13 @@ begin
        'tastecard_v3_norm', 'tastecard_v3_assert_handle', 'tastecard_v3_touch_user',
        'tastecard_v3_project', 'tastecard_v3_request_json', 'tastecard_v3_close_request',
        'tastecard_v3_rate_count', 'tastecard_v3_rate_note',
-       'tastecard_v3_has_network_data'
+       'tastecard_v3_has_network_data',
+       -- Stage 3
+       'tastecard_v3_policy_version', 'tastecard_v3_archive_policy_version',
+       'tastecard_v3_search_policy', 'tastecard_v3_request_ttl_days',
+       'tastecard_v3_pair_key', 'tastecard_v3_lock_pair',
+       'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
+       'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
      )
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
@@ -2626,11 +3910,32 @@ begin
        'tastecard_v3_unfollow', 'tastecard_v3_remove_follower',
        'tastecard_v3_set_follow_permission', 'tastecard_v3_get_follow_permission',
        'tastecard_v3_list_followers', 'tastecard_v3_list_following',
-       'tastecard_v3_block_user', 'tastecard_v3_unblock_user'
+       'tastecard_v3_block_user', 'tastecard_v3_unblock_user',
+       -- Stage 3
+       'tastecard_v3_list_blocks',
+       'tastecard_v3_archive_consent_state', 'tastecard_v3_set_archive_consent',
+       'tastecard_v3_list_archive', 'tastecard_v3_get_archive', 'tastecard_v3_delete_archive',
+       'tastecard_v3_get_note', 'tastecard_v3_save_note', 'tastecard_v3_remove_note',
+       'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
+       'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
+       'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
+       'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings'
      )
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
     execute format('grant execute on function %s to authenticated', f.sig);
+  end loop;
+
+  -- 9-b2. 운영·정리 함수: service_role 만(지연 만료는 RPC 내부에서 definer 로 호출됨)
+  for f in
+    select p.oid::regprocedure as sig
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'public' and p.proname in (
+       'tastecard_v3_expire_requests', 'tastecard_v3_prune_private_data'
+     )
+  loop
+    execute format('revoke all on function %s from public, anon, authenticated', f.sig);
+    execute format('grant execute on function %s to service_role', f.sig);
   end loop;
 
   -- 9-c. 복구 확인·사용: 세션이 없는 사람도 호출해야 하므로 anon 에도 엽니다.
@@ -2678,7 +3983,12 @@ begin
        'tastecard_v3_norm', 'tastecard_v3_assert_handle', 'tastecard_v3_touch_user',
        'tastecard_v3_project', 'tastecard_v3_request_json', 'tastecard_v3_close_request',
        'tastecard_v3_rate_count', 'tastecard_v3_rate_note',
-       'tastecard_v3_has_network_data'
+       'tastecard_v3_has_network_data',
+       'tastecard_v3_policy_version', 'tastecard_v3_archive_policy_version',
+       'tastecard_v3_search_policy', 'tastecard_v3_request_ttl_days',
+       'tastecard_v3_pair_key', 'tastecard_v3_lock_pair',
+       'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
+       'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
      )
      and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'));
 
@@ -2709,7 +4019,15 @@ begin
        'tastecard_v3_unfollow', 'tastecard_v3_remove_follower',
        'tastecard_v3_set_follow_permission', 'tastecard_v3_get_follow_permission',
        'tastecard_v3_list_followers', 'tastecard_v3_list_following',
-       'tastecard_v3_block_user', 'tastecard_v3_unblock_user'
+       'tastecard_v3_block_user', 'tastecard_v3_unblock_user',
+       'tastecard_v3_list_blocks',
+       'tastecard_v3_archive_consent_state', 'tastecard_v3_set_archive_consent',
+       'tastecard_v3_list_archive', 'tastecard_v3_get_archive', 'tastecard_v3_delete_archive',
+       'tastecard_v3_get_note', 'tastecard_v3_save_note', 'tastecard_v3_remove_note',
+       'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
+       'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
+       'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
+       'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings'
      )
      and not has_function_privilege('authenticated', p.oid, 'execute');
 
@@ -2758,7 +4076,9 @@ as $$
       or exists (select 1 from public.personal_notes n where n.owner_id = p_user or n.followee_id = p_user)
       or exists (select 1 from public.contact_groups g where g.owner_id = p_user)
       or exists (select 1 from public.contact_group_members m where m.owner_id = p_user)
-      or exists (select 1 from public.blocks b where b.blocker_id = p_user or b.blocked_id = p_user);
+      or exists (select 1 from public.blocks b where b.blocker_id = p_user or b.blocked_id = p_user)
+      or exists (select 1 from public.archive_entries a where a.owner_id = p_user or a.subject_id = p_user)
+      or exists (select 1 from public.archive_consents c where c.user_id = p_user);
 $$;
 
 revoke all on function public.tastecard_v3_has_network_data(uuid) from public, anon, authenticated;
@@ -2829,10 +4149,119 @@ revoke all on function public.tastecard_v3_cleanup_orphan_anon_users(boolean) fr
 grant execute on function public.tastecard_v3_cleanup_orphan_anon_users(boolean) to service_role;
 
 -- ============================================================
+-- 11b. Archive 경쟁 조건 최후 방어 — 차단 관계에서는 Archive 행을 만들지 않습니다.
+--      (정상 경로는 당사자 쌍 잠금으로 이미 직렬화되지만, 잠금을 빠져나온 경로도 막습니다.)
+-- ============================================================
+create or replace function public.tastecard_v3_archive_block_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if exists (
+    select 1 from public.blocks b
+     where (b.blocker_id = new.owner_id and b.blocked_id = new.subject_id)
+        or (b.blocker_id = new.subject_id and b.blocked_id = new.owner_id)
+  ) then
+    return null;   -- 조용히 버립니다(차단이 이깁니다 — 상대에게 오류로도 알리지 않음).
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists archive_entries_block_guard on public.archive_entries;
+create trigger archive_entries_block_guard
+  before insert or update on public.archive_entries
+  for each row execute function public.tastecard_v3_archive_block_guard();
+
+-- ============================================================
+-- 11c. 개인정보 정리 — 만료 요청·끝난 요청의 소개·복구 티켓·복원된 Archive 스냅샷
+--      pg_cron 이 service_role 로 주기 실행합니다(migrations/v3.0/README.md).
+--      기본값은 "남길 것을 최소로"입니다. p_dry_run=true 면 세기만 합니다.
+-- ============================================================
+create or replace function public.tastecard_v3_prune_private_data(
+  p_dry_run boolean default true,
+  p_audit_days int default 180
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_dry boolean := coalesce(p_dry_run, true);
+  v_intros int := 0;
+  v_tickets int := 0;
+  v_events int := 0;
+  v_restored int := 0;
+  v_expired int := 0;
+begin
+  -- 1) 끝난(또는 만료된) 요청의 소개 행 — 종결 즉시 지우는 것이 기본이지만 잔여분을 쓿어냅니다.
+  select count(*) into v_intros
+    from public.follow_request_intros i
+    join public.follow_requests r on r.id = i.request_id
+   where r.status <> 'pending';
+
+  -- 2) 사용·만료된 복구 티켓(해시만 있어도 남길 이유 없음, 30일)
+  select count(*) into v_tickets
+    from public.recovery_tickets t
+   where (t.used_at is not null or t.expires_at < now() - interval '30 days');
+
+  -- 3) 감사·rate 로그(개인정보 0건이지만 보관 기간을 둡니다)
+  select count(*) into v_events
+    from public.network_events e
+   where e.at < now() - make_interval(days => greatest(coalesce(p_audit_days, 180), 30));
+
+  -- 4) 관계가 되살아난(restored) Archive 행의 스냅샷 — 최소 보관
+  select count(*) into v_restored
+    from public.archive_entries a
+   where a.status = 'restored' and a.card is not null;
+
+  -- 5) 만료된 대기 요청
+  select count(*) into v_expired
+    from public.follow_requests r
+   where r.status = 'pending' and r.expires_at is not null and r.expires_at <= now();
+
+  if v_dry then
+    return jsonb_build_object('ok', true, 'dry_run', true,
+      'terminalRequestIntros', v_intros, 'staleRecoveryTickets', v_tickets,
+      'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired);
+  end if;
+
+  delete from public.follow_request_intros i
+   using public.follow_requests r
+   where r.id = i.request_id and r.status <> 'pending';
+  delete from public.recovery_tickets t
+   where t.used_at is not null or t.expires_at < now() - interval '30 days';
+  delete from public.network_events e
+   where e.at < now() - make_interval(days => greatest(coalesce(p_audit_days, 180), 30));
+  update public.archive_entries a
+     set card = null, handle = null, name_ko = null, name_en = null,
+         card_updated_at = null, card_status = 'purged', updated_at = now()
+   where a.status = 'restored' and a.card is not null;
+  perform public.tastecard_v3_expire_requests(1000);
+
+  return jsonb_build_object('ok', true, 'dry_run', false,
+    'terminalRequestIntros', v_intros, 'staleRecoveryTickets', v_tickets,
+    'oldAuditEvents', v_events, 'restoredArchiveCards', v_restored, 'expiredPendingRequests', v_expired);
+end;
+$$;
+
+revoke all on function public.tastecard_v3_prune_private_data(boolean, int) from public, anon, authenticated;
+grant execute on function public.tastecard_v3_prune_private_data(boolean, int) to service_role;
+revoke all on function public.tastecard_v3_archive_block_guard() from public, anon, authenticated;
+
+-- ============================================================
 -- 12. 롤백 (자식 → 부모 순서)
 -- ============================================================
+-- drop trigger if exists archive_entries_block_guard on public.archive_entries;
+-- drop function if exists public.tastecard_v3_archive_block_guard();
+-- drop function if exists public.tastecard_v3_prune_private_data(boolean, int);
 -- drop function if exists public.tastecard_v3_audit_function_privileges();
 -- drop function if exists public.tastecard_v3_has_network_data(uuid);
+-- drop table if exists public.archive_entries;
+-- drop table if exists public.archive_consents;
 -- drop table if exists public.recovery_tickets;
 -- drop table if exists public.account_recovery_codes;
 -- drop table if exists public.network_events;

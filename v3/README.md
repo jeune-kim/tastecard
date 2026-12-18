@@ -4,7 +4,7 @@
 > 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
-- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18
+- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18**
 - 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`) → 2026-12-18 `main`(Turnstile 준비) 병합
 - 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
 - 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
@@ -41,12 +41,15 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 
 | 파일 | 내용 |
 |---|---|
-| `v3/schema_v3.sql` | Phase 1 구현 — 테이블 14 · RPC 30 · RLS · 권한 · 감사 · 90일 정리 보호 |
-| `v3/store-v3.js` | 실제 어댑터(계약 메서드 ↔ `tastecard_v3_*` RPC, Tc3Error 정규화) |
+| `v3/schema_v3.sql` | Phase 1 + **Stage 3** 구현 — 테이블 16 · RPC 50+ · RLS · 권한 · 감사 · Archive · 만료/정리 |
+| `v3/store-v3.js` | 실제 어댑터(계약 메서드 ↔ `tastecard_v3_*` RPC, Tc3Error 정규화). Stage 3: `archive`·`notes`·`groups`·`blocks.list/unblock`·`profile.setSearchable`·`gatherings.list`·`subscribe` |
 | `v3/PHASE1-INTEGRATION.md` | 계약↔서버↔어댑터 매핑, 서버 강제 규칙, 짚희 전달 검토 사항 |
-| `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리 |
-| `tests/sql/run_v3_sql_tests.py` | v3 SQL 164 checks (v2.4 베이스라인 위에서 실행) |
-| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 24 cases (Node·Chromium 공용) |
+| `v3/ARCHIVE-BLOCK-STAGE3.md` | **Archive DB 스키마·RPC 계약 초안**, Block 단일 트랜잭션 규칙, 확정 전 기본값 |
+| `v3/STAGE3-INTEGRATION.md` | Stage 3 계약 매핑·테스트 결과·짚희 확인 사항·실환경 상태 |
+| `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리·`pg_cron` 3잡 |
+| `tests/sql/run_v3_sql_tests.py` | v3 SQL 168 checks (Phase 1 + Stage 3 정책 반영) |
+| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 136 checks |
+| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 36 cases (Node·Chromium 공용) |
 
 ### 짚희 소유 (신규 파일 17개 — PR로 제출)
 
@@ -106,6 +109,22 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | 19 | **복구 기능 기본 OFF** — `v3_settings.recovery_enabled='off'`. 복구 티켓은 세션을 만들지 않음(인증 우회 없음) |
 | 20 | **RLS 헬퍼 최소 공개** — `tastecard_v3_blocked()` 만 authenticated 실행 허용(정책 평가용)하되, 호출자가 당사자일 때만 답을 줌 |
 
+### Stage 3 에서 확정한 정책 (2026-12-18, 지현 님)
+
+| # | 규칙 |
+|---|---|
+| 21 | **Archive 는 세 번째 영역** — Following·Followers 와 별도 RPC(`list_archive`). Unfollow·Remove follower 로 관계가 끝나면 마지막 기본 명함을 **같은 트랜잭션**에서 보존 |
+| 22 | **보존은 사전 동의가 있을 때만** — `archive_consents.allow_archive` 기본 false. 동의 없으면 행은 두되 명함 값(카드·이름·핸들)은 **저장하지 않음**(`card_status='not_consented'`) |
+| 23 | **Archive 에 연락처·알레르기 컬럼 없음** — 기본 명함 10필드만. 개인 메모·그룹은 별도 테이블이라 그대로 유지되고 Archive 화면이 join 해 보여 줌 |
+| 24 | **동의 철회·명함 삭제는 즉시 파기** — 철회 시 `revoked`, 명함 삭제 시 `purged`(card/name/handle null). 재동의해도 지운 스냅샷은 되살아나지 않음 |
+| 25 | **차단은 한 RPC = 한 트랜잭션** — 양방향 팔로우 종료 · 양쪽 Archive 삭제 · 대기 요청 취소/임시 공개 회수 · 알림 미발송 · `blocks.list`/해제 · 해제 시 자동 복구 없음 |
+| 26 | **차단 사실 은닉** — `blocked` 코드 제거. `people.get`·`send` 는 `not_found`(없는 상대와 코드·문구 동일), 관계 작업은 `not_followed`/`permission_denied` |
+| 27 | **차단 경쟁 조건 차단** — 당사자 쌍 advisory xact lock + `archive_entries` 트리거(차단 관계면 조용히 버림) |
+| 28 | **정책 버전은 서버 권위** — `policy_version()`(=`v3_settings.consent_version`). 클라이언트가 보낸 값이 다르면 `policy_version_mismatch`, 구버전 동의로는 새 문구 동의 불가(`reconsent_required`) |
+| 29 | **이름 검색은 선택 동의** — `searchable` 기본 false 유지, `set_searchable` 로만 켬. 결과는 최소 5필드 |
+| 30 | **요청 만료 30일** — `follow_request_ttl_days` (0=끔). 목록 조회가 지연 만료 + cron 이 정리. 종결 요청은 `intro`·`sourceGathering` 키를 만들지 않음 |
+| 31 | **정리 함수는 service_role 전용** — `expire_requests`·`prune_private_data` 는 authenticated 실행 불가 |
+
 ---
 
 ## 3. API 계약 추가분 (짚희 협의, 2026-12-17)
@@ -139,22 +158,25 @@ Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에�
 | 알림 방식 | 배지·이메일 없음(목록에서만 확인) |
 | 맞팔로우 정책 | 단방향(요청→승인)만, "서로 팔로우" 표시는 Phase 2 |
 | 요청 소개 보존기간 | 거절·취소·만료 즉시 삭제(승인 시 `met_context` 1줄만 관계 메모로 복사) |
-| 검색 노출 범위 | 핸들 검색만, `searchable` 기본 `false` |
-| 차단 정책 | 모임 카드는 그대로 + 양방향 팔로우 즉시 삭제 + 재요청 차단 |
+| 검색 노출 범위 | 핸들 검색은 항상, 이름 검색은 `searchable=true` 인 프로필만(기본 false, `set_searchable` 로 동의) |
+| 차단 정책 | 모임 카드는 그대로 + 양방향 팔로우 즉시 삭제 + 양쪽 Archive 삭제 + 재요청 차단 + 차단 알림 없음 |
+| 차단 시 개인 메모·그룹 | 지우지 않고 보존, 목록·상세에서만 숨김(정책 확정 전 안전 기본값) |
 | v3 프로필 알레르기 동의 | v2.4와 같은 2단계 유지 |
 | 탈퇴 시 인맥 데이터 | 내 명함·권한 즉시 삭제, 팔로워 메모는 이름만 남기고 삭제 |
 | 19세 자기확인 | v3 프로필 생성 시 1회 요구 |
 | 운영 플랜 | 무료 플랜(Closed Beta 규모) |
 
 `config.js` 의 `V3` 블록은 결정 전까지 `null`/`false` 이고, UI 는 `host.flags` 로 숨깁니다.
-Phase 1 에서 `config.js` 에 `V3: { enabled:false, schemaExpect:'3.0-phase1', auth:{methods:null}, search:{minQueryLength:2, policy:null}, notify:null, retention:{followRequestIntroDays:null} }` 를 추가했습니다(전부 닫힌 값).
+Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:null}, search:{minQueryLength:2, policy:null}, notify:null, retention:{followRequestIntroDays:null, archiveConsentDefault:false, requestTtlDays:30} }` 로 갱신했습니다(기능은 여전히 닫힘).
 
 ---
 
 ## 5. 다음 단계 (2026-12-18 기준)
 
 1. ~~픽희: `v3/schema_v3.sql` Phase 1~~ → **완료**(테이블 14 · RPC 30 · 테스트 164)
-2. ~~픽희: 어댑터 `v3/store-v3.js` + `storage.js` 노출(`rpcRaw`·`ensureSessionInfo`·`auth`)~~ → **완료**(어댑터 테스트 24)
-3. 짚희: `v3/PHASE1-INTEGRATION.md` 4-1 의 7개 항목 회신 → mock·UI 를 서버 규칙에 맞춤
-4. 픽희: 메모·그룹 RPC(Phase 3) · `gatherings.list` 백엔드 · v3 프로젝트(`tastecard-seoul-v3`) 생성 후 `migrations/v3.0` 적용·실환경 테스트
-5. `.github/workflows/ci.yml` 은 2026-12-18 `main` 에 커밋되어 원격에 있습니다(Actions 활성). v3 스위트 단계를 추가했습니다.
+2. ~~픽희: 어댑터 `v3/store-v3.js` + `storage.js` 노출(`rpcRaw`·`ensureSessionInfo`·`auth`)~~ → **완료**(어댑터 24)
+3. 짚희: `v3/PHASE1-INTEGRATION.md` 4-1 의 7개 항목 회신 → mock·UI 를 서버 규칙에 맞춤 (서버 쪽 처리는 Stage 3 에서 완료 — `v3/STAGE3-INTEGRATION.md` §6)
+4. ~~픽희: 메모·그룹 RPC · `gatherings.list` 백엔드 · Archive · Block 강화 · 이름 검색 동의~~ → **완료**(Stage 3, SQL 136 · 어댑터 36)
+5. 짚희: Stage 3 패키지(`tastecard-jj-stage3.zip`) 도착 → `v3/STAGE3-INTEGRATION.md` §4 의 8개 확인 항목 회신
+6. 픽희: v3 프로젝트(`tastecard-seoul-v3`) 생성 후 `migrations/v3.0` 적용·`pg_cron` 3잡 등록·실환경 REST 테스트
+7. `.github/workflows/ci.yml` 은 2026-12-18 `main` 에 커밋되어 원격에 있습니다(Actions 활성). v3 스위트 단계에 Stage 3 를 추가했습니다.

@@ -62,7 +62,14 @@
     payload_too_large: { retryable: false },
     recovery_failed: { retryable: false },
     recovery_disabled: { retryable: false },
-    not_implemented: { retryable: false }
+    not_implemented: { retryable: false },
+    // Stage 3 — 정책 동의·Archive·그룹
+    policy_version_mismatch: { retryable: false },
+    policy_version_required: { retryable: false },
+    reconsent_required: { retryable: false },
+    group_exists: { retryable: false },
+    group_limit: { retryable: false },
+    not_member: { retryable: false }
   };
 
   function tc3Error(code, message, extra) {
@@ -129,6 +136,10 @@
       return { userId: null, isPermanent: false, handle: null };
     };
     var authImpl = opts.auth || null;
+    var realtimeImpl = opts.realtime || null;
+    /* 서버 정책 문구 버전 — `policy.get` 으로 받아 두고, 동의 RPC 에 그대로 실어 보냅니다.
+       (클라이언트가 임의로 만들지 않음: 화면에 보여 준 값을 그대로 돌려주는 용도) */
+    var policyCache = opts.policyVersion ? { consentVersion: opts.policyVersion } : null;
 
     function call(name, args) {
       return Promise.resolve()
@@ -223,7 +234,9 @@
             adultConfirmed: out.adultConfirmed === true,
             card: out.card || base.card,
             sensitive: out.sensitive || base.sensitive,
-            recovery: out.recovery || null
+            recovery: out.recovery || null,
+            // 서버 권위 정책 버전 — 화면 안내·재동의 판단은 이 값으로만 합니다.
+            policy: out.policy || null
           };
         });
       },
@@ -250,8 +263,16 @@
           p_contact: i.contact || '',
           p_allergies: Array.isArray(i.allergies) ? i.allergies : [],
           p_allergy_status: i.allergyStatus || 'unknown',
-          p_allergy_collect_consent: bool(i.allergyCollectConsent)
+          p_allergy_collect_consent: bool(i.allergyCollectConsent),
+          p_policy_version: i.policyVersion || (policyCache && policyCache.consentVersion) || null
         }).then(function (d) { return unwrap(d, 'set_profile_sensitive'); });
+      },
+      /** 이름 검색 노출 — 기본 닫힘. 켜기 전에 문구 버전을 서버 값으로 확인합니다. */
+      setSearchable: function (enabled, policyVersion) {
+        return call('tastecard_v3_set_searchable', {
+          p_enabled: enabled === true,
+          p_policy_version: policyVersion || (policyCache && policyCache.consentVersion) || null
+        }).then(function (d) { return unwrap(d, 'set_searchable'); });
       },
       setHandle: function (handle) {
         return call('tastecard_v3_set_handle', { p_handle: handle }).then(function (d) { return unwrap(d, 'set_handle'); });
@@ -382,8 +403,112 @@
       },
       remove: function (userId) {
         return call('tastecard_v3_unblock_user', { p_target: userId }).then(function (d) { return unwrap(d, 'unblock'); });
+      },
+      /** 계약의 별칭 — blocks.remove 와 같은 동작(차단 해제). */
+      unblock: function (userId) {
+        return call('tastecard_v3_unblock_user', { p_target: userId }).then(function (d) { return unwrap(d, 'unblock'); });
+      },
+      list: function (q) {
+        var o = q || {};
+        return call('tastecard_v3_list_blocks', {
+          p_cursor: o.cursor || 0,
+          p_limit: o.limit || 20
+        }).then(function (d) { return page(d); });
       }
     };
+
+    /* ---------- 개인 메모 · 그룹 ---------- */
+    var notes = {
+      get: function (userId) {
+        return call('tastecard_v3_get_note', { p_user: userId }).then(function (d) {
+          var o = d || {};
+          return { userId: o.userId || userId, note: o.note == null ? null : o.note, updatedAt: o.updatedAt || null };
+        });
+      },
+      save: function (userId, note) {
+        return call('tastecard_v3_save_note', { p_user: userId, p_note: note == null ? '' : note })
+          .then(function (d) {
+            var o = d || {};
+            return { userId: o.userId || userId, note: o.note == null ? null : o.note, updatedAt: o.updatedAt || null };
+          });
+      },
+      remove: function (userId) {
+        return call('tastecard_v3_remove_note', { p_user: userId }).then(function (d) { return unwrap(d, 'remove_note'); });
+      }
+    };
+
+    var groups = {
+      list: function () {
+        return call('tastecard_v3_list_groups').then(function (d) { return (d && d.items) || []; });
+      },
+      create: function (name) {
+        return call('tastecard_v3_create_group', { p_name: name })
+          .then(function (d) { return unwrap(d, 'create_group').group; });
+      },
+      rename: function (id, name) {
+        return call('tastecard_v3_rename_group', { p_group: id, p_name: name })
+          .then(function (d) { return unwrap(d, 'rename_group').group; });
+      },
+      remove: function (id) {
+        return call('tastecard_v3_remove_group', { p_group: id }).then(function (d) { return unwrap(d, 'remove_group'); });
+      },
+      setMembers: function (id, userIds) {
+        return call('tastecard_v3_set_group_members', {
+          p_group: id,
+          p_user_ids: Array.isArray(userIds) ? userIds : []
+        }).then(function (d) { return unwrap(d, 'set_group_members').group; });
+      },
+      /** 한 사람의 그룹 소속만 교체(여러 그룹 동시 편집의 lost update 방지). */
+      setForPerson: function (userId, groupIds) {
+        return call('tastecard_v3_set_groups_for_person', {
+          p_user: userId,
+          p_group_ids: Array.isArray(groupIds) ? groupIds : []
+        }).then(function (d) {
+          var o = unwrap(d, 'set_groups_for_person');
+          return { userId: o.userId || userId, groups: o.groups || [] };
+        });
+      }
+    };
+
+    /* ---------- Archive (보존 동의 · 목록 · 상세 · 삭제) ---------- */
+    var archive = {
+      consent: function () {
+        return call('tastecard_v3_archive_consent_state').then(function (d) { return d || {}; });
+      },
+      setConsent: function (allow, policyVersion) {
+        return call('tastecard_v3_set_archive_consent', {
+          p_allow: allow === true,
+          p_policy_version: policyVersion || null
+        }).then(function (d) { return unwrap(d, 'set_archive_consent'); });
+      },
+      list: function (q) {
+        var o = q || {};
+        return call('tastecard_v3_list_archive', {
+          p_query: o.query || null,
+          p_group_ids: Array.isArray(o.groupIds) ? o.groupIds : null,
+          p_sort: o.sort || 'recent',
+          p_cursor: o.cursor || 0,
+          p_limit: o.limit || 20
+        }).then(function (d) { return page(d); });
+      },
+      get: function (userId) {
+        return call('tastecard_v3_get_archive', { p_subject: userId }).then(function (d) { return d || {}; });
+      },
+      remove: function (userId, confirm) {
+        if (confirm !== true) return Promise.reject(tc3Error('confirm_required', '삭제 확인이 필요합니다.'));
+        return call('tastecard_v3_delete_archive', { p_subject: userId, p_confirm: true })
+          .then(function (d) { return unwrap(d, 'delete_archive'); });
+      }
+    };
+
+    /* ---------- 메모 + 그룹 원자 저장(선택) ---------- */
+    function saveNoteWithGroups(userId, note, groupIds) {
+      return call('tastecard_v3_save_note_and_groups', {
+        p_user: userId,
+        p_note: note == null ? null : note,
+        p_group_ids: Array.isArray(groupIds) ? groupIds : null
+      }).then(function (d) { return unwrap(d, 'save_note_and_groups'); });
+    }
 
     var search = {
       profiles: function (q) {
@@ -420,18 +545,50 @@
       blocks: blocks,
       search: search,
 
+      // 개인 메모 · 그룹 (Phase 3)
+      notes: notes,
+      groups: groups,
+      saveNoteWithGroups: saveNoteWithGroups,
+
+      // Archive — 팔로우가 끝난 사람의 마지막 기본 명함(보존 동의가 있을 때만)
+      archive: archive,
+
       // 모임 카드(내 사본) 읽기 — "모임 카드 → 내 명함" 제안용
       gatherings: {
         myCard: function (gatheringId) {
           return call('tastecard_v3_get_my_gathering_card', { p_gathering: gatheringId }).then(function (d) { return d || {}; });
         },
-        list: function () {
-          return Promise.reject(tc3Error('not_implemented', '모임 목록 API 는 다음 단계입니다.'));
+        list: function (q) {
+          var o = q || {};
+          return call('tastecard_v3_list_gatherings', {
+            p_cursor: o.cursor || 0,
+            p_limit: o.limit || 20
+          }).then(function (d) { return page(d); });
         }
       },
 
-      // 실시간 구독은 Phase 3 (민감정보 payload 금지 방침)
-      subscribe: function () { return function () {}; },
+      /**
+       * 서버 이벤트 구독 — 민감정보는 payload 에 싣지 않습니다(테이블·작업·id 만).
+       *   realtimeImpl({ tables, onChange }) -> unsubscribe 함수를 주입받습니다.
+       *   수신 시 UI 는 해당 id 만으로 다시 조회합니다(어댑터는 캐시하지 않음).
+       */
+      subscribe: function (handler) {
+        if (typeof realtimeImpl !== 'function' || typeof handler !== 'function') {
+          return function () {};
+        }
+        var tables = ['follows', 'follow_permissions', 'follow_requests', 'profile_cards', 'blocks', 'archive_entries'];
+        return realtimeImpl({
+          tables: tables,
+          onChange: function (ev) {
+            var e = ev || {};
+            handler({
+              type: e.type || (e.table === 'follows' ? 'follow:changed' : 'profile:updated'),
+              at: e.at || new Date().toISOString(),
+              payload: { userId: e.userId || null, changed: e.table || null, action: e.action || null }
+            });
+          }
+        }) || function () {};
+      },
 
       account: function () {
         return call('tastecard_v3_account_state').then(function (d) { return d || {}; });

@@ -60,11 +60,12 @@ window.TASTECARD_CONFIG = {
   // · 정책 결정은 v3/README.md 4장의 미확정 항목과 함께 갱신하세요.
   V3: {
     enabled: false,
-    schemaExpect: "3.0-phase1",
+    schemaExpect: "3.0-stage3",
     auth: { methods: null },          // 예: ["email_otp"] — 결정 후 채웁니다
     search: { minQueryLength: 2, policy: null },
     notify: null,
-    retention: { followRequestIntroDays: null }
+    // 팔로우 요청 소개 보존: null = 서버 기본(종결 즉시 삭제). Archive 는 보존 동의(기본 false)로만 동작.
+    retention: { followRequestIntroDays: null, archiveConsentDefault: false, requestTtlDays: 30 }
   },
 
   // 배포 주소를 고정하고 싶을 때만 입력하세요. 비우면 현재 주소를 사용합니다.

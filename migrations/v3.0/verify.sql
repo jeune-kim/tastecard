@@ -1,5 +1,5 @@
 -- ============================================================
--- TasteCard v3.0 Phase 1 — 적용 확인 쿼리 (verify.sql)
+-- TasteCard v3.0 Stage 3 — 적용 확인 쿼리 (verify.sql)
 -- 실행: v3/schema_v3.sql 적용 직후 SQL Editor 에서 1회
 -- ============================================================
 
@@ -7,7 +7,9 @@
 select 'settings' as section, key, value
   from public.v3_settings
  order by key;
--- 기대: schema_version = 3.0-phase1, recovery_enabled = off
+-- 기대: schema_version = 3.0-stage3, recovery_enabled = off,
+--       consent_version = 2026-12-v2.4, archive_policy_version = 2026-12-v3.0,
+--       search_name_policy = opt_in, follow_request_ttl_days = 30
 
 -- 2. 테이블 수·RLS ----------------------------------------------------
 select 'tables' as section,
@@ -19,8 +21,8 @@ select 'tables' as section,
    and c.relname in ('profile_cards','profile_sensitive','follows','follow_permissions',
                      'follow_requests','follow_request_intros','personal_notes','contact_groups',
                      'contact_group_members','blocks','network_events','account_recovery_codes',
-                     'recovery_tickets','v3_settings');
--- 기대: tables = 14, rls_on = 14
+                     'recovery_tickets','v3_settings','archive_consents','archive_entries');
+-- 기대: tables = 16, rls_on = 16
 
 -- 3. 쓰기 정책은 없어야 합니다(쓰기는 RPC 만) -------------------------
 select 'write_policies' as section, tablename, policyname, cmd
@@ -34,7 +36,7 @@ select 'functions' as section, count(*) as v3_functions
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
  where n.nspname = 'public' and p.proname like 'tastecard_v3\_%';
--- 기대: 30개 이상(Phase 1 기준)
+-- 기대: 50개 이상(Stage 3 기준)
 
 -- 5. 함수 권한 감사 ---------------------------------------------------
 select 'privilege_audit' as section, public.tastecard_v3_audit_function_privileges() as result;
@@ -50,22 +52,55 @@ select 'anon_executable' as section, p.proname
    and has_function_privilege('anon', p.oid, 'execute')
  order by 1, 2;
 
--- 7. 핵심 불변식(제약) 확인 -------------------------------------------
-select 'constraints' as section, conname
+-- 7. Stage 3 신규 테이블의 RLS 정책 ----------------------------------
+select 'archive_policies' as section, tablename, policyname, cmd
+  from pg_policies
+ where schemaname = 'public' and tablename in ('archive_entries','archive_consents')
+ order by 1, 2, 3;
+-- 기대: archive_entries_select / archive_consents_select (SELECT 만)
+
+-- 8. Archive 트리거(차단 가드) ---------------------------------------
+select 'archive_trigger' as section, tgname, tgenabled
+  from pg_trigger
+ where tgrelid = 'public.archive_entries'::regclass and not tgisinternal;
+-- 기대: archive_entries_block_guard (tgenabled = O)
+
+-- 9. 핵심 불변식(제약) 확인 ------------------------------------------
+select 'constraints' as section, conrelid::regclass as table_name, conname
   from pg_constraint
  where conrelid in ('public.profile_sensitive'::regclass,
                     'public.profile_cards'::regclass,
                     'public.follows'::regclass,
-                    'public.blocks'::regclass)
- order by 1, 2;
--- 기대: profile_sensitive_listed_needs_items / none_has_no_items /
---       needs_collect_consent, profile_cards_handle_shape, follows_no_self, blocks_no_self
+                    'public.blocks'::regclass,
+                    'public.archive_entries'::regclass,
+                    'public.archive_consents'::regclass)
+ order by 1, 2, 3;
+-- 기대: profile_sensitive_listed_needs_items / none_has_no_items / needs_collect_consent,
+--       profile_cards_handle_shape, follows_no_self, blocks_no_self,
+--       archive_entries_no_self, archive_entries_owner_id_subject_id_key
 
--- 8. 90일 익명 정리 dry-run (v3 보호 조건 포함) -----------------------
+-- 10. 정리 함수 service_role 전용 확인 --------------------------------
+select 'prune_privileges' as section, p.proname,
+       has_function_privilege('authenticated', p.oid, 'execute') as authenticated_can,
+       has_function_privilege('service_role', p.oid, 'execute') as service_can
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+ where n.nspname = 'public'
+   and p.proname in ('tastecard_v3_expire_requests','tastecard_v3_prune_private_data',
+                     'tastecard_v3_cleanup_orphan_anon_users')
+ order by 1, 2;
+-- 기대: authenticated_can = false, service_can = true
+
+-- 11. 90일 익명 정리 dry-run (v3 보호 조건 포함) ----------------------
 select 'anon_cleanup_dry_run' as section,
        public.tastecard_v3_cleanup_orphan_anon_users(true) as result;
--- 기대: candidates(삭제 후보) / protected_v3(v3 데이터가 있어 보호된 90일 익명) 건수
 
--- 9. v2.4 회귀 — 정책 RPC ---------------------------------------------
+-- 12. 개인정보 정리 dry-run -------------------------------------------
+select 'prune_dry_run' as section,
+       public.tastecard_v3_prune_private_data(true) as result;
+-- 기대: terminalRequestIntros / staleRecoveryTickets / oldAuditEvents /
+--       restoredArchiveCards / expiredPendingRequests 건수(모두 0 이상)
+
+-- 13. v2.4 회귀 — 정책 RPC --------------------------------------------
 select 'v2.4_policy' as section, public.tastecard_policy() as result;
 -- 기대: version = 2026-12-v2.4
