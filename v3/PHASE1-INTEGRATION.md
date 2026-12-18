@@ -1,5 +1,10 @@
 # TasteCard v3 — Phase 1 통합 노트 (픽희 → 짚희·김지현 님)
 
+> **Stage 3(2026-12-18)에서 갱신됨** — 이 문서 §4 의 질문 7개는 모두 처리됐고,
+> 답과 서버 변경 내역은 [`STAGE3-INTEGRATION.md`](./STAGE3-INTEGRATION.md) §6 에 있습니다.
+> `gatherings.list`·메모·그룹·Archive·차단 목록은 Stage 3 에서 구현됐습니다(아래 표의 "미구현" 표기는 Phase 1 시점 기록).
+
+
 - 작성: 2026-12-18 (픽희) · 브랜치: `feat/v3.0` (main 병합·배포 없음)
 - 기준 계약: 짚희 `v3/docs/v3-api-contract.md` (Stage 1 + Stage 2 delta)
 - 짝 파일: `v3/schema_v3.sql`(서버) · `v3/store-v3.js`(실제 어댑터) · `tests/sql/run_v3_sql_tests.py` · `tests/v3/adapter_cases.js`
@@ -52,7 +57,7 @@
 | `permissions.get(id)` / `.set(id,perms)` | `tastecard_v3_get_follow_permission` / `_set_follow_permission` | `permissions.*` | followee(내가 주는 범위) 기준 |
 | `blocks.add/remove` | `tastecard_v3_block_user` / `_unblock_user` | `blocks.*` | 양방향 팔로우·대기 요청 정리 |
 | `search.profiles({query,mode})` | `tastecard_v3_search_profiles` | `search.profiles` | `mode: handle`(기본)/`name`/`both` |
-| `gatherings.list()` | – (v2.4 에 목록 API 없음) | `gatherings.list` → `not_implemented` | 다음 단계 |
+| `gatherings.list()` | `tastecard_v3_list_gatherings` (Stage 3) | `gatherings.list` | v2.4 에 목록 API 가 없어 신규 구현 |
 | `gatherings.myCard(id)` | `tastecard_v3_get_my_gathering_card` | `gatherings.myCard` | 모임 사본 → 내 명함 제안용(읽기 전용) |
 | (복구 코드) | `_issue_recovery_code` / `_begin_recovery` / `_redeem_recovery_ticket` | 어댑터 미노출(검토 전) | 기본 OFF |
 
