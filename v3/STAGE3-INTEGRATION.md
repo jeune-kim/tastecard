@@ -71,24 +71,26 @@
 3. **`ArchiveEntryDTO` 의 `frozen`** — 계약에 없던 필드입니다("업데이트 중단" 표시). UI 가 `cardStatus` 로만 판단해도 되고, `frozen:true` 를 쓰면 됩니다.
 4. **동의 없는 Archive 의 표시** — `cardStatus='not_consented'` 이면 `displayName`·`card` 가 null 입니다. 화면에서 "상대가 보존에 동의하지 않아 명함을 보관하지 않았습니다 + 내 메모/그룹만 표시"로 안내해 주세요.
 5. **`groups.setMembers` / `setForPerson` 의 대상 검증** — "지금 팔로우 중 · 내 팔로워 · 내 Archive 에 있는 사람"만 허용합니다(계약의 "active following membership"보다 한 단계 넓음 — Archive 그룹 유지 정책 때문). 이 범위로 확정해 주세요.
-6. **차단 시 개인 메모·그룹** — 지우지 않고 보존하며 목록·상세에서만 숨깁니다. UI 가 차단 목록/Archive 화면에서 노출하지 않도록 해 주세요(정책 확정 전 기본값).
+6. **차단 시 개인 메모·그룹** — 지우지 않고 보존하며 Archive 목록·상세에서 제외합니다. 차단 중 API 를 코드로 고정하면: **조회(`notes.get`)·삭제(`notes.remove`)는 내 데이터라 동작**하고, **저장 계열(`notes.save`·`saveNoteWithGroups`·`groups.setForPerson`·차단 대상이 섞인 `groups.setMembers`)은 `can_note=false` 로 `not_followed`** 입니다. 그룹 소속은 보존되어 `groups.list.memberCount` 에 남습니다. 화면에서는 차단 목록/Archive 에 노출하지 말고, 차단 상대에 대한 내 메모는 Stage 4A 의 `privateRecords.list/remove` 로 관리해 주세요(서버 반영됨).
 7. **실시간** — `adapter.subscribe({tables, onChange})` 로 주입하는 구조입니다. Supabase Realtime 을 붙일 때 `follows`·`follow_permissions`·`follow_requests`·`profile_cards`·`blocks`·`archive_entries` 의 **id/동작만** payload 로 받고, 값은 재조회로 가져오게 해 주세요(민감정보 payload 금지).
 8. **요청 만료** — 30일 기본값(`follow_request_ttl_days`). 목록 조회가 지연 만료를 수행하므로 mock 도 `expiresAt` 을 만들고 만료 시 `status:'expired'` 로 보여 주세요.
 
 ---
 
-## 5. 테스트 결과 (2026-12-18, 로컬 PGlite · Chromium)
+## 5. 테스트 결과 (2026-12-18, 로컬 PGlite · Chromium · 실제 PostgreSQL)
 
 | 스위트 | 결과 |
 |---|---|
-| v3 Stage 3 SQL (`tests/sql/run_v3_stage3_tests.py`) | **136 / 136** |
-| v3 Phase 1 SQL (`tests/sql/run_v3_sql_tests.py`) | **168 / 168** (Stage 3 정책 반영으로 4건 갱신 + 4건 추가) |
-| 어댑터 계약 (`tests/v3/adapter_browser.py`, Chromium) | **36 / 36** |
+| v3 Stage 3 SQL (`tests/sql/run_v3_stage3_tests.py`) | **165 / 165** (Stage 3.1 차단 중 메모 API 15건 · Stage 4A privateRecords·재요청 대기 13건 추가) |
+| v3 Phase 1 SQL (`tests/sql/run_v3_sql_tests.py`) | **169 / 169** (Stage 3/4A 정책 반영, 거절 뒤 retry_later 1건 추가) |
+| 어댑터 계약 (`tests/v3/adapter_browser.py`, Chromium) | **39 / 39** (privateRecords·subscribe 객체 호환·retry_later 3건 추가) |
+| v3 다중 세션 경쟁 (`tests/concurrency/run_v3_concurrency_tests.py`, 실제 PostgreSQL) | **40 / 40** (Unfollow/Remove follower ↔ Block · Archive ↔ 동의 철회/명함 삭제 · Block 도중/해제 직후 재시도) |
 | v2.4 회귀 SQL (`tests/sql/run_sql_tests.py`) | **296 / 296** |
 | v2.4 회귀 E2E (`tests/e2e.py`) | **370 / 370** |
 | v2.4 동시성 (`tests/concurrency/run_concurrency_tests.py`) | **27 / 27** |
 
 > Node 실행기(`node --test tests/v3/adapter.test.mjs`)는 이 작업 환경에 node 가 없어 실행하지 못했습니다. 같은 케이스 파일을 Chromium 으로 돌려 동일 결과를 확인했습니다.
+> 이 컨테이너에는 `/etc/passwd` 의 uid 1000 항목이 없어 `pgserver` 를 `libnss_wrapper`(`NSS_WRAPPER_PASSWD`/`GROUP` + `LD_PRELOAD`)로 띄워 실행했습니다.
 
 ---
 
@@ -120,4 +122,57 @@
 
 - Archive 는 "명함 주인이 동의한 경우"에만 값을 보관하지만, **동의 화면 문구**가 아직 확정되지 않았습니다(`archive_policy_version='2026-12-v3.0'` 는 자리표시). 문구가 바뀌면 버전을 올리면 재동의가 강제됩니다.
 - 동의 없는 상대의 Archive 행은 남으므로, 상대가 "내가 보관되고 있다"고 오해할 수 있습니다 → UI 문구로 해소 필요.
-- 차단 중에도 내 메모 API 는 값을 돌려줍니다(UI 숨김). 정책 확정 전 기본값이며, 엄격 모드가 필요하면 `can_note` 에서 차단 시 `not_followed` 를 유지하는 현재 동작이 이미 저장·조회를 막고 있습니다(메모 저장은 막고, 기존 값은 남김).
+- 차단 중 개인 메모 처리: API 동작은 코드·테스트로 고정했습니다(조회·삭제 허용, 저장 차단). **화면에서 어떻게 보여 줄지**와 개인정보 삭제 요청 시 처리만 남았습니다(정책 결정).
+
+---
+
+## 9. Stage 3.1 후속 검증 결과 (2026-12-18)
+
+### 9-1. 차단 중 개인 메모 API — 코드 고정 (짚희 #4)
+
+| RPC / 어댑터 | 차단 중 동작 | 근거 |
+|---|---|---|
+| `notes.get` / `tastecard_v3_get_note` | **반환됨** (내가 쓴 메모, updatedAt) | 소유자 조건만 확인하고 차단·관계를 보지 않음 |
+| `notes.remove` / `tastecard_v3_remove_note` | **삭제됨** (`{ok:true, removed:true}`) | 소유자 조건만 확인 |
+| `notes.save` / `tastecard_v3_save_note` | `not_followed` | `assert_note_target` → `can_note` 가 차단 시 false |
+| `notes.save(userId, '')` (빈 문자열 삭제 경로) | `not_followed` | 위와 같음 — 삭제는 `notes.remove` 만 |
+| `saveNoteWithGroups` / `tastecard_v3_save_note_and_groups` | `not_followed` | 같은 검증 |
+| `groups.setForPerson` / `tastecard_v3_set_groups_for_person` | `not_followed` | 같은 검증 |
+| `groups.setMembers` (차단 상대를 포함하면) | `not_followed` (전체 거절) | `can_note` |
+| `groups.list` | 그룹·인원 수 유지(차단 상대 소속이 `memberCount` 에 포함) | `contact_group_members` 보존 |
+| `privateRecords.list` / `tastecard_v3_list_private_records` | 차단 상대에 대해 **내가 쓴** 메모만 배열 `{userId, note, updatedAt}` | Stage 4A 제안 반영 |
+| `privateRecords.remove` / `tastecard_v3_remove_private_record` | 내 메모 + 내 그룹 소속 삭제. 차단 관계가 아니면 `not_blocked` | Stage 4A 제안 반영 |
+
+- 차단이 성립하면 Archive 목록·상세는 제외되고(`list_archive` 필터, `get_archive` → `not_found`), 차단이 **지우지 않는** 것은 내 메모·내 그룹 소속입니다.
+- 테스트: `run_v3_stage3_tests.py` §9 "차단 중 개인 메모 API 동작 고정" 15건.
+
+### 9-2. 다중 세션 경쟁 조건 (실제 PostgreSQL) — 짚희 #5
+
+`tests/concurrency/run_v3_concurrency_tests.py` (새 파일, psycopg2 다중 연결 · 번들 pgserver · v2.4+`v3/schema_v3.sql` 적용) — **40 / 40**.
+
+| 시나리오 | 수정 전 | 수정 후 |
+|---|---|---|
+| Unfollow ↔ Block (결정적 2순서 + 동시 20회) | 위반 0 · 교착 0 | 위반 0 · 교착 0 |
+| Remove follower ↔ Block (동시 10회) | 위반 0 | 위반 0 |
+| Archive 생성 ↔ 동의 철회 (결정적 2순서) | **위반 2/2** (철회 뒤에도 `preserved` 카드) | 위반 0 |
+| Archive 생성 ↔ 동의 철회 (동시 20회) | **누출 11/20** | **누출 0/20** |
+| 명함 삭제 ↔ Unfollow | 안전(follows 행 잠금으로 직렬화) | 안전 |
+| 차단 진행 중 직접 Archive INSERT (트리거 최후 방어) | **1행 생성되어 차단·Archive 공존** | 0행(쌍 잠금 대기 뒤 버림) |
+| 해제 진행 중/직후 Archive 재생성 시도 | 해제 뒤 생성 허용은 정상 | 해제 커밋 뒤에만 허용, 차단·Archive 공존 없음 |
+
+원인과 수정 (`v3/schema_v3.sql`):
+1. **동의 철회 ↔ Archive 생성**: `set_archive_consent(false)` 가 Archive 생성 트랜잭션과 직렬화되지 않아, 철회가 끼어든 순간 이미 만들어진 `preserved` 스냅샷을 보지 못해 남겼습니다. → `tastecard_v3_lock_archive_subject(subject)`(advisory xact lock) 도입. `archive_from_relationship`(동의 읽기·스냅샷 쓰기), `set_archive_consent`, `delete_my_profile` 이 같은 잠금을 잡습니다. 잠금 순서: 쌍 잠금 → 명함 주인 잠금(동의 철회·명함 삭제는 쌍 잠금을 잡지 않아 교착 없음).
+2. **차단 진행 중 INSERT (트리거)**: MVCC 스냅샷 때문에 미커밋 차단 행을 보지 못했습니다. → `archive_entries_block_guard` 가 **INSERT 일 때** 쌍 잠금을 먼저 잡고 차단을 다시 확인합니다(UPDATE 는 동의 철회·파기 경로라 잡지 않음 — 교착 방지).
+
+### 9-3. v3 적용 스크립트 점검 (짚희 #3, #6)
+
+- `tastecard_v3_cleanup_orphan_anon_users` 는 `v3/schema_v3.sql` 에 포함(service_role 전용)이고, `tastecard_v3_has_network_data` 보호 조건에 `archive_entries`·`archive_consents` 까지 10개가 모두 있습니다. `migrations/v3.0/verify.sql` §10·§11 이 권한과 dry-run 을 확인합니다.
+- **발견·수정**: `migrations/v3.0/README.md` §4 의 `pg_cron` 예시가 KST 시각(`17 4 * * *`, `27 4 * * *`)을 UTC 자리에 적어, 그대로 복사하면 KST 13:17/13:27 에 돌았습니다. → UTC 기준 `17 19 * * *` · `27 19 * * *` 로 고치고 KST 병기. `verify.sql` 에 `cron.job`(`tc3-*`) 등록 확인 §14 와 익명 정리 함수 보호 조건 소스 확인 §15 를 추가했습니다.
+- `migrations/v3.0/README.md` 의 테스트 수·설정표(`reject_retry_days`)도 갱신했습니다.
+
+### 9-4. v2.4 Turnstile · 원격 CI (짚희 #8)
+
+- `main` 최신 `TasteCard CI`(`f7b7902`, run 50208448492) success · `pages build and deployment` success.
+- `feat/v3.0` 최신 `TasteCard CI`(`ae7ee5f`, run 50217235622) success (v2.4 3개 스위트만 실행 — v3 스위트는 ci.yml 에 없음, 아래 참고).
+- Turnstile: `config.js` `CAPTCHA: null`(비활성) · 코드·CSP 예외·테스트 15건은 준비됨. Site Key/Secret Key 발급 전에는 v2.4 와 동일하게 토큰 없이 동작.
+- 확인 필요: `v3/README.md` §5-7 의 "ci.yml 에 v3 스위트 단계 추가" 문구와 달리 `.github/workflows/ci.yml` 에는 v3 테스트 단계가 없습니다(v2.4 3개 스위트만). v3 단계 추가는 별도 결정·커밋이 필요합니다.

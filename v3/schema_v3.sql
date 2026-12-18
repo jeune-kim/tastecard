@@ -496,6 +496,27 @@ begin
 end;
 $$;
 
+/** 거절 뒤 재요청 대기 일수(Stage 4A 확정 기본 30일, 0 이하 = 제한 없음). */
+create or replace function public.tastecard_v3_reject_retry_days()
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v text := public.tastecard_v3_setting('reject_retry_days');
+  v_n int;
+begin
+  begin
+    v_n := nullif(btrim(coalesce(v, '')), '')::int;
+  exception when others then
+    v_n := 30;
+  end;
+  return coalesce(v_n, 30);
+end;
+$$;
+
 -- ------------------------------------------------------------
 -- 1-9. 당사자 쌍 잠금 — 팔로우 종료·Archive 생성·차단·요청이 같은 순서로 줄을 서게 합니다.
 --      (차단과 Archive 생성의 경쟁 조건을 막는 유일한 지점)
@@ -519,6 +540,26 @@ as $$
 begin
   -- 한 트랜잭션이 끝날 때 자동으로 풀립니다(명시적 unlock 없음).
   perform pg_advisory_xact_lock(public.tastecard_v3_pair_key(p_a, p_b));
+end;
+$$;
+
+-- 1-9b. Archive 명함 주인(p_subject) 단위 잠금 — Archive 생성(동의 읽기·스냅샷 쓰기)과
+--       동의 철회·명함 삭제가 같은 줄에 서게 합니다.
+--       (쌍 잠금만으로는 "동의 철회"가 Archive 를 보지 못해, 철회 뒤에도 preserved 스냅샷이
+--        남는 경쟁 조건이 실제 PostgreSQL 동시 세션에서 재현됐습니다 — Stage 3.1 수정)
+--       잠금 순서: 쌍 잠금 → 명함 주인 잠금. 동의 철회·명함 삭제는 쌍 잠금을 잡지 않습니다.
+create or replace function public.tastecard_v3_lock_archive_subject(p_subject uuid)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if p_subject is null then
+    return;
+  end if;
+  perform pg_advisory_xact_lock(hashtextextended('archive_subject:' || p_subject::text, 0));
 end;
 $$;
 
@@ -731,7 +772,8 @@ insert into public.v3_settings (key, value) values
   ('consent_version', '2026-12-v2.4'),        -- 동의·처리방침 문구 버전(서버 권위)
   ('archive_policy_version', '2026-12-v3.0'), -- Archive 사전 안내·보존 동의 문구 버전
   ('search_name_policy', 'opt_in'),           -- 이름 검색은 사용자가 켤 때만(기본 false)
-  ('follow_request_ttl_days', '30')           -- 대기 요청 자동 만료(0 = 끔)
+  ('follow_request_ttl_days', '30'),          -- 대기 요청 자동 만료(0 = 끔)
+  ('reject_retry_days', '30')                 -- 거절 뒤 재요청 대기(Stage 4A 확정 기본 30일, 0 = 끔)
 on conflict (key) do update set value = excluded.value, updated_at = now()
 where public.v3_settings.value <> excluded.value;
 
@@ -1416,6 +1458,8 @@ begin
   if p_confirm is not true then
     raise exception '삭제하려면 확인이 필요합니다.' using errcode = '22023', hint = 'confirm_required';
   end if;
+  -- Archive 생성(동의 읽기·스냅샷 쓰기)과 직렬화 — 삭제 뒤 만들어지는 스냅샷을 막습니다.
+  perform public.tastecard_v3_lock_archive_subject(v_uid);
   perform public.tastecard_v3_log_event('account_data_deleted', v_uid, v_uid, '{}'::jsonb);
 
   delete from public.contact_group_members where owner_id = v_uid;
@@ -1918,6 +1962,18 @@ begin
               where r.requester_id = v_uid and r.target_id = p_target and r.status = 'pending') then
     raise exception '이미 요청을 보냈습니다.' using errcode = 'P0001', hint = 'request_exists';
   end if;
+  -- 거절 뒤 재요청 대기(Stage 4A 확정 기본 30일 — v3_settings.reject_retry_days, 0 = 끔).
+  if public.tastecard_v3_reject_retry_days() > 0 and exists (
+       select 1 from public.follow_requests r
+        where r.requester_id = v_uid and r.target_id = p_target
+          and r.status = 'rejected'
+          and r.responded_at is not null
+          and r.responded_at > now() - make_interval(days => public.tastecard_v3_reject_retry_days())
+     ) then
+    raise exception '거절된 요청입니다. 기간이 지난 뒤 다시 요청할 수 있습니다.'
+      using errcode = '42501', hint = 'retry_later',
+            detail = jsonb_build_object('retryDays', public.tastecard_v3_reject_retry_days())::text;
+  end if;
 
   perform public.tastecard_v3_rate_check('user:' || v_uid::text, 'rl:send_request', 20, interval '1 day');
 
@@ -2283,6 +2339,9 @@ begin
   if public.tastecard_v3_blocked(p_owner, p_subject) then
     return 'skipped';
   end if;
+
+  -- 명함 주인의 동의 철회·명함 삭제와 같은 줄에 섭니다(잠금 순서: 쌍 잠금 → 명함 주인 잠금).
+  perform public.tastecard_v3_lock_archive_subject(p_subject);
 
   select * into v_consent from public.archive_consents c where c.user_id = p_subject;
 
@@ -2654,6 +2713,9 @@ $$;
  *   ⑤ 차단 알림 미발송 — 상대가 읽을 수 있는 어떤 행도 만들지 않음(감사 로그는 내부 전용)
  *   · 내가 쓴 개인 메모·그룹은 지우지 않습니다(소유자 데이터). 목록·상세에서는 숨기고,
  *     차단 확인 정책 확정 전까지 보존하는 안전 기본값입니다.
+ *     차단 중 notes.get(조회)과 notes.remove(삭제)는 내 데이터라 계속 동작하고,
+ *     notes.save·saveNoteWithGroups·set_groups_for_person·set_group_members 등 저장 계열은
+ *     can_note 가 차단을 보고 false 를 돌려줘 not_followed 로 막힙니다(기존 값은 보존).
  *   · 같은 두 사람의 관계 변경과 겹치지 않게 당사자 쌍 잠금을 잡습니다.
  */
 create or replace function public.tastecard_v3_block_user(p_target uuid)
@@ -2841,6 +2903,8 @@ declare
   v_purged int := 0;
 begin
   perform public.tastecard_v3_touch_user(v_uid);
+  -- 이 사용자의 명함을 보관하는 Archive 생성과 직렬화 — 동시에 만들어지는 스냅샷까지 파기합니다.
+  perform public.tastecard_v3_lock_archive_subject(v_uid);
 
   if v_ack is not null and v_ack <> v_current then
     raise exception '안내 문구가 바뀌었습니다. 새 문구를 확인해 주세요.'
@@ -2959,6 +3023,7 @@ begin
                'cardStatus', a.card_status,
                'archivedAt', a.archived_at,
                'lastUpdatedAt', a.card_updated_at,
+               'updatedAt', a.card_updated_at,
                'frozen', true,
                'reason', a.reason,
                'consentVersion', a.consent_version,
@@ -3048,6 +3113,7 @@ begin
     'cardStatus', v_row.card_status,
     'archivedAt', v_row.archived_at,
     'lastUpdatedAt', v_row.card_updated_at,
+    'updatedAt', v_row.card_updated_at,
     'frozen', true,
     'reason', v_row.reason,
     'consentVersion', v_row.consent_version,
@@ -3183,6 +3249,70 @@ begin
   delete from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
   get diagnostics v_n = row_count;
   return jsonb_build_object('ok', true, 'removed', v_n > 0);
+end;
+$$;
+
+/**
+ * 비공개 개인 기록 — **차단된 상대**에 대해 내가 쓴 메모 목록(Stage 4A 제안 반영).
+ *   · 내 것(owner_id = 나)이고 차단 관계인 사람만 보여 줍니다. 상대가 차단했든 내가 차단했든 포함.
+ *   · 메모 원문·마지막 수정 시각만 돌려줍니다(그룹 이름 등 상대 정보 없음).
+ */
+create or replace function public.tastecard_v3_list_private_records()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_items jsonb;
+begin
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'userId', n.followee_id, 'note', n.note, 'updatedAt', n.updated_at
+         ) order by n.updated_at desc, n.followee_id), '[]'::jsonb)
+    into v_items
+    from public.personal_notes n
+   where n.owner_id = v_uid
+     and coalesce(n.note, '') <> ''
+     and public.tastecard_v3_blocked(v_uid, n.followee_id);
+  return jsonb_build_object('items', v_items, 'total', jsonb_array_length(v_items));
+end;
+$$;
+
+/**
+ * 비공개 개인 기록 삭제 — 차단된 상대에 대해 내가 쓴 메모와 내 그룹 소속을 지웁니다(내 것만).
+ *   · 차단 관계인 상대에게만 허용합니다(아니면 not_blocked).
+ *   · 상대에 대한 내 기록만 지우고, 상대가 나에 대해 쓴 기록은 건드리지 못합니다.
+ */
+create or replace function public.tastecard_v3_remove_private_record(p_user uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_notes int := 0;
+  v_members int := 0;
+begin
+  perform public.tastecard_v3_touch_user(v_uid);
+  if p_user is null or p_user = v_uid then
+    raise exception '대상을 찾을 수 없습니다.' using errcode = '42501', hint = 'permission_denied';
+  end if;
+  if not public.tastecard_v3_blocked(v_uid, p_user) then
+    raise exception '차단 관계인 상대의 기록만 이 경로로 삭제할 수 있습니다.' using errcode = '22023', hint = 'not_blocked';
+  end if;
+
+  delete from public.personal_notes n where n.owner_id = v_uid and n.followee_id = p_user;
+  get diagnostics v_notes = row_count;
+  delete from public.contact_group_members m where m.owner_id = v_uid and m.followee_id = p_user;
+  get diagnostics v_members = row_count;
+
+  perform public.tastecard_v3_log_event('private_record_removed', v_uid, p_user,
+                                        jsonb_build_object('notes', v_notes, 'groupMemberships', v_members));
+  return jsonb_build_object('ok', true, 'removed', (v_notes + v_members) > 0,
+                            'notesRemoved', v_notes, 'groupMembershipsRemoved', v_members);
 end;
 $$;
 
@@ -3879,7 +4009,8 @@ begin
        -- Stage 3
        'tastecard_v3_policy_version', 'tastecard_v3_archive_policy_version',
        'tastecard_v3_search_policy', 'tastecard_v3_request_ttl_days',
-       'tastecard_v3_pair_key', 'tastecard_v3_lock_pair',
+       'tastecard_v3_reject_retry_days',
+       'tastecard_v3_pair_key', 'tastecard_v3_lock_pair', 'tastecard_v3_lock_archive_subject',
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
        'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
      )
@@ -3916,6 +4047,7 @@ begin
        'tastecard_v3_archive_consent_state', 'tastecard_v3_set_archive_consent',
        'tastecard_v3_list_archive', 'tastecard_v3_get_archive', 'tastecard_v3_delete_archive',
        'tastecard_v3_get_note', 'tastecard_v3_save_note', 'tastecard_v3_remove_note',
+       'tastecard_v3_list_private_records', 'tastecard_v3_remove_private_record',
        'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
        'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
@@ -3986,7 +4118,8 @@ begin
        'tastecard_v3_has_network_data',
        'tastecard_v3_policy_version', 'tastecard_v3_archive_policy_version',
        'tastecard_v3_search_policy', 'tastecard_v3_request_ttl_days',
-       'tastecard_v3_pair_key', 'tastecard_v3_lock_pair',
+       'tastecard_v3_reject_retry_days',
+       'tastecard_v3_pair_key', 'tastecard_v3_lock_pair', 'tastecard_v3_lock_archive_subject',
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
        'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
      )
@@ -4024,6 +4157,7 @@ begin
        'tastecard_v3_archive_consent_state', 'tastecard_v3_set_archive_consent',
        'tastecard_v3_list_archive', 'tastecard_v3_get_archive', 'tastecard_v3_delete_archive',
        'tastecard_v3_get_note', 'tastecard_v3_save_note', 'tastecard_v3_remove_note',
+       'tastecard_v3_list_private_records', 'tastecard_v3_remove_private_record',
        'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
        'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
@@ -4159,6 +4293,12 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
+  -- INSERT 에서는 쌍 잠금을 먼저 잡습니다. "차단 진행 중(미커밋)에 들어온 INSERT" 는
+  -- MVCC 스냅샷으로 차단 행을 보지 못하므로, 잠금으로 차단 트랜잭션이 끝날 때까지 기다린 뒤
+  -- 아래 EXISTS 를 다시 평가해야 차단이 이깁니다. (UPDATE 는 동의 철회·파기 경로라 쌍 잠금을 잡지 않음)
+  if tg_op = 'INSERT' then
+    perform public.tastecard_v3_lock_pair(new.owner_id, new.subject_id);
+  end if;
   if exists (
     select 1 from public.blocks b
      where (b.blocker_id = new.owner_id and b.blocked_id = new.subject_id)

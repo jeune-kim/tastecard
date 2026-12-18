@@ -46,10 +46,12 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | `v3/PHASE1-INTEGRATION.md` | 계약↔서버↔어댑터 매핑, 서버 강제 규칙, 짚희 전달 검토 사항 |
 | `v3/ARCHIVE-BLOCK-STAGE3.md` | **Archive DB 스키마·RPC 계약 초안**, Block 단일 트랜잭션 규칙, 확정 전 기본값 |
 | `v3/STAGE3-INTEGRATION.md` | Stage 3 계약 매핑·테스트 결과·짚희 확인 사항·실환경 상태 |
-| `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리·`pg_cron` 3잡 |
-| `tests/sql/run_v3_sql_tests.py` | v3 SQL 168 checks (Phase 1 + Stage 3 정책 반영) |
-| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 136 checks |
-| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 36 cases (Node·Chromium 공용) |
+| `migrations/v3.0/{README.md,verify.sql}` | 적용·롤백·확인 쿼리·`pg_cron` 3잡(UTC) |
+| `tests/sql/run_v3_sql_tests.py` | v3 SQL 169 checks (Phase 1 + Stage 3/4A 정책 반영) |
+| `tests/sql/run_v3_stage3_tests.py` | v3 Stage 3 SQL 165 checks |
+| `tests/concurrency/run_v3_concurrency_tests.py` | v3 다중 세션 경쟁 40 checks (실제 PostgreSQL) |
+| `tests/v3/adapter_cases.js` + `adapter.test.mjs` + `adapter_browser.py` | 어댑터 계약 39 cases (Node·Chromium 공용) |
+| `v3/STAGE4A-INTEGRATION.md` | Stage 4A 통합 전 협의 6건에 대한 서버·어댑터 반영·답변 |
 
 ### 짚희 소유 (신규 파일 17개 — PR로 제출)
 
@@ -124,6 +126,10 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | 29 | **이름 검색은 선택 동의** — `searchable` 기본 false 유지, `set_searchable` 로만 켬. 결과는 최소 5필드 |
 | 30 | **요청 만료 30일** — `follow_request_ttl_days` (0=끔). 목록 조회가 지연 만료 + cron 이 정리. 종결 요청은 `intro`·`sourceGathering` 키를 만들지 않음 |
 | 31 | **정리 함수는 service_role 전용** — `expire_requests`·`prune_private_data` 는 authenticated 실행 불가 |
+| 32 | **차단 중 개인 메모 (Stage 3.1 코드 고정)** — 조회(`notes.get`)·삭제(`notes.remove`) 허용, 저장 계열(`notes.save`·`saveNoteWithGroups`·`groups.setForPerson`·`groups.setMembers`)은 `not_followed`. `privateRecords.list/remove` 로 차단 상대에 대한 내 메모·내 그룹 소속 관리(차단 관계만, 아니면 `not_blocked`) |
+| 33 | **동의 철회·명함 삭제 ↔ Archive 생성 직렬화 (Stage 3.1)** — `lock_archive_subject` 로 같은 줄에 섭니다. 차단 가드 트리거는 INSERT 시 쌍 잠금을 먼저 잡습니다 |
+| 34 | **거절 뒤 재요청 대기 30일 (Stage 4A 확정)** — `v3_settings.reject_retry_days`(0=끔), `send_follow_request` 가 `retry_later` 반환 |
+| 35 | **`subscribe(handler)` 최종** — handler 함수 하나. `{onChange}` 객체 호출도 허용. 이벤트는 `{type, at, payload:{userId,changed,action}}` 이며 UI 는 내용에 의존하지 않고 재조회 |
 
 ---
 
@@ -160,7 +166,7 @@ Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에�
 | 요청 소개 보존기간 | 거절·취소·만료 즉시 삭제(승인 시 `met_context` 1줄만 관계 메모로 복사) |
 | 검색 노출 범위 | 핸들 검색은 항상, 이름 검색은 `searchable=true` 인 프로필만(기본 false, `set_searchable` 로 동의) |
 | 차단 정책 | 모임 카드는 그대로 + 양방향 팔로우 즉시 삭제 + 양쪽 Archive 삭제 + 재요청 차단 + 차단 알림 없음 |
-| 차단 시 개인 메모·그룹 | 지우지 않고 보존, 목록·상세에서만 숨김(정책 확정 전 안전 기본값) |
+| 차단 시 개인 메모·그룹 | 지우지 않고 보존. Archive 목록·상세에서 제외. 차단 중 조회·삭제는 허용, 저장은 `not_followed`(Stage 3.1 테스트 고정) |
 | v3 프로필 알레르기 동의 | v2.4와 같은 2단계 유지 |
 | 탈퇴 시 인맥 데이터 | 내 명함·권한 즉시 삭제, 팔로워 메모는 이름만 남기고 삭제 |
 | 19세 자기확인 | v3 프로필 생성 시 1회 요구 |
@@ -179,4 +185,5 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 4. ~~픽희: 메모·그룹 RPC · `gatherings.list` 백엔드 · Archive · Block 강화 · 이름 검색 동의~~ → **완료**(Stage 3, SQL 136 · 어댑터 36)
 5. 짚희: Stage 3 패키지(`tastecard-jj-stage3.zip`) 도착 → `v3/STAGE3-INTEGRATION.md` §4 의 8개 확인 항목 회신
 6. 픽희: v3 프로젝트(`tastecard-seoul-v3`) 생성 후 `migrations/v3.0` 적용·`pg_cron` 3잡 등록·실환경 REST 테스트
-7. `.github/workflows/ci.yml` 은 2026-12-18 `main` 에 커밋되어 원격에 있습니다(Actions 활성). v3 스위트 단계에 Stage 3 를 추가했습니다.
+7. `.github/workflows/ci.yml` 은 2026-12-18 `main` 에 커밋되어 원격에 있습니다(Actions 활성). **현재 ci.yml 은 v2.4 3개 스위트만 실행하며 v3 스위트 단계는 아직 없습니다**(Stage 3.1 확인 — 문구 정정). 추가는 별도 결정·커밋 필요.
+8. Stage 4A(짚희, mock) 통합 전 협의 6건 → `v3/STAGE4A-INTEGRATION.md` 에 보안·반영 결과 정리

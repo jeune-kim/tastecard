@@ -377,6 +377,46 @@
     A.ok(!('contact' in got[0].payload) && !('allergy' in got[0].payload));
   });
 
+  t('privateRecords.list/remove — 차단 상대 개인 기록 목록(배열)과 삭제 (Stage 4A)', async function (A, S) {
+    var x = mk(S, {
+      tastecard_v3_list_private_records: { items: [{ userId: 'u2', note: '차단 전 메모' }], total: 1 },
+      tastecard_v3_remove_private_record: { ok: true, removed: true, notesRemoved: 1, groupMembershipsRemoved: 1 }
+    });
+    var rows = await x.a.privateRecords.list();
+    A.eq(x.calls[0][0], 'tastecard_v3_list_private_records');
+    A.ok(Array.isArray(rows));
+    A.eq(rows.length, 1);
+    A.eq(rows[0].note, '차단 전 메모');
+    var out = await x.a.privateRecords.remove('u2');
+    A.deep(x.calls[1][1], { p_user: 'u2' });
+    A.eq(out.removed, true);
+  });
+
+  t('subscribe: { onChange } 객체 호출도 받아 준다(Stage 4A mock 호환)', function (A, S) {
+    var captured = null;
+    var h = makeRpc({});
+    var a = S.create({
+      rpc: h.rpc,
+      session: function () { return { userId: 'u1', isPermanent: true }; },
+      realtime: function (opts) { captured = opts; return function () {}; }
+    });
+    var got = [];
+    a.subscribe({ onChange: function (ev) { got.push(ev); } });
+    captured.onChange({ table: 'blocks', action: 'INSERT', userId: 'u2' });
+    A.eq(got.length, 1);
+    A.eq(got[0].payload.userId, 'u2');
+    A.eq(got[0].payload.changed, 'blocks');
+  });
+
+  t('오류 정규화: retry_later(거절 뒤 재요청 대기)·not_blocked', async function (A, S) {
+    var x = mk(S, { tastecard_v3_send_follow_request: { error: { message: '거절된 요청입니다.', hint: 'retry_later', code: '42501' } } });
+    var e = await A.rejects(x.a.requests.send({ targetUserId: 'u2' }));
+    A.eq(e.code, 'retry_later');
+    A.eq(e.retryable, true);
+    var y = mk(S, { tastecard_v3_remove_private_record: { error: { message: '차단 관계가 아닙니다.', hint: 'not_blocked', code: '22023' } } });
+    A.eq((await A.rejects(y.a.privateRecords.remove('u5'))).code, 'not_blocked');
+  });
+
   t('오류 정규화: 정책 동의 코드도 Tc3Error 로 온다', async function (A, S) {
     var x = mk(S, { tastecard_v3_set_archive_consent: { error: { message: '문구 변경', hint: 'policy_version_mismatch', code: '22023' } } });
     A.eq((await A.rejects(x.a.archive.setConsent(true, 'old'))).code, 'policy_version_mismatch');

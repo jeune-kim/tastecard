@@ -25,7 +25,9 @@
 | B4 | 상호 검색·열람·요청 차단, 차단 알림 미발송 | 모든 조회·요청 RPC 가 `tastecard_v3_blocked()` 로 닫힘. 알림 테이블·행을 만들지 않음(`notified:false` 반환) |
 | B5 | `blocks.list` · 해제(`blocks.remove`/`unblock`) | `list_blocks`, `unblock_user` (어댑터는 `blocks.remove`/`blocks.unblock` 둘 다 제공) |
 | B6 | 해제 시 팔로우·Archive 자동 복구 금지 | 해제는 `blocks` 행 삭제만. `restored:false` 반환 |
-| B7 | 차단 중 Archive 재생성 경쟁 조건 방지 | ① 당사자 쌍 advisory lock ② `archive_entries` BEFORE INSERT/UPDATE 트리거가 차단 관계면 조용히 버림 |
+| B7 | 차단 중 Archive 재생성 경쟁 조건 방지 | ① 당사자 쌍 advisory lock ② `archive_entries` BEFORE INSERT/UPDATE 트리거가 차단 관계면 조용히 버림 — 트리거는 INSERT 시 쌍 잠금을 먼저 잡아 "차단 진행 중(미커밋) INSERT" 까지 기다렸다가 버림 |
+| B8 | Archive 생성 ↔ 보존 동의 철회·명함 삭제 직렬화 (Stage 3.1) | `tastecard_v3_lock_archive_subject(subject)` — Archive 생성(동의 읽기·스냅샷 쓰기)과 `set_archive_consent(false)`·`delete_my_profile` 이 같은 잠금을 잡음. 쌍 잠금 → 명함 주인 잠금 순서 |
+| B9 | 거절 뒤 재요청 대기 30일 (Stage 4A 확정) | `v3_settings.reject_retry_days`(기본 30, 0=끔). `send_follow_request` 가 같은 방향의 최근 `rejected` 요청(`responded_at`)을 보고 `retry_later` 로 거부 |
 | C1 | 이름·ID 검색 모두, 결과는 최소 식별정보 | 기존 `search_profiles` 유지. 이름 모드는 `searchable=true` 만 |
 | C2 | 이름 노출 기본값 `searchable=false`, 사용자 선택은 별도 정책 | `tastecard_v3_set_searchable`(신규) + `v3_settings.search_name_policy='opt_in'`. 이름 검색 결과는 여전히 최소 필드만 |
 
@@ -147,7 +149,10 @@ adapter.archive.remove(userId, true)            -> { ok, removed }     // 확인
 | `approve_follow_request` | `permission_denied` (blocked 코드 미노출) |
 | `search_profiles` | 양방향 결과 제외 |
 | `list_following` / `list_followers` / `list_follow_requests` / `list_archive` | 제외 |
-| `save_note` / `set_groups_for_person` | `not_followed` |
+| `save_note` / `set_groups_for_person` / `save_note_and_groups` / `set_group_members` | `not_followed` (`can_note` 가 차단을 보고 false) |
+| `get_note` | **동작함** — 내가 쓴 메모를 그대로 돌려줍니다(차단은 내 메모 조회를 막지 않음) |
+| `remove_note` | **동작함** — 내 메모를 삭제합니다(소유자 데이터) |
+| `list_private_records` / `remove_private_record` | 차단된 상대에 대해 **내가 쓴** 메모 목록/삭제(메모 + 내 그룹 소속). 차단 관계가 아니면 `remove_private_record` 는 `not_blocked` |
 | `set_follow_permission` | `not_followed` |
 | `block_user` | 멱등(중복 행 없음) |
 
@@ -203,7 +208,7 @@ Phase 1 통합 노트 §4-1 의 7개 항목에 대한 처리 결과입니다.
 |---|---|---|
 | Archive 보존 동의 기본 | **미동의(false)** | 사전 동의 없는 보존 금지 |
 | 동의 없는 상대의 Archive | 행은 만들고 명함 값은 저장 안 함(`not_consented`) | 메모·그룹 유지 + 화면이 "미보존"을 설명할 수 있게 |
-| 차단 시 개인 메모 | **지우지 않고 보존**, 목록·상세에서만 숨김 | 소유자 데이터 삭제는 별도 결정 필요. `notes` 는 차단 중에도 API 로는 접근 가능(내 것) — 화면에서 숨기는 것은 UI 판단 |
+| 차단 시 개인 메모 | **지우지 않고 보존**, Archive 목록·상세에서는 제외, 저장은 막음 | 소유자 데이터 삭제는 별도 결정 필요. 차단 중 API 동작(코드 고정): **조회(`notes.get`)·삭제(`notes.remove`)는 허용**(내 것), **저장 계열(`notes.save`·`saveNoteWithGroups`·`groups.setForPerson`·`groups.setMembers` 의 차단 대상)은 `not_followed`**. 그룹 소속은 보존되고 `list_groups.memberCount` 에 남습니다. 차단 상대에 대한 내 메모 관리는 Stage 4A 제안 `privateRecords.list/remove` 로 분리했습니다. 화면에서 숨기는 것은 UI 판단 |
 | 차단 시 그룹 소속 | 보존(같은 이유) | |
 | 반복 요청 제한 기간 | 요청 rate limit 20건/일(기존). "차단 해제 후 재요청 금지 기간"은 **없음** | 정책 확정 필요 |
 | 요청 만료 | `follow_request_ttl_days=30` (0 이면 끔) | 미결 정책의 닫힌 기본값 |

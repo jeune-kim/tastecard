@@ -362,6 +362,13 @@ def main():
                 (one_row(db.q("select count(*) as n from public.archive_entries where (owner_id=$1 and subject_id=$2) or (owner_id=$2 and subject_id=$1)", [U1, U2])) or {}).get("n") == 2, None)
         db.exec(f"""insert into public.personal_notes (owner_id, followee_id, note) values ('{U1}', '{U2}', '차단해도 남길 메모')
                     on conflict (owner_id, followee_id) do update set note = excluded.note""")
+        # 반대쪽(U2)도 U1 에 대해 쓴 메모가 있고, U1 의 그룹(회사)에 U2 가 들어 있는 상태.
+        db.exec(f"""insert into public.personal_notes (owner_id, followee_id, note) values ('{U2}', '{U1}', '반대쪽 메모')
+                    on conflict (owner_id, followee_id) do update set note = excluded.note""")
+        as_user(db, U1)
+        res = db.rpc("tastecard_v3_set_groups_for_person", {"p_user": U2, "p_group_ids": [g2.get("id")]})
+        r.check("차단 전 조건: U1 의 그룹(회사)에 U2 가 들어 있다",
+                len(result(res).get("groups") or []) == 1, result(res))
 
         as_user(db, U1)
         res = db.rpc("tastecard_v3_block_user", {"p_target": U2})
@@ -415,6 +422,84 @@ def main():
                           values ('{U1}', '{U2}', 'preserved') returning id""")
         row = db.one("select count(*) as n from public.archive_entries where owner_id=$1 and subject_id=$2", [U1, U2])
         r.check("차단 중 직접 INSERT 도 트리거가 조용히 버린다(행 0)", (row or {}).get("n") == 0, (res.get("ok"), row))
+
+        # ---- 차단 중 개인 메모 API 동작 고정 (Stage 3.1 — 문서가 아니라 코드 동작 기준) ----
+        # 조회(get_note)·삭제(remove_note)는 내 데이터라 허용, 저장 계열은 can_note=false 로 not_followed.
+        as_user(db, U1)
+        res = db.rpc("tastecard_v3_get_note", {"p_user": U2})
+        r.check("차단 중 notes.get 은 내가 쓴 메모를 그대로 돌려준다(조회 허용)",
+                result(res).get("note") == "차단해도 남길 메모", result(res))
+        res = db.rpc("tastecard_v3_save_note", {"p_user": U2, "p_note": "차단 중 수정"})
+        r.check("차단 중 notes.save 는 not_followed 로 막힌다(저장 불가)",
+                err_hint(res) == "not_followed", err_hint(res))
+        res = db.rpc("tastecard_v3_save_note", {"p_user": U2, "p_note": ""})
+        r.check("차단 중 notes.save('') 삭제 경로도 not_followed (삭제는 notes.remove 만)",
+                err_hint(res) == "not_followed", err_hint(res))
+        res = db.rpc("tastecard_v3_save_note_and_groups",
+                     {"p_user": U2, "p_note": "차단 중 저장", "p_group_ids": []})
+        r.check("차단 중 saveNoteWithGroups(save_note_and_groups) 도 not_followed",
+                err_hint(res) == "not_followed", err_hint(res))
+        res = db.rpc("tastecard_v3_set_groups_for_person", {"p_user": U2, "p_group_ids": []})
+        r.check("차단 중 groups.setForPerson 도 not_followed(그룹 변경 불가)",
+                err_hint(res) == "not_followed", err_hint(res))
+        res = db.rpc("tastecard_v3_set_group_members", {"p_group": g2.get("id"), "p_user_ids": [U5, U2]})
+        r.check("차단 중 그룹 구성원 전체 교체에 차단 상대가 섞이면 not_followed",
+                err_hint(res) == "not_followed", err_hint(res))
+        res = db.rpc("tastecard_v3_list_groups", {})
+        gm2 = [x for x in (result(res).get("items") or []) if x["id"] == g2.get("id")]
+        r.check("차단해도 그룹 소속은 보존되고 list_groups 인원 수에 남는다(memberCount=2)",
+                gm2 and gm2[0].get("memberCount") == 2, gm2)
+        row = one_row(db.q("select count(*) as n from public.contact_group_members where owner_id=$1 and followee_id=$2", [U1, U2]))
+        r.check("차단 상대의 그룹 소속 행이 남아 있다(1행)", row.get("n") == 1, row)
+        db.as_owner()
+        row = one_row(db.q("select note from public.personal_notes where owner_id=$1 and followee_id=$2", [U1, U2]))
+        r.check("막힌 저장 시도 뒤에도 메모 값은 이전 그대로다", (row or {}).get("note") == "차단해도 남길 메모", row)
+        as_user(db, U2)
+        res = db.rpc("tastecard_v3_get_note", {"p_user": U1})
+        r.check("차단당한 쪽도 자기 메모(상대에 대해 쓴 것)는 조회할 수 있다",
+                result(res).get("note") == "반대쪽 메모", result(res))
+        res = db.rpc("tastecard_v3_save_note", {"p_user": U1, "p_note": "차단당한 쪽 수정"})
+        r.check("차단당한 쪽의 notes.save 도 not_followed", err_hint(res) == "not_followed", err_hint(res))
+
+        # Stage 4A — privateRecords.list/remove: 차단된 상대에 대한 '내가 쓴' 기록 관리
+        as_user(db, U1)
+        res = db.rpc("tastecard_v3_list_private_records", {})
+        pr = result(res)
+        its = pr.get("items") or []
+        r.check("privateRecords.list 는 차단 상대에 대해 내가 쓴 메모만 돌려준다(U5 메모는 제외)",
+                pr.get("total") == 1 and len(its) == 1 and its[0].get("userId") == U2
+                and its[0].get("note") == "차단해도 남길 메모", pr)
+        as_user(db, U2)
+        res = db.rpc("tastecard_v3_list_private_records", {})
+        pr2 = result(res)
+        its2 = pr2.get("items") or []
+        r.check("차단당한 쪽 privateRecords.list 도 자기 메모만 보여 준다(반대 방향)",
+                pr2.get("total") == 1 and its2 and its2[0].get("userId") == U1
+                and its2[0].get("note") == "반대쪽 메모", pr2)
+        as_user(db, U1)
+        res = db.rpc("tastecard_v3_remove_private_record", {"p_user": U5})
+        r.check("차단 관계가 아닌 상대는 privateRecords.remove 가 not_blocked",
+                err_hint(res) == "not_blocked", err_hint(res))
+        res = db.rpc("tastecard_v3_remove_private_record", {"p_user": U2})
+        out = result(res)
+        r.check("privateRecords.remove 는 차단 상대에 대한 내 메모·내 그룹 소속을 삭제한다",
+                out.get("ok") is True and out.get("removed") is True
+                and out.get("notesRemoved") == 1 and out.get("groupMembershipsRemoved") == 1, out)
+        db.as_owner()
+        row = one_row(db.q("select count(*) as n from public.personal_notes where owner_id=$1 and followee_id=$2", [U1, U2]))
+        r.check("privateRecords.remove 뒤 내 메모 행이 사라진다", row.get("n") == 0, row)
+        row = one_row(db.q("select count(*) as n from public.contact_group_members where owner_id=$1 and followee_id=$2", [U1, U2]))
+        r.check("privateRecords.remove 뒤 내 그룹 소속도 사라진다", row.get("n") == 0, row)
+        row = one_row(db.q("select note from public.personal_notes where owner_id=$1 and followee_id=$2", [U2, U1]))
+        r.check("상대가 나에 대해 쓴 메모는 그대로 남는다(내 것만 삭제)", (row or {}).get("note") == "반대쪽 메모", row)
+
+        as_user(db, U2)
+        res = db.rpc("tastecard_v3_remove_note", {"p_user": U1})
+        r.check("차단 중 notes.remove 는 내 메모를 삭제할 수 있다(삭제 허용)",
+                result(res).get("ok") is True and result(res).get("removed") is True, result(res))
+        db.as_owner()
+        row = one_row(db.q("select count(*) as n from public.personal_notes where owner_id=$1 and followee_id=$2", [U2, U1]))
+        r.check("notes.remove 뒤 메모 행이 사라진다", row.get("n") == 0, row)
 
         # ============================================================
         r.section("10. Block 해제 — 자동 복구 없음")
@@ -540,6 +625,37 @@ def main():
         as_user(db, U1)
         res = db.rpc("tastecard_v3_prune_private_data", {"p_dry_run": False})
         r.check("인증 사용자는 정리 함수를 실행할 수 없다", res.get("ok") is False, err_msg(res)[:120])
+
+        # ============================================================
+        r.section("13-1. 거절 뒤 재요청 대기 30일 (Stage 4A 확정)")
+        db.as_owner()
+        r.check("기본값 reject_retry_days = 30",
+                (one_row(db.q("select value from public.v3_settings where key='reject_retry_days'")) or {}).get("value") == "30", None)
+        as_user(db, U7)
+        res = db.rpc("tastecard_v3_send_follow_request", {"p_target": U8})
+        rid_r = result(res).get("id")
+        r.check("거절 전 새 요청 성공", rid_r is not None, result(res))
+        as_user(db, U8)
+        res = db.rpc("tastecard_v3_reject_follow_request", {"p_request": rid_r})
+        r.check("U8 이 U7 의 요청을 거절한다", result(res).get("status") == "rejected", result(res))
+        as_user(db, U7)
+        res = db.rpc("tastecard_v3_send_follow_request", {"p_target": U8})
+        r.check("거절 직후 재요청은 retry_later 로 막힌다", err_hint(res) == "retry_later", (err_hint(res), err_msg(res)[:120]))
+        db.as_owner()
+        db.exec(f"update public.follow_requests set responded_at = now() - interval '29 days' where id = '{rid_r}'")
+        as_user(db, U7)
+        res = db.rpc("tastecard_v3_send_follow_request", {"p_target": U8})
+        r.check("29일 뒤에는 아직 retry_later", err_hint(res) == "retry_later", err_hint(res))
+        db.as_owner()
+        db.exec(f"update public.follow_requests set responded_at = now() - interval '31 days' where id = '{rid_r}'")
+        as_user(db, U7)
+        res = db.rpc("tastecard_v3_send_follow_request", {"p_target": U8})
+        r.check("30일이 지나면 다시 요청할 수 있다", result(res).get("status") == "pending", result(res))
+        r.check("재요청에 responds 뒤 retry_later 는 다른 오류 코드를 쓰지 않는다", err_hint(res) == "", err_hint(res))
+        # 정리 — 대기 요청 취소
+        rid_r2 = result(res).get("id")
+        if rid_r2:
+            db.rpc("tastecard_v3_cancel_follow_request", {"p_request": rid_r2})
 
         # ============================================================
         r.section("14. 동의 철회 · 명함 삭제 시 Archive 파기")

@@ -69,7 +69,10 @@
     reconsent_required: { retryable: false },
     group_exists: { retryable: false },
     group_limit: { retryable: false },
-    not_member: { retryable: false }
+    not_member: { retryable: false },
+    // Stage 4A — 거절 뒤 재요청 대기·차단 상대 전용 개인 기록
+    retry_later: { retryable: true },
+    not_blocked: { retryable: false }
   };
 
   function tc3Error(code, message, extra) {
@@ -470,6 +473,21 @@
       }
     };
 
+    /* ---------- 비공개 개인 기록(차단된 상대에 대해 내가 쓴 메모) — Stage 4A ---------- */
+    var privateRecords = {
+      /** Stage 4A UI(IntegrationSettings records)는 배열을 기대합니다. */
+      list: function () {
+        return call('tastecard_v3_list_private_records').then(function (d) {
+          return (d && d.items) || [];
+        });
+      },
+      /** 차단된 상대에 대한 내 메모 + 내 그룹 소속을 삭제합니다(내 것만). */
+      remove: function (userId) {
+        return call('tastecard_v3_remove_private_record', { p_user: userId })
+          .then(function (d) { return unwrap(d, 'remove_private_record'); });
+      }
+    };
+
     /* ---------- Archive (보존 동의 · 목록 · 상세 · 삭제) ---------- */
     var archive = {
       consent: function () {
@@ -549,6 +567,8 @@
       notes: notes,
       groups: groups,
       saveNoteWithGroups: saveNoteWithGroups,
+      // 비공개 개인 기록(차단 상대 — Stage 4A)
+      privateRecords: privateRecords,
 
       // Archive — 팔로우가 끝난 사람의 마지막 기본 명함(보존 동의가 있을 때만)
       archive: archive,
@@ -569,11 +589,16 @@
 
       /**
        * 서버 이벤트 구독 — 민감정보는 payload 에 싣지 않습니다(테이블·작업·id 만).
+       *   최종 인터페이스: subscribe(handler) — handler 는 함수 하나를 받습니다.
+       *   (Stage 4A mock 처럼 subscribe({ onChange }) 객체 형태로 부르는 호출도 받아 줍니다)
        *   realtimeImpl({ tables, onChange }) -> unsubscribe 함수를 주입받습니다.
        *   수신 시 UI 는 해당 id 만으로 다시 조회합니다(어댑터는 캐시하지 않음).
+       *   이벤트 모양은 { type, at, payload:{ userId, changed, action } } 이고,
+       *   UI 는 형태에 기대지 않고 "무엇이든 바뀜 → 해당 화면 재조회"로 처리하는 것을 권장합니다.
        */
       subscribe: function (handler) {
-        if (typeof realtimeImpl !== 'function' || typeof handler !== 'function') {
+        var fn = typeof handler === 'function' ? handler : (handler && handler.onChange);
+        if (typeof realtimeImpl !== 'function' || typeof fn !== 'function') {
           return function () {};
         }
         var tables = ['follows', 'follow_permissions', 'follow_requests', 'profile_cards', 'blocks', 'archive_entries'];
@@ -581,7 +606,7 @@
           tables: tables,
           onChange: function (ev) {
             var e = ev || {};
-            handler({
+            fn({
               type: e.type || (e.table === 'follows' ? 'follow:changed' : 'profile:updated'),
               at: e.at || new Date().toISOString(),
               payload: { userId: e.userId || null, changed: e.table || null, action: e.action || null }

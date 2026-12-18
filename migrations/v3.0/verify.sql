@@ -9,7 +9,7 @@ select 'settings' as section, key, value
  order by key;
 -- 기대: schema_version = 3.0-stage3, recovery_enabled = off,
 --       consent_version = 2026-12-v2.4, archive_policy_version = 2026-12-v3.0,
---       search_name_policy = opt_in, follow_request_ttl_days = 30
+--       search_name_policy = opt_in, follow_request_ttl_days = 30, reject_retry_days = 30
 
 -- 2. 테이블 수·RLS ----------------------------------------------------
 select 'tables' as section,
@@ -104,3 +104,21 @@ select 'prune_dry_run' as section,
 -- 13. v2.4 회귀 — 정책 RPC --------------------------------------------
 select 'v2.4_policy' as section, public.tastecard_policy() as result;
 -- 기대: version = 2026-12-v2.4
+
+-- 14. pg_cron 등록 상태 (UTC 기준 스케줄) ------------------------------
+select 'cron_jobs' as section, jobid, jobname, schedule, active
+  from cron.job
+ where jobname like 'tc3-%'
+ order by jobname;
+-- 기대: tc3-cleanup-anon '17 19 * * *' (KST 04:17) · tc3-expire-requests '7 * * * *' · tc3-prune-private '27 19 * * *' (KST 04:27)
+--       세 잡 모두 active = true. 익명 정리 잡이 없으면 Archive 포함 v3 보호 조건이 돌지 않습니다.
+
+-- 15. 익명 정리 함수가 v3 보호 조건(Archive 포함)을 쓰는지 확인 -----------
+select 'cleanup_source_has_archive_guard' as section,
+       (pg_get_functiondef('public.tastecard_v3_cleanup_orphan_anon_users(boolean)'::regprocedure)
+         like '%archive_entries%') as has_archive_entries,
+       (pg_get_functiondef('public.tastecard_v3_cleanup_orphan_anon_users(boolean)'::regprocedure)
+         like '%archive_consents%') as has_archive_consents,
+       (pg_get_functiondef('public.tastecard_v3_has_network_data(uuid)'::regprocedure)
+         like '%archive_entries%') as helper_has_archive_entries;
+-- 기대: 세 값 모두 true
