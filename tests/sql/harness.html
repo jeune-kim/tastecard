@@ -206,6 +206,59 @@ window.TC = {
     return { ok: true };
   },
 
+  /** v3 — v2.4 베이스라인 + v3/schema_v3.sql 을 같은 DB 에 적용합니다. */
+  async bootV3() {
+    if (this.db) { try { await this.db.close(); } catch (e) {} this.db = null; }
+    this.db = await makeDb();
+    const base = await (await fetch('/supabase_schema.sql')).text();
+    const v3 = await (await fetch('/v3/schema_v3.sql')).text();
+    try {
+      await this.db.exec(base);
+    } catch (e) {
+      return { ok: false, stage: 'v2.4', error: plainErr(e) };
+    }
+    try {
+      await this.db.exec(v3);
+    } catch (e) {
+      return { ok: false, stage: 'v3', error: plainErr(e) };
+    }
+    return { ok: true, stage: 'v3' };
+  },
+
+  /** v3 스키마만 다시 실행(멱등 확인용) */
+  async rerunV3() {
+    const v3 = await (await fetch('/v3/schema_v3.sql')).text();
+    try { await this.db.exec(v3); return { ok: true }; }
+    catch (e) { return { ok: false, error: plainErr(e) }; }
+  },
+
+  /** 정식(연결된) 사용자로 전환 — is_anonymous = false */
+  async asPermanent(uid, email) {
+    await this.exec(`reset role`);
+    await this.exec(`insert into auth.users (id, email, is_anonymous) values ('${uid}', ${email ? `'${email}'` : 'null'}, false)
+                     on conflict (id) do update set is_anonymous = false, email = coalesce(excluded.email, auth.users.email)`);
+    const r1 = await this.exec(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: uid, role: 'authenticated' })}', false);`);
+    const r2 = await this.exec(`set role authenticated;`);
+    return { ok: r1.ok && r2.ok, error: r1.error || r2.error };
+  },
+
+  /** 익명 사용자로 전환 — is_anonymous = true (v2.4 와 같은 상태) */
+  async asAnonymousUser(uid) {
+    await this.exec(`reset role`);
+    await this.exec(`insert into auth.users (id, is_anonymous) values ('${uid}', true)
+                     on conflict (id) do update set is_anonymous = true`);
+    const r1 = await this.exec(`select set_config('request.jwt.claims', '${JSON.stringify({ sub: uid, role: 'authenticated' })}', false);`);
+    const r2 = await this.exec(`set role authenticated;`);
+    return { ok: r1.ok && r2.ok, error: r1.error || r2.error };
+  },
+
+  /** service_role 없이 owner(postgres) 권한으로 실행 — v3_settings 같은 운영 스위치 조작용 */
+  async asOwner() {
+    await this.exec(`reset role`);
+    await this.exec(`select set_config('request.jwt.claims', '', false);`);
+    return { ok: true };
+  },
+
   /** service_role 처럼 (DB 관리자) 권한으로 실행합니다. */
   async asService() {
     const r1 = await this.exec(`select set_config('request.jwt.claims', '', false);`);
