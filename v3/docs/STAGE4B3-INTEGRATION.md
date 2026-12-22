@@ -23,7 +23,7 @@
 | 서버(DB) | **마이그레이션 초안만**: `migrations/v3.0/stage4b3_theme_color_draft.sql` + `stage4b3-impact-analysis.md` (실행 안 함) |
 | 어댑터 | `v3/store-v3.js`: `normalizeCardColor`·`profile.setCardColor`·`profile.save` cardColor 검증·`profile.get().cardColor`·`gatherings.setRoomCardColor` 추가 |
 | 회귀 테스트 | Stage 4B.3 UI **188/188** + 기존 스위트 전부 통과(§7) |
-| 스크린샷 | 핸드오프 폴더 `screenshots/` (22장 · 모바일 390×844 / iPad 820×1180 / 데스크톱 1440×900) |
+| 스크린샷 | 핸드오프 폴더 `screenshots/` (21장 · 모바일 390×844 / iPad 820×1180 / 데스크톱 1440×900) |
 
 ---
 
