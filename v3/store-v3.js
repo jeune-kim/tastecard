@@ -121,6 +121,28 @@
 
   function bool(x) { return x === true; }
 
+  /* ---------- Stage 4B.3 — 명함 컬러 검증(어댑터 경계) ----------
+     · 프리셋 9종 이름 또는 대문자 #RRGGBB 만 허용합니다.
+     · 서버 마이그레이션 초안(Stage 4B.3)의 CHECK 와 같은 규칙: ^#[0-9A-Fa-f]{6}$ 또는 프리셋.
+     · 앱 테마(appTheme)는 여기서 다루지 않습니다 — 내 화면 전용(localStorage)이며 서버로 보내지 않습니다. */
+  var CARD_COLOR_PRESETS = ['Ivory', 'Obsidian', 'Burgundy', 'Sage', 'Navy', 'Rose', 'Sand', 'Lavender', 'Forest Green'];
+  var CARD_COLOR_HEX_RE = /^#[0-9A-Fa-f]{6}$/;
+
+  function normalizeCardColor(value) {
+    if (typeof value !== 'string') return null;
+    var v = value.trim();
+    if (CARD_COLOR_HEX_RE.test(v)) return v.toUpperCase();
+    var k = v.toLowerCase().replace(/[\s_-]+/g, '');
+    for (var i = 0; i < CARD_COLOR_PRESETS.length; i++) {
+      if (CARD_COLOR_PRESETS[i].toLowerCase().replace(/[\s_-]+/g, '') === k) return CARD_COLOR_PRESETS[i];
+    }
+    return null;
+  }
+
+  function invalidCardColor() {
+    return tc3Error('invalid_input', '명함 컬러는 프리셋 9종 또는 6자리 HEX(#RRGGBB)만 허용합니다.');
+  }
+
   function emptyProfile(userId) {
     return {
       exists: false,
@@ -248,6 +270,8 @@
             searchPolicy: out.searchPolicy || null,
             adultConfirmed: out.adultConfirmed === true,
             card: out.card || base.card,
+            // Stage 4B.3 — 서버가 주는 명함 컬러(없으면 null → UI 가 레거시 theme → Ivory 로 해석)
+            cardColor: out.cardColor || (out.card && out.card.cardColor) || null,
             sensitive: out.sensitive || base.sensitive,
             recovery: out.recovery || null,
             // 서버 권위 정책 버전 — 화면 안내·재동의 판단은 이 값으로만 합니다.
@@ -257,12 +281,26 @@
       },
       save: function (card, opt) {
         var o = opt || {};
+        var c = card || {};
+        // Stage 4B.3 — card.cardColor 가 있으면 어댑터에서도 6자리 HEX/프리셋만 통과시킵니다.
+        if (c.cardColor !== undefined && c.cardColor !== null && c.cardColor !== '') {
+          var norm = normalizeCardColor(c.cardColor);
+          if (!norm) return Promise.reject(invalidCardColor());
+          c = Object.assign({}, c, { cardColor: norm });
+        }
         return call('tastecard_v3_save_profile_card', {
-          p_card: card || {},
+          p_card: c,
           p_expected_version: typeof o.expectedVersion === 'number' ? o.expectedVersion : 0,
           p_adult_confirmed: bool(o.adultConfirmed),
           p_handle: o.handle || null
         }).then(function (d) { return unwrap(d, 'save_profile_card'); });
+      },
+      /** Stage 4B.3 — 개인 명함 컬러. 서버 RPC 는 마이그레이션 초안의 tastecard_v3_set_card_color. */
+      setCardColor: function (color) {
+        var norm = normalizeCardColor(color);
+        if (!norm) return Promise.reject(invalidCardColor());
+        return call('tastecard_v3_set_card_color', { p_card_color: norm })
+          .then(function (d) { return unwrap(d, 'set_card_color'); });
       },
       importLocal: function (card, opt) {
         var o = opt || {};
@@ -608,6 +646,15 @@
             p_cursor: o.cursor || 0,
             p_limit: o.limit || 20
           }).then(function (d) { return page(d); });
+        },
+        /** Stage 4B.3 — 모임 명함 컬러(모임 생성자만). 개인 명함 컬러와 별도 저장입니다. */
+        setRoomCardColor: function (gatheringId, color) {
+          var norm = normalizeCardColor(color);
+          if (!norm) return Promise.reject(invalidCardColor());
+          return call('tastecard_v3_set_room_card_color', {
+            p_gathering: gatheringId,
+            p_room_card_color: norm
+          }).then(function (d) { return unwrap(d, 'set_room_card_color'); });
         }
       },
 
@@ -644,9 +691,14 @@
       },
 
       VERSION: VERSION,
+      CARD_COLOR_PRESETS: CARD_COLOR_PRESETS.slice(),
+      normalizeCardColor: normalizeCardColor,
       errorCodes: Object.keys(KNOWN_CODES)
     };
   }
 
-  return { create: create, normalizeError: normalizeError, tc3Error: tc3Error, VERSION: VERSION };
+  return {
+    create: create, normalizeError: normalizeError, tc3Error: tc3Error, VERSION: VERSION,
+    normalizeCardColor: normalizeCardColor, CARD_COLOR_PRESETS: CARD_COLOR_PRESETS
+  };
 });

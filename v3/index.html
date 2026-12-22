@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko" data-app-theme="Deep Teal">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'">
+<meta name="referrer-policy" content="no-referrer">
+<title>TasteCard v3 · Stage 4B.3 — 취향 명함 네트워크 (가상 데이터)</title>
+<meta name="description" content="TasteCard v3 Stage 4B.3 통합 — Deep Teal + Ivory, 명함 컬러, 모임, 팔로우 네트워크 (가상 데이터 전용).">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%2323696B'/%3E%3Ctext x='32' y='46' font-family='Georgia,serif' font-size='38' fill='%23F7F3EB' text-anchor='middle'%3ET%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles/v3-network.css">
+</head>
+<body>
+
+<header class="app-header">
+  <div class="app-head-row">
+    <div class="brand" aria-label="TasteCard">TasteCard<small>PRIVATE PALATE</small></div>
+    <div class="demo-bar">
+      <label for="actor">사용자(가상)</label>
+      <select id="actor" aria-label="사용자 전환 (가상)"></select>
+    </div>
+  </div>
+  <p class="demo-note">당신을 알아가는 작은 취향 한 장 · 가상 데이터 전용 (실제 인증·서버 연결 없음)</p>
+  <nav id="top" aria-label="주요 메뉴"></nav>
+  <nav id="sub" aria-label="하위 메뉴"></nav>
+</header>
+
+<div id="status" role="status" aria-live="polite"></div>
+
+<main id="root"></main>
+
+<noscript>
+  <div style="padding:32px;text-align:center;font-family:sans-serif">TasteCard v3 는 자바스크립트가 필요합니다. 브라우저 설정에서 자바스크립트를 켜 주세요.</div>
+</noscript>
+
+<!-- Stage 4B.3 통합: 어댑터는 메모리 목업(가상 데이터). 실제 서버 어댑터(v3/store-v3.js)는 Stage 5 에서 주입. -->
+<script src="theme.js"></script>
+<script src="share-png.js"></script>
+<script src="mock/memory-adapter.js"></script>
+<script src="logic/search-filter.js"></script>
+<script src="ui/card-view.js"></script>
+<script src="ui/request-flow.js"></script>
+<script src="ui/relationship.js"></script>
+<script src="ui/viewer-permissions.js"></script>
+<script src="ui/discovery-search.js"></script>
+<script src="ui/following-directory.js"></script>
+<script src="ui/archive-directory.js"></script>
+<script src="ui/integration-settings.js"></script>
+<script src="ui/navigation-shell.js"></script>
+<script src="ui/room-view.js"></script>
+<script src="ui/menu-config.js"></script>
+<script src="store-v3.js"></script>
+<script src="app.js"></script>
+<script src="boot.js"></script>
+</body>
+</html>

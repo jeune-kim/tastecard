@@ -571,5 +571,79 @@
     A.eq(e2.retryable, true);
   });
 
+  /* ---------- Stage 4B.3 — 명함 컬러 · 모임 명함 컬러 검증 ---------- */
+
+  t('Stage 4B.3: normalizeCardColor — 프리셋 9종과 #RRGGBB 만 허용(대문자 정규화)', function (A, S) {
+    A.eq(S.normalizeCardColor('burgundy'), 'Burgundy');
+    A.eq(S.normalizeCardColor('Forest Green'), 'Forest Green');
+    A.eq(S.normalizeCardColor('#1b2430'), '#1B2430');
+    A.eq(S.normalizeCardColor('#ABC123'), '#ABC123');
+    A.eq(S.normalizeCardColor('#12345'), null);
+    A.eq(S.normalizeCardColor('#1234567'), null);
+    A.eq(S.normalizeCardColor('123456'), null);
+    A.eq(S.normalizeCardColor('red'), null);
+    A.eq(S.normalizeCardColor(''), null);
+    A.eq(S.normalizeCardColor(null), null);
+    A.eq(S.CARD_COLOR_PRESETS.length, 9);
+  });
+
+  t('Stage 4B.3: profile.setCardColor — 프리셋/HEX 를 RPC 인자로 보낸다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_card_color: { ok: true, cardColor: 'Burgundy' } });
+    var out = await x.a.profile.setCardColor('burgundy');
+    A.eq(x.calls[0][0], 'tastecard_v3_set_card_color');
+    A.deep(x.calls[0][1], { p_card_color: 'Burgundy' });
+    A.eq(out.cardColor, 'Burgundy');
+    var y = mk(S, { tastecard_v3_set_card_color: { ok: true, cardColor: '#1B2430' } });
+    await y.a.profile.setCardColor('#1b2430');
+    A.deep(y.calls[0][1], { p_card_color: '#1B2430' });
+  });
+
+  t('Stage 4B.3: profile.setCardColor — 잘못된 값은 RPC 없이 invalid_input', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_card_color: { ok: true } });
+    var bad = ['#12345', '#1234567', 'red', 'rgb(0,0,0)', '', null, 'javascript:alert(1)'];
+    for (var i = 0; i < bad.length; i++) {
+      var e = await A.rejects(x.a.profile.setCardColor(bad[i]));
+      A.eq(e.name, 'Tc3Error');
+      A.eq(e.code, 'invalid_input');
+    }
+    A.eq(x.calls.length, 0);
+  });
+
+  t('Stage 4B.3: profile.save — card.cardColor 도 같은 규칙으로 검증·정규화', async function (A, S) {
+    var x = mk(S, { tastecard_v3_save_profile_card: { ok: true, version: 2 } });
+    await x.a.profile.save({ nameKo: '가상', cardColor: '#1b2430' }, { expectedVersion: 1 });
+    A.eq(x.calls[0][1].p_card.cardColor, '#1B2430');
+    var y = mk(S, { tastecard_v3_save_profile_card: { ok: true, version: 2 } });
+    var e = await A.rejects(y.a.profile.save({ nameKo: '가상', cardColor: '#12' }, { expectedVersion: 1 }));
+    A.eq(e.code, 'invalid_input');
+    A.eq(y.calls.length, 0);
+  });
+
+  t('Stage 4B.3: profile.get — 서버 명함 컬러를 cardColor 로 넘긴다(없으면 null)', async function (A, S) {
+    var x = mk(S, { tastecard_v3_get_my_profile: { ok: true, exists: true, userId: 'u1', card: { nameKo: '가상', cardColor: '#264B3E' } } });
+    var p = await x.a.profile.get();
+    A.eq(p.cardColor, '#264B3E');
+    var y = mk(S, { tastecard_v3_get_my_profile: { ok: true, exists: true, userId: 'u1', card: { nameKo: '가상', theme: 'ivory' } } });
+    var q = await y.a.profile.get();
+    A.eq(q.cardColor, null);
+  });
+
+  t('Stage 4B.3: gatherings.setRoomCardColor — 검증 뒤 RPC 를 부른다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_room_card_color: { ok: true, roomCardColor: 'Sage' } });
+    var out = await x.a.gatherings.setRoomCardColor('g1', 'sage');
+    A.eq(x.calls[0][0], 'tastecard_v3_set_room_card_color');
+    A.deep(x.calls[0][1], { p_gathering: 'g1', p_room_card_color: 'Sage' });
+    A.eq(out.roomCardColor, 'Sage');
+    var e = await A.rejects(x.a.gatherings.setRoomCardColor('g1', '#12345'));
+    A.eq(e.code, 'invalid_input');
+    A.eq(x.calls.length, 1);
+  });
+
+  t('Stage 4B.3: gatherings.list — 서버 DTO 의 roomCardColor 를 그대로 넘긴다', async function (A, S) {
+    var x = mk(S, { tastecard_v3_list_gatherings: { items: [{ id: 'g1', slug: 'room-1', title: '가상 모임', memberCount: 2, roomCardColor: 'Burgundy' }], nextCursor: null, total: 1 } });
+    var r = await x.a.gatherings.list({ limit: 20 });
+    A.eq(r.items[0].roomCardColor, 'Burgundy');
+  });
+
   return { cases: CASES, makeRpc: makeRpc };
 });
