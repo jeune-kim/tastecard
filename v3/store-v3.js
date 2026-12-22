@@ -190,7 +190,9 @@
     function unwrap(data, name) {
       if (data && data.ok === false && data.hint) {
         var extra = { details: data, raw: name + ':' + data.hint };
-        if (data.hint === 'version_conflict') extra.details = { serverCard: data.serverCard, serverVersion: data.serverVersion };
+        if (data.hint === 'version_conflict') extra.details = {
+          serverCard: data.serverCard, serverVersion: data.serverVersion, serverCardColor: data.serverCardColor
+        };
         throw tc3Error(data.hint, data.hint, extra);
       }
       return data;
@@ -282,8 +284,10 @@
       save: function (card, opt) {
         var o = opt || {};
         var c = card || {};
-        // Stage 4B.3 — card.cardColor 가 있으면 어댑터에서도 6자리 HEX/프리셋만 통과시킵니다.
-        if (c.cardColor !== undefined && c.cardColor !== null && c.cardColor !== '') {
+        // Stage 4B.3 (P1-2) — card.cardColor 가 있으면(빈 문자열 포함) 어댑터에서도 6자리 HEX/프리셋만 통과.
+        //   · undefined / null → "변경 없음"(SQL 과 같은 규칙)
+        //   · '' · 숫자 · 잘못된 문자열 → invalid_input (setCardColor 와 같은 검증)
+        if (c.cardColor !== undefined && c.cardColor !== null) {
           var norm = normalizeCardColor(c.cardColor);
           if (!norm) return Promise.reject(invalidCardColor());
           c = Object.assign({}, c, { cardColor: norm });
@@ -293,14 +297,26 @@
           p_expected_version: typeof o.expectedVersion === 'number' ? o.expectedVersion : 0,
           p_adult_confirmed: bool(o.adultConfirmed),
           p_handle: o.handle || null
-        }).then(function (d) { return unwrap(d, 'save_profile_card'); });
+        }).then(function (d) {
+          var out = unwrap(d, 'save_profile_card');
+          if (out && out.ok !== false) {
+            var cc = out.cardColor != null ? out.cardColor : (out.card && out.card.cardColor);
+            if (cc != null) out.cardColor = cc;
+          }
+          return out;
+        });
       },
-      /** Stage 4B.3 — 개인 명함 컬러. 서버 RPC 는 마이그레이션 초안의 tastecard_v3_set_card_color. */
-      setCardColor: function (color) {
+      /** Stage 4B.3 — 개인 명함 컬러. 서버 RPC 는 마이그레이션 초안의 tastecard_v3_set_card_color.
+       *  · opt.expectedVersion(있으면) 로 낙관적 동시성을 확인합니다(성공 시 version +1, save 와 같은 DTO).
+       *  · 검증 규칙은 profile.save 의 cardColor 와 같습니다(normalizeCardColor · invalid_input). */
+      setCardColor: function (color, opt) {
+        var o = opt || {};
         var norm = normalizeCardColor(color);
         if (!norm) return Promise.reject(invalidCardColor());
-        return call('tastecard_v3_set_card_color', { p_card_color: norm })
-          .then(function (d) { return unwrap(d, 'set_card_color'); });
+        return call('tastecard_v3_set_card_color', {
+          p_card_color: norm,
+          p_expected_version: typeof o.expectedVersion === 'number' ? o.expectedVersion : null
+        }).then(function (d) { return unwrap(d, 'set_card_color'); });
       },
       importLocal: function (card, opt) {
         var o = opt || {};
@@ -635,26 +651,51 @@
       // Archive — 팔로우가 끝난 사람의 마지막 기본 명함(보존 동의가 있을 때만)
       archive: archive,
 
-      // 모임 카드(내 사본) 읽기 — "모임 카드 → 내 명함" 제안용
+      // 모임 카드(내 사본) 읽기 — "모임 카드 → 내 명함" 제안용 · 참석자별 모임 명함 컬러(개정)
       gatherings: {
         myCard: function (gatheringId) {
-          return call('tastecard_v3_get_my_gathering_card', { p_gathering: gatheringId }).then(function (d) { return d || {}; });
+          return call('tastecard_v3_get_my_gathering_card', { p_gathering: gatheringId }).then(function (d) {
+            var o = d || {};
+            if (o.exists !== false) {
+              var cc = o.cardColor != null ? o.cardColor : (o.card && o.card.cardColor);
+              o.cardColor = cc != null ? cc : null;
+              o.version = typeof o.version === 'number' ? o.version : (typeof o.cardColorVersion === 'number' ? o.cardColorVersion : null);
+              if (o.card && o.card.cardColor == null && o.cardColor != null) {
+                o.card = Object.assign({}, o.card, { cardColor: o.cardColor });
+              }
+            }
+            return o;
+          });
         },
         list: function (q) {
           var o = q || {};
           return call('tastecard_v3_list_gatherings', {
             p_cursor: o.cursor || 0,
             p_limit: o.limit || 20
-          }).then(function (d) { return page(d); });
+          }).then(function (d) {
+            var out = page(d);
+            out.items = (out.items || []).map(function (it) {
+              return Object.assign({}, it, {
+                myCardColor: it.myCardColor !== undefined ? it.myCardColor : null,
+                myCardColorVersion: typeof it.myCardColorVersion === 'number' ? it.myCardColorVersion : null
+              });
+            });
+            return out;
+          });
         },
-        /** Stage 4B.3 — 모임 명함 컬러(모임 생성자만). 개인 명함 컬러와 별도 저장입니다. */
-        setRoomCardColor: function (gatheringId, color) {
+        /** Stage 4B.3 (개정, P0-01) — 내 모임 명함 컬러(이 모임의 '내 카드'만).
+         *  · 호스트·참석자 모두 자기 것만 바꿉니다. 다른 참석자의 색을 바꾸는 인자는 없습니다.
+         *  · RPC tastecard_v3_set_my_gathering_card_color(p_gathering, p_card_color, p_expected_version).
+         *  · 익명 게스트도 자기 카드면 호출할 수 있습니다(서버는 authenticated + require_uid). */
+        setMyCardColor: function (gatheringId, color, opt) {
+          var o = opt || {};
           var norm = normalizeCardColor(color);
           if (!norm) return Promise.reject(invalidCardColor());
-          return call('tastecard_v3_set_room_card_color', {
+          return call('tastecard_v3_set_my_gathering_card_color', {
             p_gathering: gatheringId,
-            p_room_card_color: norm
-          }).then(function (d) { return unwrap(d, 'set_room_card_color'); });
+            p_card_color: norm,
+            p_expected_version: typeof o.expectedVersion === 'number' ? o.expectedVersion : null
+          }).then(function (d) { return unwrap(d, 'set_my_gathering_card_color'); });
         }
       },
 

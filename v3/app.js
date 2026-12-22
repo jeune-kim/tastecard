@@ -56,6 +56,9 @@
     var seed = options.seed || SEED;
     var gatherings = options.gatherings || GATHERINGS;
     var db = options.db || MemoryAdapter.create(seed, { gatherings: JSON.parse(JSON.stringify(gatherings)) });
+    // P1-4: localStorage 카드 컬러 캐시 복원은 검수용 목업(__mock === true)에서만 합니다.
+    //       실제 서버 어댑터가 주입되면 카드 컬러는 서버 DTO 에서만 읽습니다.
+    var isMock = !!(db && db.__mock === true);
 
     var $actor = doc.getElementById('actor');
     var $top = doc.getElementById('top');
@@ -117,33 +120,41 @@
       editCard: function () { toast('명함 내용 수정은 기존 편집 화면 연결 단계에서 제공됩니다.'); },
       shareCard: function () { return show('share', {}); },
       accountSettings: function () { toast('계정 설정은 실제 인증 연결(Stage 5)에서 제공됩니다.'); },
-      flags: { v3Enabled: true, schemaExpect: '3.0-stage4b3-draft', gatheringBlockPolicy: 'hide_cards', auth: null, notify: null },
+      flags: { v3Enabled: true, schemaExpect: '3.0-stage4b3-draft', gatheringBlockPolicy: 'hide_cards',
+               cardColorSource: isMock ? 'mock-local-cache' : 'server', auth: null, notify: null },
       version: '4B.3',
       session: function () { var u = currentUser(); return { userId: u.userId, isPermanent: u.isPermanent, handle: u.handle }; },
       currentRoute: function () { return { name: state.mode, params: state.params }; }
     };
 
-    /* ---------- localStorage 설정 복원(새로고침·재접속) ---------- */
+    /* ---------- localStorage 설정 복원(목업 전용 · 새로고침·재접속 데모) ----------
+       P1-4: 실제 서버 어댑터(비목업)에서는 카드 컬러를 localStorage 에서 덮어쓰지 않습니다.
+              서버 DTO 가 단일 출처입니다. 앱 테마(appTheme)만 항상 로컬(localStorage)입니다. */
     async function hydrate(userId) {
       var adapter = getAdapter(userId);
-      try {
-        var cached = Theme.getCachedCardColor(userId);
-        if (cached) {
-          var prof = await adapter.profile.get();
-          var cur = V.CardView.colorOf(prof).value;
-          if (cur !== cached) await adapter.profile.setCardColor(cached);
-        }
-      } catch (e) { /* ignore */ }
-      try {
-        var list = await adapter.gatherings.list({ limit: 50 });
-        for (var i = 0; i < list.items.length; i++) {
-          var g = list.items[i];
-          var cachedRoom = Theme.getCachedRoomCardColor(g.id || g.slug);
-          if (cachedRoom && g.roomCardColor !== cachedRoom && g.role === 'host') {
-            try { await adapter.demoRoom.setRoomCardColor(g.slug, cachedRoom); } catch (e2) { /* ignore */ }
+      if (isMock) {
+        try {
+          var cached = Theme.getCachedCardColor(userId);
+          if (cached) {
+            var prof = await adapter.profile.get();
+            var cur = V.CardView.colorOf(prof).value;
+            if (cur !== cached) await adapter.profile.setCardColor(cached, { expectedVersion: prof.version });
           }
-        }
-      } catch (e3) { /* ignore */ }
+        } catch (e) { /* ignore */ }
+        try {
+          var list = await adapter.gatherings.list({ limit: 50 });
+          for (var i = 0; i < list.items.length; i++) {
+            var g = list.items[i];
+            var cachedRoom = Theme.getCachedRoomCardColor(userId, g.id || g.slug);
+            if (cachedRoom && g.myCardColor !== cachedRoom && adapter.demoRoom && typeof adapter.demoRoom.setMyCardColor === 'function') {
+              try {
+                await adapter.demoRoom.setMyCardColor(g.slug, cachedRoom,
+                  { expectedVersion: typeof g.myCardColorVersion === 'number' ? g.myCardColorVersion : null });
+              } catch (e2) { /* ignore */ }
+            }
+          }
+        } catch (e3) { /* ignore */ }
+      }
       Theme.applyAppTheme(Theme.getAppTheme(userId));
     }
 
@@ -197,6 +208,42 @@
           if (isRoom) show('room', { slug: t.slug }); else show('search', {});
         });
         try {
+          if (isRoom && t.userId === viewer.userId) {
+            // 모임 참석자 명함 상세 — 자기 카드면 자기 모임 명함 색을 여기서도 바꿀 수 있습니다.
+            var selfCards = await adapter.demoRoom.cards(t.slug);
+            if (e !== state.generation) return;
+            var selfVisible = selfCards.find(function (c) { return c.userId === t.userId; });
+            if (!selfVisible) throw new Error('not_found');
+            var selfEl = V.CardView.render($root, selfVisible);
+            selfEl.setAttribute('data-person-card', 'true');
+            selfEl.setAttribute('data-room-card', 'true');
+            selfEl.setAttribute('data-room-color', V.CardView.colorOf(selfVisible).value);
+            var selfNote = doc.createElement('p');
+            selfNote.className = 'muted';
+            selfNote.textContent = '내 모임 명함 색은 이 모임에서의 내 카드에만 적용됩니다. 개인 명함 색과는 별도입니다.';
+            $root.appendChild(selfNote);
+            V.RoomView.renderMyColorEditor($root, {
+              card: selfVisible,
+              onSet: async function (norm) {
+                var expected = typeof selfVisible.cardColorVersion === 'number' ? selfVisible.cardColorVersion : null;
+                await adapter.demoRoom.setMyCardColor(t.slug, norm, { expectedVersion: expected });
+                if (isMock) {
+                  var gl = await adapter.gatherings.list({ limit: 50 });
+                  var gi = gl.items.find(function (x) { return x.slug === t.slug; });
+                  Theme.setCachedRoomCardColor(viewer.userId, gi ? (gi.id || gi.slug) : t.slug, norm);
+                }
+                if (e === state.generation) {
+                  toast('내 모임 명함 색을 ' + norm + '로 저장했습니다.', 'ok');
+                  await show('roomPerson', { slug: t.slug, userId: t.userId });
+                }
+              },
+              onVersionConflict: async function () {
+                if (e === state.generation) { toast('다른 곳에서 먼저 바뀌었습니다. 새 정보로 다시 불러왔습니다.', 'error'); await show('roomPerson', { slug: t.slug, userId: t.userId }); }
+              },
+              onError: function () { if (e === state.generation) toast('처리하지 못했습니다.', 'error'); }
+            });
+            return;
+          }
           var person = await adapter.people.get(t.userId);
           if (e !== state.generation) return;
           var visible = person, sourceId = null;
@@ -213,6 +260,13 @@
           if (isRoom || person.view === 'following') {
             var c = V.CardView.render($root, visible);
             c.setAttribute('data-person-card', 'true');
+            if (isRoom) {
+              c.setAttribute('data-room-card', 'true');
+              var otherNote = doc.createElement('p');
+              otherNote.className = 'muted';
+              otherNote.textContent = '다른 참석자의 모임 명함 색은 그 사람만 바꿀 수 있습니다. 모임 명함 색은 각자 자신의 모임 명함에서만 바꿉니다.';
+              $root.appendChild(otherNote);
+            }
             V.Relationship.mount(c, person, host, { sourceGatheringId: sourceId });
           } else {
             var heading = doc.createElement('h1');

@@ -2,16 +2,21 @@
    TasteCard v3 — 검수용 메모리 어댑터 (v3/mock/memory-adapter.js)
    ------------------------------------------------------------
    Stage 4A.7 프리뷰의 MemoryAdapter 를 그대로 옮기고 Stage 4B.3 의
-   명함 컬러(cardColor) · 모임 명함 컬러(roomCardColor) · Archive 색 스냅샷을
+   명함 컬러(cardColor) · 참석자별 모임 명함 컬러(모임 카드 행의 card_color) · Archive 색 스냅샷을
    같은 규칙으로 확장한 가상 데이터 전용 어댑터입니다(서버 없음 · 외부 요청 0).
    실제 서버 어댑터는 v3/store-v3.js 이며 메서드 이름·DTO 는 같습니다.
 
-   Stage 4B.3 규칙
+   Stage 4B.3 규칙 (짚희 리뷰 P0-01 · P0-02 · P1 반영 개정)
      · cardColor: 9개 프리셋 이름 또는 대문자 #RRGGBB 만 허용. 그 밖은 invalid_input.
      · 값이 없는 프로필은 레거시 card.theme('ivory'|'obsidian')로, 그것도 없으면 Ivory.
-     · roomCardColor: 모임 생성 시 만든 사람의 현재 명함 컬러를 초기값으로 복사(스냅샷).
-       그 뒤 개인 명함 컬러를 바꿔도 모임 명함 컬러는 바뀌지 않음(독립 저장).
-     · Archive: 팔로우 종료 시점의 명함(card + cardColor)을 복사 보존. 이후 개인 색 변경과 무관.
+     · 모임 명함 컬러는 참석자 각자의 모임 명함 기록(g.cards[memberId])에 저장합니다.
+       호스트/일반 참석자 모두 자기 모임 카드를 처음 만들 때 자기 개인 컬러를 상속하고,
+       이후 개인 컬러·다른 모임의 모임 컬러와 서로 100% 독립입니다.
+       누구도(호스트 포함) 다른 참석자의 모임 명함 색을 바꿀 수 없습니다 — demoRoom.setMyCardColor 는
+       호출자(id) 자신의 기록만 바꿉니다(서버 RPC tastecard_v3_set_my_gathering_card_color 와 같은 규칙).
+     · 낙관적 동시성: 개인/모임 명함 컬러 편집은 version 을 확인하고 +1 합니다(오래된 버전 → version_conflict).
+     · Archive: 보존 시점의 명함(card.cardColor)을 단일 출처로 보존. 보존(preserved)만 값·색을 가지며
+       동의 철회/명함 삭제/차단이면 card 와 cardColor 가 함께 NULL(또는 행 삭제)됩니다.
      · 앱 테마(appTheme)는 여기 저장하지 않음 — 내 화면 전용(localStorage · Theme 모듈).
    ============================================================ */
 (function (global, factory) {
@@ -30,8 +35,10 @@
 
   function clone(x) { return JSON.parse(JSON.stringify(x)); }
 
-  function err(code) {
-    return Object.assign(new Error(code), { name: 'Tc3Error', code: code, retryable: false });
+  function err(code, details) {
+    var e = Object.assign(new Error(code), { name: 'Tc3Error', code: code, retryable: false });
+    if (details) e.details = details;
+    return e;
   }
 
   function presetName(value) {
@@ -79,7 +86,11 @@
     var requestDays = opts.requestDays == null ? 30 : opts.requestDays;
     var historyDays = opts.historyDays == null ? 90 : opts.historyDays;
 
-    var users = new Map((seed || []).map(function (x) { return [x.userId, clone(x)]; }));
+    var users = new Map((seed || []).map(function (x) {
+      var u = clone(x);
+      if (typeof u.version !== 'number') u.version = 1;
+      return [x.userId, u];
+    }));
     var requests = new Map();
     var follows = new Map();    // key(from,to) -> {contact, allergy, since}
     var blocks = new Set();
@@ -91,14 +102,17 @@
     var listeners = new Set();
     var seq = 0;
 
-    // 모임 명함 컬러는 모임 생성 시점에 고정(초기값 스냅샷) — 시드 모임도 같게.
+    // 참석자별 모임 명함 기록 — 모임을 만들/참여할 때 각자 개인 컬러를 상속해 초기화(시드 모임도 같게).
+    //   g.cards[memberId] = { cardColor, version, updatedAt }  ·  모임 공용 roomCardColor 는 없습니다.
     gatherings.forEach(function (g) {
-      if (!g.roomCardColor) {
-        var host = users.get(g.host);
-        g.roomCardColor = host ? currentColorValue(host.card) : DEFAULT_CARD_COLOR;
-      } else {
-        g.roomCardColor = normalizeColor(g.roomCardColor) || DEFAULT_CARD_COLOR;
-      }
+      var recs = {};
+      (g.members || []).forEach(function (m) {
+        var u = users.get(m);
+        var inherited = u ? currentColorValue(u.card) : DEFAULT_CARD_COLOR;
+        recs[m] = { cardColor: inherited, version: 1, updatedAt: null };
+      });
+      g.cards = recs;
+      delete g.roomCardColor;
     });
 
     function stamp() { return new Date(now()).toISOString(); }
@@ -238,10 +252,9 @@
         if (archive && follows.has(k) && target.archiveConsent === true && !denied(a, b)) {
           var snapCard = basic(b).card;
           var snapValue = currentColorValue(target.card);
-          snapCard.cardColor = snapValue; // 색 스냅샷 고정
+          snapCard.cardColor = snapValue; // 색 스냅샷 고정 — card jsonb 안 cardColor 하나만(단일 출처)
           archives.set(k, Object.assign(basic(b), {
             card: snapCard,
-            cardColor: snapValue,
             updatedAt: target.updatedAt || null,
             archivedAt: stamp(),
             view: 'archived'
@@ -284,16 +297,74 @@
             }
           }),
 
-          /** Stage 4B.3 — 개인 명함 컬러. 프리셋 이름 또는 #RRGGBB 만 허용. */
-          setCardColor: run(function (color) {
+          /** Stage 4B.3 — 개인 명함 컬러. 프리셋 이름 또는 #RRGGBB 만 허용 · 낙관적 동시성(version).
+           *  서버 RPC(tastecard_v3_set_card_color)와 같은 규칙: 성공 시 version +1, 같은 DTO. */
+          setCardColor: run(function (color, opts) {
             guard();
             var norm = normalizeColor(color);
             if (!norm) throw err('invalid_input');
             var u = users.get(id);
+            var expected = opts && typeof opts.expectedVersion === 'number' ? opts.expectedVersion : null;
+            if (expected !== null && expected !== u.version) {
+              throw err('version_conflict', { serverVersion: u.version, serverCardColor: currentColorValue(u.card) });
+            }
             u.card = u.card || {};
             u.card.cardColor = norm;
+            u.version = u.version + 1;
             u.updatedAt = stamp();
-            return { ok: true, cardColor: norm };
+            return {
+              ok: true, created: false, userId: id, handle: u.handle || null, version: u.version,
+              updatedAt: u.updatedAt, cardColor: norm, card: clone(u.card),
+              displayName: { ko: u.card.nameKo || '', en: u.card.nameEn || '' }
+            };
+          }),
+
+          /** 로컬 검수용 — 서버 tastecard_v3_delete_my_profile 과 같은 파기 규칙.
+           *  · 내 스냅샷을 보관한 Archive → card=null · cardStatus='purged' (색 포함 파기)
+           *  · 내가 보관한 Archive·개인 기록·관계 정리 */
+          deleteAll: run(function (confirm) {
+            guard();
+            if (confirm !== true) throw err('confirm_required');
+            var uid = id;
+            Array.from(archives.keys()).forEach(function (k) {
+              var pr = JSON.parse(k);
+              if (pr[1] === uid) {
+                var old = archives.get(k);
+                archives.delete(k);
+                tombstones.set(k, { userId: uid, handle: null, displayName: null, card: null,
+                  cardStatus: 'purged', archivedAt: old.archivedAt, lastUpdatedAt: null });
+              }
+            });
+            Array.from(archives.keys()).forEach(function (k) { if (JSON.parse(k)[0] === uid) archives.delete(k); });
+            // 내가 보관한 사본(owner=uid)만 정리하고, 위에서 만든 '내 명함이 파기됐다'는 tombstone(subject=uid)은 남깁니다.
+            Array.from(tombstones.keys()).forEach(function (k) {
+              var pr = JSON.parse(k);
+              if (pr[0] === uid) tombstones.delete(k);
+            });
+            Array.from(follows.keys()).forEach(function (k) {
+              var pr = JSON.parse(k); if (pr[0] === uid || pr[1] === uid) follows.delete(k);
+            });
+            Array.from(requests.values()).forEach(function (r) {
+              if (r.from === uid || r.to === uid) requests.delete(r.id);
+            });
+            Array.from(blocks).forEach(function (k) {
+              var pr = JSON.parse(k); if (pr[0] === uid || pr[1] === uid) blocks.delete(k);
+            });
+            Array.from(notes.keys()).forEach(function (k) {
+              var pr = JSON.parse(k); if (pr[0] === uid || pr[1] === uid) notes.delete(k);
+            });
+            Array.from(groups.values()).forEach(function (g) {
+              if (g.owner === uid) groups.delete(g.id); else g.members.delete(uid);
+            });
+            var u = users.get(uid);
+            u.card = { nameKo: '', nameEn: '', likes: [], avoids: [], notes: [], into: [], regions: [],
+              drinkPrefs: [], noAlcohol: false, role: '', theme: 'ivory' };
+            u.sensitive = {};
+            u.archiveConsent = false;
+            u.deleted = true;
+            u.version = u.version + 1;
+            u.updatedAt = stamp();
+            return { ok: true, deleted: true };
           }),
 
           setSensitive: run(function (p) {
@@ -590,7 +661,8 @@
             return {
               id: g.id, slug: g.slug || g.id, title: g.title || '가상 모임', date: g.date || null, description: g.description || '',
               status: g.active ? 'active' : 'closed', role: g.host === id ? 'host' : 'guest', memberCount: g.members.length,
-              roomCardColor: g.roomCardColor || DEFAULT_CARD_COLOR,
+              myCardColor: (g.cards && g.cards[id]) ? g.cards[id].cardColor : null,
+              myCardColorVersion: (g.cards && g.cards[id]) ? g.cards[id].version : null,
               createdAt: g.createdAt || null, expiresAt: g.expiresAt || null, lastActivityAt: g.lastActivityAt || null
             };
           });
@@ -613,42 +685,63 @@
           var g = gatherings.find(function (x) { return (x.slug || x.id) === slug && x.members.indexOf(id) >= 0; });
           if (!g) throw err('not_found');
           return g.members.filter(function (t) { return !denied(id, t); })
-            .map(function (t) { return Object.assign(basic(t), project(t, (g.disclosures && g.disclosures[t]) || {})); });
+            .map(function (t) {
+              var base = basic(t);
+              var rec = g.cards && g.cards[t];
+              if (rec) {
+                base.card = Object.assign({}, base.card, { cardColor: rec.cardColor });
+                base.cardColor = rec.cardColor;
+                base.cardColorVersion = rec.version;
+              }
+              return Object.assign(base, project(t, (g.disclosures && g.disclosures[t]) || {}));
+            });
         }),
-        /** 모임 생성 — roomCardColor 를 주지 않으면 만든 사람의 현재 명함 컬러를 복사(상속). */
+        /** 모임 생성 — 만든 사람의 '그 시점' 현재 개인 명함 컬러를 자기 모임 명함에 상속합니다. */
         create: run(function (input) {
           var src = typeof input === 'string' ? { title: input } : (input || {});
           var title = src.title, date = src.date == null ? null : src.date, description = src.description == null ? '' : src.description;
           if (typeof title !== 'string' || !title.trim() || title.length > 80 || typeof description !== 'string' || description.length > 300) throw err('invalid_input');
           if (date !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) throw err('invalid_input');
-          var roomCardColor;
-          if (src.roomCardColor != null) {
-            roomCardColor = normalizeColor(src.roomCardColor);
-            if (!roomCardColor) throw err('invalid_input');
-          } else {
-            roomCardColor = currentColorValue(users.get(id).card);
-          }
+          var myColor = currentColorValue(users.get(id).card);
           var slug;
           do { slug = 'demo-room-' + (++seq); } while (gatherings.some(function (g) { return (g.slug || g.id) === slug; }));
-          gatherings.push({ id: slug, slug: slug, title: title.trim(), date: date, description: description.trim(), active: true, members: [id], host: id, roomCardColor: roomCardColor });
-          return { slug: slug, roomCardColor: roomCardColor };
+          var myCard = { cardColor: myColor, version: 1, updatedAt: stamp() };
+          var cardsMap = {}; cardsMap[id] = myCard;
+          gatherings.push({ id: slug, slug: slug, title: title.trim(), date: date, description: description.trim(), active: true,
+            members: [id], host: id, cards: cardsMap });
+          return { slug: slug, myCardColor: myColor, version: 1 };
         }),
         join: run(function (slug) {
           var g = gatherings.find(function (x) { return (x.slug || x.id) === slug && x.active; });
           if (!g) throw err('not_found');
           if (g.members.indexOf(id) < 0) g.members.push(id);
-          return { slug: slug };
+          if (!g.cards) g.cards = {};
+          if (!g.cards[id]) {
+            // 참여자도 자기 개인 컬러를 자기 모임 명함에 상속(그 시점 값)
+            g.cards[id] = { cardColor: currentColorValue(users.get(id).card), version: 1, updatedAt: stamp() };
+          }
+          return { slug: slug, myCardColor: g.cards[id].cardColor, version: g.cards[id].version };
         }),
-        /** Stage 4B.3 — 모임 명함 컬러 변경(모임 생성자만). 개인 명함 컬러와 별도로 저장됩니다. */
-        setRoomCardColor: run(function (slug, color) {
-          var g = gatherings.find(function (x) { return (x.slug || x.id) === slug && x.members.indexOf(id) >= 0; });
-          if (!g) throw err('not_found');
-          if (g.host !== id) throw err('permission_denied');
+        /** Stage 4B.3 (개정) — '내 모임 명함' 컬러만 변경(호스트·참석자 모두 자기 것만).
+         *  · 다른 참석자(호스트 포함)의 기록은 건드리지 않습니다. */
+        setMyCardColor: run(function (slug, color, opts) {
           var norm = normalizeColor(color);
           if (!norm) throw err('invalid_input');
-          g.roomCardColor = norm;
+          var g = gatherings.find(function (x) { return (x.slug || x.id) === slug; });
+          if (!g) throw err('not_found');
+          if (g.members.indexOf(id) < 0) throw err('not_member');
+          if (g.active === false) throw err('gathering_closed');
+          var rec = g.cards && g.cards[id];
+          if (!rec) throw err('not_found');
+          var expected = opts && typeof opts.expectedVersion === 'number' ? opts.expectedVersion : null;
+          if (expected !== null && expected !== rec.version) {
+            throw err('version_conflict', { serverVersion: rec.version, serverCardColor: rec.cardColor });
+          }
+          rec.cardColor = norm;
+          rec.version = rec.version + 1;
+          rec.updatedAt = stamp();
           g.lastActivityAt = stamp();
-          return { ok: true, slug: g.slug || g.id, roomCardColor: norm };
+          return { ok: true, gatheringId: g.id, slug: g.slug || g.id, cardColor: norm, version: rec.version };
         })
       };
 
@@ -660,13 +753,13 @@
       };
 
       var wrapped = {
-        profile: ['setSearchable', 'setSensitive', 'setArchiveConsent', 'setCardColor'],
+        profile: ['setSearchable', 'setSensitive', 'setArchiveConsent', 'setCardColor', 'deleteAll'],
         archive: ['setConsent', 'remove'],
         requests: ['send', 'respond', 'cancel', 'setDisclosure'],
         following: ['remove'], followers: ['remove'], permissions: ['set'],
         blocks: ['add', 'remove', 'unblock'],
         privateRecords: ['remove', 'removeFromGroup'],
-        demoRoom: ['create', 'join', 'setRoomCardColor']
+        demoRoom: ['create', 'join', 'setMyCardColor']
       };
       Object.keys(wrapped).forEach(function (ns) {
         wrapped[ns].forEach(function (m) {
@@ -681,7 +774,7 @@
       return api;
     }
 
-    return { adapter: adapter };
+    return { adapter: adapter, __mock: true };
   }
 
   return { create: create, normalizeColor: normalizeColor, DEFAULT_CARD_COLOR: DEFAULT_CARD_COLOR, PRESETS: PRESETS };

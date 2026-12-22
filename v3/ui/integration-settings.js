@@ -49,9 +49,9 @@
             add(p, 'p', statusText + ' · ' + roleText + ' · ' + x.memberCount + '명');
             add(p, 'p', '날짜: ' + (x.date || '미정'));
             if (x.description) add(p, 'p', x.description);
-            if (x.roomCardColor) {
-              var color = V.Theme.resolveCardColor(x.roomCardColor);
-              var chip = add(p, 'span', '모임 명함 색 · ' + color.value);
+            if (x.myCardColor) {
+              var color = V.Theme.resolveCardColor(x.myCardColor);
+              var chip = add(p, 'span', '내 모임 명함 색 · ' + color.value);
               chip.className = 'mini-card';
               chip.setAttribute('data-room-color', color.value);
               chip.style.setProperty('--cb', color.bg);

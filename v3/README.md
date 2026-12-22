@@ -207,6 +207,7 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 11. ~~픽희: Stage 4A.2 — 모임 내 차단 정책(RLS 헬퍼 3개 차단 강제·`gatheringBlockPolicy='hide_cards'`) · 요청 이력 90일 확정·경계 검증 · 통계 역추론 분석~~ → **완료**(2026-12-18 · `v3/STAGE4A2-INTEGRATION.md`, SQL 327 · 동시성 55 · 어댑터 45)
 12. 짚희: Stage 4A.2 — 모임 내 차단 문구·통계 보호(k-익명성·분모 표기)·`gatheringBlockPolicy='hide_cards'` 반영 → `v3/STAGE4A2-INTEGRATION.md` §7 체크리스트
 13. ~~픽희: **Stage 4B.3 — 4A.7 기능 전수 보존 + 4B.3 디자인(A+D · Deep Teal) 통합**~~ → **완료**(2026-12-23 · `v3/docs/STAGE4B3-INTEGRATION.md` · UI 회귀 188 checks)
+13b. ~~픽희: **Stage 4B.3 짚희 P0·P1 수정**~~ → **완료**(2026-12-23 · 참석자별 모임 명함 색 소유권 · Archive 파기 정합성 · P1-1..9 · `v3/docs/STAGE5-PREPARATION.md` · `v3/docs/V3-CI-PLAN.md` · UI 213 · 어댑터 57 · 마이그레이션 PGlite 91 · 동시성 14)
 14. Stage 5: `migrations/v3.0/stage4b3_theme_color_draft.sql` 검토·적용(별도 테스트 환경) · 실 OTP·멀티유저 동기화·Realtime·실 RLS/서버 권한 검증
 15. iOS/iPadOS Safari 실기기 확인 → `v3/docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md`
 
@@ -216,15 +217,15 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 
 - 앱 진입점: **`v3/index.html`** (가상 데이터 전용 · 외부 요청 0 · CSP `script-src 'self'`)
 - 문서: [`v3/docs/STAGE4B3-INTEGRATION.md`](docs/STAGE4B3-INTEGRATION.md) · [`STAGE4B3-IOS-SAFARI-CHECKLIST.md`](docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md)
-- DB 초안(실행 금지): [`migrations/v3.0/stage4b3_theme_color_draft.sql`](../migrations/v3.0/stage4b3_theme_color_draft.sql) · [`stage4b3-impact-analysis.md`](../migrations/v3.0/stage4b3-impact-analysis.md)
+- DB 초안(실행 금지 · 개정 2): [`migrations/v3.0/stage4b3_theme_color_draft.sql`](../migrations/v3.0/stage4b3_theme_color_draft.sql) · 롤백 [`stage4b3_theme_color_rollback_draft.sql`](../migrations/v3.0/stage4b3_theme_color_rollback_draft.sql) · [`stage4b3-impact-analysis.md`](../migrations/v3.0/stage4b3-impact-analysis.md) · [`STAGE5-PREPARATION.md`](docs/STAGE5-PREPARATION.md) · [`V3-CI-PLAN.md`](docs/V3-CI-PLAN.md)
 - 파일: `v3/app.js` · `v3/boot.js` · `v3/theme.js` · `v3/share-png.js` · `v3/styles/v3-network.css` · `v3/logic/search-filter.js` · `v3/mock/memory-adapter.js` · `v3/ui/{card-view,request-flow,relationship,viewer-permissions,discovery-search,following-directory,archive-directory,integration-settings,navigation-shell,room-view,menu-config}.js`
 - 라우트: 4A.7 **18 라우트·19 화면 전부 보존** + Stage 4B.3 `theme`(명함 컬러) · `share`(공유 미리보기) = **20 라우트·21 화면**. 최상위 3탭(내 카드/내 모임/네트워크) 유지
 - 테마·컬러:
   - **앱 테마 8종**(Deep Teal 기본, Obsidian 포함)은 **설정(`settings`) 화면 안**에 배치. 사용자 자기 화면 전용(`localStorage` `tastecard.v3.appTheme.v1`) · 서버 전송 없음
   - **개인 명함 컬러 9종 + 자유 HEX**(`^#[0-9A-Fa-f]{6}$`, 대문자 정규화) · 라벨 `Custom (#RRGGBB)` · 프리셋 ✓ 해제. 저장: 프로필 `cardColor` + `localStorage` `tastecard.v3.cardColor.v1`
-  - **모임 명함 컬러**: 모임 생성 시 만든 사람 개인 컬러 상속 → 이후 독립 저장(`roomCardColor` · `localStorage` `tastecard.v3.roomCardColor.v1` · 주최자만 변경)
-  - **Archive 색 스냅샷**: 보존 시점 색 고정 · 동의 철회/미동의는 값 없음
+  - **모임 명함 컬러(개정)**: 참석자 각자의 모임 명함 행(`cards.card_color`)이 자기 색을 소유 — 호스트·참석자 모두 자기 카드 생성 시 개인 컬러 상속 → 이후 개인·다른 모임과 100% 독립 → **각자 자기 것만** 변경(호스트도 남의 색 불가 · 익명 게스트 가능). `myCardColor`/`myCardColorVersion` · `localStorage` `tastecard.v3.roomCardColor.v1` 은 모임×사용자 캐시(목업 전용)
+  - **Archive 색 스냅샷(개정)**: `card` jsonb 안 `cardColor` 단일 출처 · preserved 만 보유 · 동의 철회·명함 삭제·차단 시 card 와 색 함께 NULL/행 삭제(DB CHECK 강제)
   - 글자색 자동 대비(상대휘도 0.179 임계값) · 의미 색상 알레르기 `#8C2B1D` / 경고 `#B64A35` 고정
-- 어댑터 추가: `normalizeCardColor`·`CARD_COLOR_PRESETS`, `profile.setCardColor`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setRoomCardColor` (서버 RPC 는 초안의 `tastecard_v3_set_card_color`·`tastecard_v3_set_room_card_color`)
-- 테스트: `tests/v3/stage4b3_ui_browser.py` **188 checks** · `tests/v3/adapter_browser.py` **52** (45+7) · 기존 스위트 전부 통과 — 결과는 통합 리포트 §7
+- 어댑터 추가: `normalizeCardColor`·`CARD_COLOR_PRESETS`, `profile.setCardColor(color,{expectedVersion})`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setMyCardColor`·`myCardColor`/`myCardColorVersion` (서버 RPC 는 초안의 `tastecard_v3_set_card_color`·`tastecard_v3_set_my_gathering_card_color`). localStorage 캐시 복원은 목업 전용, 서버 DTO 우선
+- 테스트(개정 2): `tests/v3/stage4b3_ui_browser.py` **213** · `tests/v3/adapter_browser.py` **57**(45+12) · `tests/sql/run_v3_stage4b3_migration_tests.py` **91**(PGlite 초안 검증) · `tests/concurrency/run_v3_stage4b3_concurrency_tests.py` **14**(초안 동시성) · 기존 스위트 전부 통과 — 결과는 통합 리포트 §7
 - 정책: 기존 개인정보·접근제어 규칙 변경 없음. `v3/schema_v3.sql`·`supabase_schema.sql`·v2.4 파일·`config.js` 무변경.

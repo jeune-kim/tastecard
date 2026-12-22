@@ -147,6 +147,11 @@ def main():
         r.check("v2.4 + v3 스키마가 같은 DB 에 함께 적용된다", boot.get("ok") is True, json.dumps(boot, ensure_ascii=False)[:400])
         again = db.rerun()
         r.check("v3 스키마를 다시 실행해도 오류가 없다(멱등)", again.get("ok") is True, json.dumps(again, ensure_ascii=False)[:400])
+        # Stage 4B.3 (짚희 P0/P1 반영 개정) 초안을 같은 DB 에 적용한 상태로 v3 스키마 전체 회귀를 확인합니다.
+        draft_sql = page.evaluate("async (p) => await (await fetch(p)).text()", "/migrations/v3.0/stage4b3_theme_color_draft.sql")
+        draft_res = page.evaluate("(s) => window.TC.exec(s)", draft_sql)
+        r.check("Stage 4B.3 초안 SQL 이 v3 스키마 위에 오류 없이 적용된다", draft_res.get("ok") is True,
+                json.dumps(draft_res.get("error"), ensure_ascii=False)[:400])
         sv0 = db.q("select version, count(*)::int as n from public.tastecard_schema_versions group by version")
         vmap0 = {x["version"]: x["n"] for x in (sv0.get("rows") or [])}
         r.check("tastecard_schema_versions 에 3.0 행이 1개 기록된다(재실행에도 중복 없음)",

@@ -98,6 +98,11 @@ def main():
         again = db.rerun()
         r.check("v3 스키마 재실행(멱등)에도 오류가 없다", again.get("ok") is True,
                 json.dumps(again, ensure_ascii=False)[:400])
+        # Stage 4B.3 (짚희 P0/P1 반영 개정) 초안을 같은 DB 에 적용한 상태로 회귀를 확인합니다.
+        draft_sql = page.evaluate("async (p) => await (await fetch(p)).text()", "/migrations/v3.0/stage4b3_theme_color_draft.sql")
+        draft_res = page.evaluate("(s) => window.TC.exec(s)", draft_sql)
+        r.check("Stage 4B.3 초안 SQL 이 v3 스키마 위에 오류 없이 적용된다", draft_res.get("ok") is True,
+                json.dumps(draft_res.get("error"), ensure_ascii=False)[:400])
         row = db.one("select value from public.v3_settings where key = 'schema_version'")
         r.check("schema_version = 3.0-stage3", (row or {}).get("value") == "3.0-stage3", row)
 
@@ -1386,7 +1391,8 @@ def main():
         r.check("17 ★ 차단당한 쪽 B 의 모임 목록에도 남고 memberCount=3",
                 gi_b is not None and gi_b.get("memberCount") == 3 and gi_b.get("role") == "guest", gi_b)
         r.check("17 모임 목록 DTO 에 카드·연락처·알레르기·차단 표시 키가 없다(차단 사실 미노출)",
-                set((gi_a or {}).keys()) == {"id", "slug", "title", "status", "role", "memberCount", "createdAt", "expiresAt", "lastActivityAt"}
+                set((gi_a or {}).keys()) == {"id", "slug", "title", "status", "role", "memberCount", "createdAt", "expiresAt", "lastActivityAt",
+                                              "myCardColor", "myCardColorVersion"}
                 and "사게스트" not in json.dumps(gl_a, ensure_ascii=False)
                 and "blocked" not in (gi_a or {}) and "blocked" not in (gi_b or {}), list((gi_a or {}).keys()))
         as_user(db, G2)

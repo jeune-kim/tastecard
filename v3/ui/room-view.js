@@ -2,8 +2,9 @@
    TasteCard v3 — 모임방 · 모임 만들기/참여 (v3/ui/room-view.js)
    ------------------------------------------------------------
    · room: 초대 코드(읽기 전용)·복사, 참석자 명함 | 모임 취향 탭,
-     내 모임용 명함(roomCardColor · 모임 생성 시 내 명함 색 상속 · 이후 독립 저장),
-     모임 명함 색 (9종 + 자유 색 · 주최자만), 참석자/차단 표시, 공개 명함.
+     내 모임용 명함 — 참석자 각자의 모임 명함 기록(g.cards[userId])의 색.
+     호스트·참석자 모두 '자기' 모임 명함 색만 바꿀 수 있고(9종 + 자유 HEX),
+     다른 참석자(호스트 포함)의 색은 바꿀 수 없습니다. 참석자/차단 표시, 공개 명함.
    · 모임 취향: 공개 카드(차단 상대 제외)만으로 집계. 알레르기 패널은 의미 색상 고정
      (경고 왼쪽 테두리 #B64A35 · 알레르기 배지 #8C2B1D), '공개 예시 정보 기준' 표기.
    · roomForm: create(제목 ≤80 · 날짜 YYYY-MM-DD 또는 날짜 미정 · 설명 ≤300) / join(초대 코드).
@@ -49,7 +50,6 @@
         if (!room) { add(root, 'p', '찾을 수 없어요.'); return; }
         var cards = loaded[1], roster = loaded[2];
         var viewerId = o.viewer && o.viewer.userId;
-        var roomColor = V.Theme.resolveCardColor(room.roomCardColor);
 
         // ---- 머리 ----
         add(root, 'h1', room.title);
@@ -82,59 +82,33 @@
         });
 
         if (tab === 'attendees') {
-          // 내 모임용 명함 — 모임 명함 컬러
+          // 내 모임용 명함 — 이 모임에서의 '내' 모임 명함 색(참석자별 기록)
           add(root, 'div', '내 모임용 명함').className = 'subhead';
           var own = cards.find(function (c) { return c.userId === viewerId; });
           if (own) {
-            var ownCardDto = Object.assign({}, own, { cardColor: room.roomCardColor });
-            var ownCard = V.CardView.render(root, ownCardDto);
+            var ownColor = V.CardView.colorOf(own);
+            var ownCard = V.CardView.render(root, own);
             ownCard.setAttribute('data-room-card', 'true');
-            ownCard.setAttribute('data-room-color', roomColor.value);
+            ownCard.setAttribute('data-room-color', ownColor.value);
+            add(root, 'p', '모임을 만들거나 참여할 때 그 시점의 내 명함 색을 상속합니다. 이후에는 이 모임의 색으로 따로 저장됩니다.').className = 'muted';
+            add(root, 'p', '모임 명함 색은 각자 자신의 모임 명함에서만 바꿀 수 있습니다.').className = 'muted';
+            renderMyColorEditor(root, {
+              card: own,
+              onSet: async function (norm) {
+                var expected = typeof own.cardColorVersion === 'number' ? own.cardColorVersion : null;
+                await a.demoRoom.setMyCardColor(slug, norm, { expectedVersion: expected });
+                if (o.host && o.host.flags && o.host.flags.cardColorSource === 'mock-local-cache') {
+                  V.Theme.setCachedRoomCardColor(viewerId, room.id || slug, norm);
+                }
+                if (live()) { await refresh(); h.toast('내 모임 명함 색을 ' + norm + '로 저장했습니다.', 'ok'); }
+              },
+              onVersionConflict: async function () {
+                if (live()) { await refresh(); h.toast('다른 곳에서 먼저 바뀌었습니다. 새 정보로 다시 불러왔습니다.', 'error'); }
+              },
+              onError: function () { h.toast('처리하지 못했습니다.', 'error'); }
+            });
           } else {
             add(root, 'p', '내 모임 카드가 없습니다.');
-          }
-          add(root, 'p', '모임 생성 시 내 명함 색을 상속하며, 이후에는 이 모임의 색으로 따로 저장됩니다.').className = 'muted';
-          var colorLabel = add(root, 'p', roomColor.custom ? ('모임 명함 색: Custom (' + roomColor.value + ')') : ('모임 명함 색: ' + roomColor.value));
-          colorLabel.className = 'color-current';
-          colorLabel.setAttribute('data-current-room-color', roomColor.value);
-
-          if (room.role === 'host') {
-            var sw = add(root, 'div', null);
-            sw.className = 'swatches';
-            sw.setAttribute('role', 'group');
-            sw.setAttribute('aria-label', '모임 명함 색');
-            V.Theme.CARD_COLORS.forEach(function (t) {
-              var b = add(sw, 'button', t.name === roomColor.value ? '✓' : '');
-              b.type = 'button';
-              b.className = 'swatch' + (t.name === roomColor.value ? ' is-active' : '');
-              b.setAttribute('data-action', 'room-color');
-              b.setAttribute('data-value', t.name);
-              b.setAttribute('aria-label', '모임 ' + t.name);
-              b.setAttribute('aria-pressed', String(t.name === roomColor.value));
-              b.style.background = t.bg;
-              b.style.color = t.ink;
-              b.onclick = function () { setRoomColor(t.name); };
-            });
-            var picker = add(sw, 'input', null);
-            picker.type = 'color';
-            picker.setAttribute('aria-label', '모임 명함 자유 색상');
-            picker.id = 'roomCustomColor';
-            picker.value = (roomColor.bg || '#FFFDF8').toLowerCase();
-            picker.onchange = function () { setRoomColor(picker.value); };
-          } else {
-            add(root, 'p', '모임 명함 색은 주최자만 바꿀 수 있습니다.').className = 'muted';
-          }
-
-          async function setRoomColor(value) {
-            if (!V.Theme.isValidCardColor(value)) { h.toast('올바른 6자리 HEX 색상(#RRGGBB)을 입력해 주세요.', 'error'); return; }
-            var norm = V.Theme.normalizeCardColor(value);
-            try {
-              await a.demoRoom.setRoomCardColor(slug, norm);
-              V.Theme.setCachedRoomCardColor(room.id || slug, norm);
-              if (live()) { await refresh(); h.toast('모임 명함 색을 ' + norm + '로 저장했습니다.', 'ok'); }
-            } catch (err) {
-              h.toast('처리하지 못했습니다.', 'error');
-            }
           }
 
           add(root, 'h2', '참석자');
@@ -232,6 +206,81 @@
     };
   }
 
+  /**
+   * 내 모임 명함 색 편집기(공용) — 프리셋 9종 + 자유 HEX(#RRGGBB) + Custom 라벨 + 프리셋 ✓ 해제.
+   * opts: { card, onSet(norm), onVersionConflict(err), onError(err) }
+   */
+  function renderMyColorEditor(parent, opts) {
+    opts = opts || {};
+    var doc = global.document;
+    var V = global.TasteCardV3;
+    var add = function (p, t, s) { var n = doc.createElement(t); if (s != null) n.textContent = s; p.appendChild(n); return n; };
+    var current = V.CardView.colorOf(opts.card || {});
+    var label = add(parent, 'p', current.custom ? ('내 모임 명함 색: Custom (' + current.value + ')') : ('내 모임 명함 색: ' + current.value));
+    label.className = 'color-current';
+    label.setAttribute('data-current-room-color', current.value);
+    label.setAttribute('aria-live', 'polite');
+
+    var errText = add(parent, 'p', '');
+    errText.className = 'error-text';
+    errText.setAttribute('role', 'alert');
+    errText.id = 'roomCustomHexError';
+    function showError(msg) { errText.textContent = msg || ''; }
+
+    function apply(value) {
+      if (!V.Theme.isValidCardColor(value)) {
+        showError('올바른 6자리 HEX 색상(#RRGGBB)을 입력해 주세요.');
+        return;
+      }
+      showError('');
+      var norm = V.Theme.normalizeCardColor(value);
+      Promise.resolve().then(function () { return opts.onSet && opts.onSet(norm); }).catch(function (err) {
+        if (err && err.code === 'version_conflict') { if (opts.onVersionConflict) opts.onVersionConflict(err); }
+        else if (opts.onError) opts.onError(err);
+      });
+    }
+
+    var sw = add(parent, 'div', null);
+    sw.className = 'swatches';
+    sw.setAttribute('role', 'group');
+    sw.setAttribute('aria-label', '내 모임 명함 색');
+    V.Theme.CARD_COLORS.forEach(function (t) {
+      var b = add(sw, 'button', t.name === current.value ? '✓' : '');
+      b.type = 'button';
+      b.className = 'swatch' + (t.name === current.value ? ' is-active' : '');
+      b.setAttribute('data-action', 'my-room-color');
+      b.setAttribute('data-value', t.name);
+      b.setAttribute('aria-label', '내 모임 ' + t.name);
+      b.setAttribute('aria-pressed', String(t.name === current.value));
+      b.style.background = t.bg;
+      b.style.color = t.ink;
+      b.onclick = function () { apply(t.name); };
+    });
+
+    var customRow = add(parent, 'div', null);
+    customRow.className = 'hex-row';
+    var pickerLabel = add(customRow, 'label', '직접 고르기');
+    pickerLabel.className = 'inline';
+    var picker = add(pickerLabel, 'input', null);
+    picker.type = 'color';
+    picker.id = 'roomCustomColor';
+    picker.setAttribute('aria-label', '내 모임 명함 자유 색상');
+    picker.value = (current.bg || '#FFFDF8').toLowerCase();
+    picker.onchange = function () { apply(picker.value); };
+
+    var hexInput = add(customRow, 'input', null);
+    hexInput.type = 'text';
+    hexInput.id = 'roomCustomHex';
+    hexInput.setAttribute('aria-label', '모임 명함 HEX 코드');
+    hexInput.setAttribute('placeholder', '#RRGGBB');
+    var applyBtn = V.RequestFlow.button(customRow, 'HEX 적용', function () {
+      apply(String(hexInput.value || '').trim());
+    });
+    applyBtn.id = 'roomCustomHexApply';
+
+    return { label: label, showError: showError };
+  }
+
   function mountForm(root, o) {
     var doc = global.document;
     var V = global.TasteCardV3;
@@ -326,5 +375,5 @@
     return { refresh: function () {}, destroy: function () { root.replaceChildren(); } };
   }
 
-  return { mountRoom: mountRoom, mountForm: mountForm };
+  return { mountRoom: mountRoom, mountForm: mountForm, renderMyColorEditor: renderMyColorEditor };
 });

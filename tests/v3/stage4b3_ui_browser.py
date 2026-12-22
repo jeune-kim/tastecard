@@ -924,6 +924,10 @@ def sec_h(browser):
           "민감 정보 제외 · 실제 외부 전송 없음" in st and "ALLERGY" not in st and "CONTACT" not in st and "가상 알레르기 A" not in st and "demo-a@example.invalid" not in st,
           st[:200])
     check("H2 공유 미리보기 영역에 data-sensitive-excluded=true", pg.locator("#root [data-share-preview]").get_attribute("data-sensitive-excluded") == "true")
+    notice = pg.locator("#root [data-share-free-text-notice]")
+    ntext = notice.inner_text() if notice.count() else ""
+    check("H2b 공유 미리보기 자유 입력란 민감정보 주의 문구 (Dining Note·Likes·Avoid 등)",
+          notice.count() == 1 and "자유 입력" in ntext and "민감" in ntext and "Dining Note" in ntext, ntext)
 
     # 모임 공개 명함: 연락처·알레르기 상태 표시 (a 는 g1 에서 allergy 공개 true → 항목, b 는 none → '없음 (본인 확인)', contact 미공개)
     c.show("room", {"slug": "demo-room-1"})
@@ -1007,18 +1011,22 @@ def sec_i(browser):
 # J. 모임 (생성/참여/상속·독립/취향)
 # ============================================================
 def sec_j(browser):
-    section("J. 모임 생성·참여 · 모임 명함 색 상속/독립 · 초대 코드 · 취향")
+    section("J. 모임 생성·참여 · 참석자별 모임 명함 색(호스트·참석자 독립) · 초대 코드 · 취향")
     c = Ctx(browser)
     pg = c.page
 
-    # a 의 명함 색을 Burgundy 로
+    # a 의 개인 명함 색을 Burgundy 로 (시드 모임 g1 의 a 모임 카드는 시드 시점 Ivory 로 고정)
     c.show("theme")
     pg.locator('#root [data-action="card-color"][data-value="Burgundy"]').click()
     pg.wait_for_timeout(120)
 
     c.show("gatherings")
-    pg.wait_for_timeout(120)
-    check("J1 내 모임 목록: 시드 모임(와인 모임 · 진행 중 · 주최자 · 3명) · 새 모임/초대 코드 버튼", "와인 모임 (가상)" in c.text() and "새 모임 생성" in c.text() and "초대 코드로 참여" in c.text())
+    pg.wait_for_timeout(150)
+    gt = c.text()
+    chip1 = pg.evaluate("""() => { const e = document.querySelector('[data-gathering="demo-room-1"] .mini-card'); return e ? [e.textContent.trim(), e.getAttribute('data-room-color')] : null; }""")
+    check("J1 내 모임 목록: 시드 모임(와인 모임 · 진행 중 · 주최자 · 3명) · 새 모임/초대 코드 버튼 · '내 모임 명함 색' 칩",
+          "와인 모임 (가상)" in gt and "새 모임 생성" in gt and "초대 코드로 참여" in gt
+          and chip1 is not None and "내 모임 명함 색" in chip1[0] and chip1[1] == "Ivory", chip1)
 
     c.click("새 모임 생성", wait=150)
     check("J2 '새 모임 생성' → roomForm(create)", pg.evaluate("window.__tc3App.state.mode") == "roomForm")
@@ -1033,55 +1041,95 @@ def sec_j(browser):
     pg.wait_for_timeout(280)
     rt = c.text()
     check("J5 생성 → 자동 모임방 이동 · 1명 참여 · 날짜 미정 · 설명 · 토스트",
-          pg.evaluate("window.__tc3App.state.mode") == "room" and "가상 저녁 모임" in rt and "1명 참여" in rt and "날짜: 미정" in rt and "가상 설명" in rt and "모임이 생성되었습니다." in c.status(), (rt[:160], c.status()))
+          pg.evaluate("window.__tc3App.state.mode") == "room" and "가상 저녁 모임" in rt and "1명 참여" in rt
+          and "날짜: 미정" in rt and "가상 설명" in rt and "모임이 생성되었습니다." in c.status(), (rt[:160], c.status()))
     slug = pg.evaluate("window.__tc3App.state.params.slug")
     room = pg.evaluate("async (slug) => { const list = await window.__tc3App.getAdapter('a').gatherings.list({ limit: 50 }); return list.items.find(x => x.slug === slug); }", slug)
-    check("J6 모임 생성 시 만든 사람의 현재 명함 컬러(Burgundy)를 초기값으로 상속", room["roomCardColor"] == "Burgundy", room)
-    check("J7 모임방 내 모임용 명함 = 상속된 Burgundy", c.attr("#root .card[data-room-card]", "data-room-color") == "Burgundy" and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(74, 22, 34)", c.attr("#root .card[data-room-card]", "data-room-color"))
+    check("J6 모임 생성 시 만든 사람의 현재 개인 컬러(Burgundy)를 '내 모임 명함' 초기값으로 상속(myCardColor·myCardColorVersion)",
+          room["myCardColor"] == "Burgundy" and room["myCardColorVersion"] == 1 and "roomCardColor" not in room, room)
+    check("J7 모임방 내 모임용 명함 = 상속된 Burgundy",
+          c.attr("#root .card[data-room-card]", "data-room-color") == "Burgundy" and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(74, 22, 34)",
+          c.attr("#root .card[data-room-card]", "data-room-color"))
     inv = pg.locator('#root input[aria-label="초대 코드"]')
     check("J8 초대 코드 읽기 전용 · 값=slug · 표시", inv.get_attribute("readonly") is not None and inv.input_value() == slug and ("초대 코드: " + slug) in rt)
     pg.locator("#root").get_by_role("button", name="초대 코드 복사", exact=True).click()
     pg.wait_for_timeout(150)
     check("J9 초대 코드 복사 → 토스트", ("초대 코드 복사 완료" in c.status()) or ("코드를 선택했습니다" in c.status()), c.status())
 
-    # 개인 명함 컬러 변경 → 모임 명함 색 불변 (독립 저장)
+    # 개인 명함 컬러 변경 → '내 모임 명함' 색 불변 (개인↔모임 독립)
     c.show("theme")
     pg.locator('#root [data-action="card-color"][data-value="Forest Green"]').click()
     pg.wait_for_timeout(120)
     room2 = pg.evaluate("async (slug) => { const list = await window.__tc3App.getAdapter('a').gatherings.list({ limit: 50 }); return list.items.find(x => x.slug === slug); }", slug)
-    check("J10 개인 명함 컬러를 바꿔도 모임 명함 색(roomCardColor) 불변", room2["roomCardColor"] == "Burgundy", room2["roomCardColor"])
+    check("J10 개인 명함 컬러를 바꿔도 내 모임 명함 색(myCardColor) 불변", room2["myCardColor"] == "Burgundy", room2["myCardColor"])
     c.show("room", {"slug": slug})
     pg.wait_for_timeout(160)
-    check("J11 모임방 카드 색도 여전히 Burgundy", c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(74, 22, 34)")
+    check("J11 모임방 내 모임용 명함 색도 여전히 Burgundy", c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(74, 22, 34)")
 
-    # 모임방에서 모임 명함 색 변경 (Burgundy → Sage)
-    pg.locator('#root [data-action="room-color"][data-value="Sage"]').click()
-    pg.wait_for_timeout(200)
-    check("J12 모임방에서 모임 명함 색 Sage 로 변경 → 카드 배경 Sage · 라벨 갱신 · 토스트", c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(230, 234, 221)" and c.attr("#root [data-current-room-color]", "data-current-room-color") == "Sage" and "모임 명함 색을 Sage로 저장했습니다." in c.status(), (c.attr("#root [data-current-room-color]", "data-current-room-color"), c.status()))
+    # 모임방에서 '내 모임 명함' 색 변경 (Burgundy → Sage) — 호스트/참석자 모두 자기 것만
+    sw = pg.evaluate("Array.from(document.querySelectorAll('#root [data-action=\"my-room-color\"]')).map(b => [b.getAttribute('data-value'), b.getAttribute('aria-pressed')])")
+    check("J11b 모든 참석자(호스트 포함)가 자기 모임 명함 색 9종 스와치를 본다",
+          len(sw) == 9 and sw[0][0] == "Ivory" and sw[2][0] == "Burgundy" and any(x[0] == "Burgundy" and x[1] == "true" for x in sw), sw)
+    pg.locator('#root [data-action="my-room-color"][data-value="Sage"]').click()
+    pg.wait_for_timeout(220)
+    check("J12 내 모임 명함 색 Sage 로 변경 → 카드 배경 Sage · 라벨 갱신 · 토스트",
+          c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(230, 234, 221)"
+          and c.attr("#root [data-current-room-color]", "data-current-room-color") == "Sage"
+          and "내 모임 명함 색: Sage" in c.text()
+          and "내 모임 명함 색을 Sage로 저장했습니다." in c.status(),
+          (c.attr("#root [data-current-room-color]", "data-current-room-color"), c.status()))
     lc = pg.evaluate("JSON.parse(localStorage.getItem(TasteCardV3.Theme.KEYS.roomCardColor) || '{}')")
-    check("J13 roomCardColor 가 별도 키로 저장됨(모임 slug)", any(v == "Sage" for v in lc.values()), lc)
+    check("J13 roomCardColor 캐시가 모임×사용자 키(a::모임)로 저장됨", lc.get("a::" + slug) == "Sage", lc)
 
-    # 새로고침 지속성은 시드 모임(demo-room-1)으로 확인 (메모리 목업 DB 는 새로고침 시 시드로 돌아가고 localStorage 캐시가 복원)
+    # 시드 모임(demo-room-1): 참석자별 색이 서로 다르다 (a Ivory · b Navy · c Sage)
     c.show("room", {"slug": "demo-room-1"})
-    pg.wait_for_timeout(200)
-    pg.locator('#root [data-action="room-color"][data-value="Sage"]').click()
+    pg.wait_for_timeout(220)
+    member_colors = pg.evaluate("""() => { const out = {}; document.querySelectorAll('#root .card[data-user-id]').forEach(e => { out[e.getAttribute('data-user-id')] = e.getAttribute('data-card-color'); }); return out; }""")
+    check("J13a 시드 모임 참석자별 모임 카드 색이 각자 개인 컬러 상속으로 다르다(a Ivory · b Navy · c Sage)",
+          member_colors.get("a") == "Ivory" and member_colors.get("b") == "Navy" and member_colors.get("c") == "Sage", member_colors)
+    pg.locator('#root [data-action="my-room-color"][data-value="Sage"]').click()
     pg.wait_for_timeout(220)
     lc2 = pg.evaluate("JSON.parse(localStorage.getItem(TasteCardV3.Theme.KEYS.roomCardColor) || '{}')")
-    check("J13b 시드 모임(demo-room-1) 모임 명함 색 Sage 저장", lc2.get("g1") == "Sage", lc2)
+    check("J13b 시드 모임(demo-room-1) a 모임 명함 색 Sage 저장(캐시 a::g1)",
+          lc2.get("a::g1") == "Sage" and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(230, 234, 221)", lc2)
+    mc_after = pg.evaluate("""() => { const out = {}; document.querySelectorAll('#root .card[data-user-id]').forEach(e => { out[e.getAttribute('data-user-id')] = e.getAttribute('data-card-color'); }); return out; }""")
+    check("J13c a 가 자기 색을 바꿔도 b Navy · c Sage 는 그대로",
+          mc_after.get("a") == "Sage" and mc_after.get("b") == "Navy" and mc_after.get("c") == "Sage", mc_after)
+
     c.reload()
     pg.evaluate("(slug) => window.__tc3App.show('room', { slug })", "demo-room-1")
-    pg.wait_for_timeout(220)
-    check("J14 새로고침 뒤 모임 명함 색 Sage 유지(localStorage → 어댑터 복원)", c.attr("#root .card[data-room-card]", "data-room-color") == "Sage" and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(230, 234, 221)", c.attr("#root .card[data-room-card]", "data-room-color"))
+    pg.wait_for_timeout(250)
+    check("J14 새로고침 뒤 모임 명함 색 Sage 유지(목업: localStorage → 어댑터 복원)",
+          c.attr("#root .card[data-room-card]", "data-room-color") == "Sage" and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(230, 234, 221)",
+          c.attr("#root .card[data-room-card]", "data-room-color"))
     pg.evaluate("() => window.__tc3App.show('theme', {})")
     pg.wait_for_timeout(150)
     check("J15 새로고침 뒤 개인 명함 Forest Green 유지", c.attr("#root .card", "data-card-color") == "Forest Green" and c.css("#root .card", "backgroundColor") == "rgb(38, 75, 62)", c.attr("#root .card", "data-card-color"))
     pg.evaluate("() => window.__tc3App.show('room', { slug: 'demo-room-1' })")
-    pg.wait_for_timeout(220)
+    pg.wait_for_timeout(250)
 
-    # 모임 명함 자유 색
+    # 내 모임 명함 자유 색 — 색상 선택기 + HEX 텍스트 + 검증
     pg.evaluate("""() => { const e = document.querySelector('#roomCustomColor'); e.value = '#1b2430'; e.dispatchEvent(new Event('change', { bubbles: true })); }""")
-    pg.wait_for_timeout(220)
-    check("J16 모임 명함 자유 색 #1b2430 → Custom(#1B2430) · 카드 배경/흰 글자", c.attr("#root .card[data-room-card]", "data-room-color") == "#1B2430" and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(27, 36, 48)" and c.css("#root .card[data-room-card]", "color") == "rgb(255, 255, 255)", c.attr("#root .card[data-room-card]", "data-room-color"))
+    pg.wait_for_timeout(250)
+    check("J16 내 모임 명함 자유 색 #1b2430 → Custom(#1B2430) · 카드 배경/흰 글자 · 프리셋 ✓ 해제",
+          c.attr("#root .card[data-room-card]", "data-room-color") == "#1B2430"
+          and c.css("#root .card[data-room-card]", "backgroundColor") == "rgb(27, 36, 48)"
+          and c.css("#root .card[data-room-card]", "color") == "rgb(255, 255, 255)"
+          and "내 모임 명함 색: Custom (#1B2430)" in c.text()
+          and pg.locator('#root [data-action="my-room-color"][aria-pressed="true"]').count() == 0,
+          (c.attr("#root .card[data-room-card]", "data-room-color"), c.text()[-120:]))
+    pg.fill("#roomCustomHex", "#aabbcc")
+    pg.click("#roomCustomHexApply")
+    pg.wait_for_timeout(250)
+    check("J16b 모임 명함 HEX 텍스트 입력(#aabbcc→#AABBCC) · 라벨 Custom (#AABBCC)",
+          c.attr("#root .card[data-room-card]", "data-room-color") == "#AABBCC" and "내 모임 명함 색: Custom (#AABBCC)" in c.text()
+          and c.css("#root .card[data-room-card]", "color") == "rgb(0, 0, 0)", c.attr("#root .card[data-room-card]", "data-room-color"))
+    pg.fill("#roomCustomHex", "#12345")
+    pg.click("#roomCustomHexApply")
+    pg.wait_for_timeout(80)
+    check("J16c 잘못된 모임 HEX(#12345)는 오류 문구 · 색 유지",
+          "6자리 HEX" in pg.locator("#roomCustomHexError").inner_text() and c.attr("#root .card[data-room-card]", "data-room-color") == "#AABBCC",
+          (pg.locator("#roomCustomHexError").inner_text(), c.attr("#root .card[data-room-card]", "data-room-color")))
 
     # 초대 코드 참여: 잘못된 코드 → 오류, 맞는 코드(demo-room-2) → 참여
     c.show("gatherings")
@@ -1094,10 +1142,75 @@ def sec_j(browser):
     check("J18 잘못된 초대 코드 거부", "모임 코드를 확인해 주세요." in pg.locator('#root [role="alert"]').inner_text())
     pg.fill('#root input[aria-label="모임 코드"]', "demo-room-2")
     pg.locator("#root").get_by_role("button", name="참여하기", exact=True).click()
-    pg.wait_for_timeout(280)
+    pg.wait_for_timeout(300)
     jt = c.text()
-    check("J19 참여 → 자동 모임방 이동 · 2명 참여 · 토스트", pg.evaluate("window.__tc3App.state.mode") == "room" and "연말 팀 디너 (가상)" in jt and "2명 참여" in jt and "모임에 참여했습니다." in c.status(), (jt[:140], c.status()))
-    check("J20 참여자(guest)는 모임 명함 색 변경 불가 · 안내 표시", "모임 명함 색은 주최자만 바꿀 수 있습니다." in jt and pg.locator('#root [data-action="room-color"]').count() == 0)
+    check("J19 참여 → 자동 모임방 이동 · 2명 참여 · 토스트", pg.evaluate("window.__tc3App.state.mode") == "room"
+          and "연말 팀 디너 (가상)" in jt and "2명 참여" in jt and "모임에 참여했습니다." in c.status(), (jt[:140], c.status()))
+    # 참석자 a 도 자기 모임 명함 색을 가진다(참여 시점 개인 컬러 Forest Green 상속)
+    g2cards = pg.evaluate("async () => { const list = await window.__tc3App.getAdapter('a').demoRoom.cards('demo-room-2'); const o = {}; list.forEach(x => { o[x.userId] = x.cardColor; }); return o; }")
+    check("J19b 참여자 a 의 모임 명함은 참여 시점 개인 컬러(Forest Green) 상속 · 호스트 c 는 Sage",
+          g2cards.get("a") == "Forest Green" and g2cards.get("c") == "Sage", g2cards)
+    check("J20 참여자(guest)도 자기 모임 명함 색 스와치를 보고 바꿀 수 있다(주최자 전용 아님)",
+          pg.locator('#root [data-action="my-room-color"]').count() == 9 and "주최자만" not in jt, jt[:200])
+    pg.locator('#root [data-action="my-room-color"][data-value="Navy"]').click()
+    pg.wait_for_timeout(250)
+    g2b = pg.evaluate("async () => { const list = await window.__tc3App.getAdapter('a').demoRoom.cards('demo-room-2'); const o = {}; list.forEach(x => { o[x.userId] = x.cardColor; }); return o; }")
+    check("J20b guest a 가 자기 모임 명함을 Navy 로 변경 · 호스트 c 카드는 Sage 그대로",
+          g2b.get("a") == "Navy" and g2b.get("c") == "Sage", g2b)
+    g1a = pg.evaluate("async () => { const list = await window.__tc3App.getAdapter('a').demoRoom.cards('demo-room-1'); const m = list.find(x => x.userId === 'a'); return m ? m.cardColor : null; }")
+    check("J21 같은 사용자 a 라도 모임마다 색이 독립(모임1 #AABBCC · 모임2 Navy)", g1a == "#AABBCC" and g2b.get("a") == "Navy", (g1a, g2b.get("a")))
+
+    # 호스트 c 로 전환 — 호스트도 자기 카드만 바꾸고, guest a 의 카드는 건드리지 못한다
+    c.set_actor("c", "박서연")
+    c.show("room", {"slug": "demo-room-2"})
+    pg.wait_for_timeout(220)
+    check("J22 호스트 c 시점: 자기 모임 카드 Sage · a 카드 Navy · 스와치 있음",
+          c.attr("#root .card[data-room-card]", "data-room-color") == "Sage" and pg.locator('#root [data-action="my-room-color"]').count() == 9)
+    pg.locator('#root [data-action="my-room-color"][data-value="Rose"]').click()
+    pg.wait_for_timeout(250)
+    g2c = pg.evaluate("async () => { const list = await window.__tc3App.getAdapter('c').demoRoom.cards('demo-room-2'); const o = {}; list.forEach(x => { o[x.userId] = x.cardColor; }); return o; }")
+    check("J22b 호스트가 자기 색만 Rose 로 바꾼다 · guest a 의 Navy 는 그대로",
+          g2c.get("c") == "Rose" and g2c.get("a") == "Navy", g2c)
+    # a 로 돌아가 자기 카드 확인
+    c.set_actor("a", "김지현")
+    c.show("room", {"slug": "demo-room-2"})
+    pg.wait_for_timeout(220)
+    check("J22c a 시점 모임 카드 색은 여전히 Navy (호스트 변경과 무관)", c.attr("#root .card[data-room-card]", "data-room-color") == "Navy",
+          c.attr("#root .card[data-room-card]", "data-room-color"))
+
+    # 모임 참석자 명함 상세(roomPerson): 다른 사람 카드는 자기 색, 편집기 없음 / 내 카드는 편집기 있음
+    c.show("roomPerson", {"slug": "demo-room-1", "userId": "b"})
+    pg.wait_for_timeout(220)
+    check("J23 roomPerson(다른 참석자 b): b 의 모임 명함 색 Navy · 편집 스와치 없음 · 다른 사람 색은 바꿀 수 없다는 안내",
+          pg.locator("#root .card").count() >= 1 and pg.locator("#root .card").first.get_attribute("data-card-color") == "Navy"
+          and pg.locator('#root [data-action="my-room-color"]').count() == 0
+          and "각자 자신의 모임 명함" in c.text(), c.text()[:160])
+    c.show("roomPerson", {"slug": "demo-room-2", "userId": "a"})
+    pg.wait_for_timeout(220)
+    check("J24 roomPerson(내 카드 a): 내 모임 명함 편집기 표시 · 현재 Navy",
+          pg.locator('#root [data-action="my-room-color"]').count() == 9
+          and pg.locator("#root .card").first.get_attribute("data-card-color") == "Navy", c.attr("#root .card", "data-card-color"))
+    pg.locator('#root [data-action="my-room-color"][data-value="Sand"]').click()
+    pg.wait_for_timeout(300)
+    check("J24b roomPerson 내 카드에서 Sand 로 변경 → 카드 Sand · 토스트",
+          pg.locator("#root .card").first.get_attribute("data-card-color") == "Sand"
+          and "내 모임 명함 색을 Sand로 저장했습니다." in c.status(), (c.attr("#root .card", "data-card-color"), c.status()))
+
+    # 낙관적 동시성 (목업): 오래된 기대 버전 거부 · 색 불변 · 올바른 버전은 +1
+    vc = pg.evaluate("""async () => {
+      const a = window.__tc3App.getAdapter('a');
+      const list = await a.gatherings.list({ limit: 50 });
+      const g = list.items.find(x => x.slug === 'demo-room-2');
+      const stale = await a.demoRoom.setMyCardColor('demo-room-2', 'Ivory', { expectedVersion: 999 }).then(() => null).catch(e => e);
+      const still = await a.gatherings.list({ limit: 50 });
+      const g2 = still.items.find(x => x.slug === 'demo-room-2');
+      const ok = await a.demoRoom.setMyCardColor('demo-room-2', 'Lavender', { expectedVersion: g2.myCardColorVersion });
+      const after = (await a.gatherings.list({ limit: 50 })).items.find(x => x.slug === 'demo-room-2');
+      return { before: g.myCardColorVersion, stale: stale && stale.code, colorAfterStale: g2.myCardColor, okVersion: ok.version, color: after.myCardColor, afterVersion: after.myCardColorVersion };
+    }""")
+    check("J25 오래된 기대 버전 → version_conflict · 색 불변 · 올바른 버전 → version +1",
+          vc["stale"] == "version_conflict" and vc["colorAfterStale"] == "Sand" and vc["okVersion"] == vc["before"] + 1
+          and vc["color"] == "Lavender" and vc["afterVersion"] == vc["before"] + 1, vc)
     c.close()
 
 
@@ -1188,8 +1301,145 @@ def sec_l(browser=None):
     check("L6 v3/index.html 에 theme.js·mock·ui 모듈·store-v3 순서 로드", all(x in idx for x in ["theme.js", "share-png.js", "mock/memory-adapter.js", "ui/card-view.js", "ui/request-flow.js", "ui/relationship.js", "ui/following-directory.js", "ui/archive-directory.js", "ui/integration-settings.js", "ui/navigation-shell.js", "ui/room-view.js", "ui/menu-config.js", "store-v3.js", "app.js", "boot.js"]))
 
 
+# ============================================================
+# M. 서버 소스 오브 트루스 (P1-4) · appTheme 로컬 (P1-5)
+# ============================================================
+def sec_m(browser):
+    section("M. P1-4 서버 어댑터(비목업)에서는 카드 컬러를 서버 DTO 에서만 · localStorage 캐시로 덮어쓰지 않음")
+    c = Ctx(browser)
+    pg = c.page
+    res = pg.evaluate("""async () => {
+      // 목업 캐시에 일부러 다른 색을 넣어 둔다 — 서버 모드에서는 무시되어야 한다.
+      localStorage.setItem(TasteCardV3.Theme.KEYS.cardColor, JSON.stringify({ a: 'Burgundy' }));
+      localStorage.setItem(TasteCardV3.Theme.KEYS.roomCardColor, JSON.stringify({ 'a::g1': 'Rose' }));
+      localStorage.setItem(TasteCardV3.Theme.KEYS.appTheme, JSON.stringify({ a: 'Obsidian' }));
+      const calls = [];
+      const profile = {
+        exists: true, userId: 'a', handle: 'demo_a', version: 7, updatedAt: '2026-12-23T00:00:00Z',
+        searchable: true, searchableExplicit: true, searchPolicy: null, adultConfirmed: true,
+        cardColor: 'Forest Green',
+        card: { nameKo: '김지현', nameEn: 'Demo A', likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'],
+                into: ['골프'], regions: ['서울'], noAlcohol: false, role: '기획', theme: 'ivory', cardColor: 'Forest Green' },
+        sensitive: { contact: '', allergies: [], allergyStatus: 'unknown', allergyCollectConsent: false },
+        recovery: { enabled: false, hasCode: false }, policy: { version: 'v' }
+      };
+      const roomCard = function (uid, color) {
+        return { userId: uid, handle: 'h_' + uid, displayName: { ko: uid === 'a' ? '김지현' : '홍길동', en: 'Demo' },
+          cardColor: color, cardColorVersion: 2,
+          card: { nameKo: uid === 'a' ? '김지현' : '홍길동', nameEn: 'Demo', likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['와인'],
+                  notes: [], into: [], regions: [], noAlcohol: false, role: '', theme: 'ivory', cardColor: color } };
+      };
+      const items = [{ id: 'g1', slug: 'demo-room-1', title: '와인 모임 (가상)', date: '2027-01-10', description: '',
+        status: 'active', role: 'host', memberCount: 2, myCardColor: 'Sage', myCardColorVersion: 2,
+        createdAt: null, expiresAt: null, lastActivityAt: null }];
+      const db = {   // __mock 없음 → 실제 서버 어댑터로 취급
+        adapter: function (uid) {
+          return {
+            session: function () { return { userId: uid, isPermanent: true, handle: 'demo_a' }; },
+            profile: {
+              get: async function () { calls.push('profile.get'); return JSON.parse(JSON.stringify(profile)); },
+              setCardColor: async function (c, o) { calls.push('profile.setCardColor:' + c); return { ok: true, cardColor: c, version: 8 }; }
+            },
+            gatherings: {
+              list: async function () { calls.push('gatherings.list'); return { items: JSON.parse(JSON.stringify(items)), nextCursor: null, total: 1 }; }
+            },
+            demoRoom: {
+              cards: async function () { calls.push('demoRoom.cards'); return [roomCard('a', 'Sage'), roomCard('b', 'Navy')]; },
+              roster: async function () { return [{ displayName: '김지현', access: 'visible' }, { displayName: '홍길동', access: 'visible' }]; },
+              setMyCardColor: async function (slug, c, o) { calls.push('demoRoom.setMyCardColor:' + c); return { ok: true, cardColor: c, version: 3 }; }
+            },
+            requests: { list: async function () { return { items: [], nextCursor: null, total: 0, counts: {} }; } },
+            subscribe: function () { return function () {}; }
+          };
+        }
+      };
+      const app = await TasteCardV3.App.boot({ db: db, skipSeedRelationships: true, actor: 'a' });
+      const afterBootCalls = calls.slice();
+      const flag = app.host.flags.cardColorSource;
+      const personalShown = (app.show('card', {}), await new Promise(r => setTimeout(r, 120)), document.querySelector('#root .card').getAttribute('data-card-color'));
+      await app.show('room', { slug: 'demo-room-1' });
+      await new Promise(r => setTimeout(r, 200));
+      const roomShown = document.querySelector('#root .card[data-room-card]').getAttribute('data-room-color');
+      const theme = document.documentElement.dataset.appTheme;
+      return { afterBootCalls: afterBootCalls, calls: calls, flag: flag, personalShown: personalShown, roomShown: roomShown, theme: theme };
+    }""")
+    check("M1 서버 어댑터(비목업) 부팅·hydrate 에서 localStorage 카드 컬러로 setCardColor/setMyCardColor 를 부르지 않는다",
+          res["flag"] == "server" and not any("setCardColor" in x or "setMyCardColor" in x for x in res["afterBootCalls"]),
+          res["afterBootCalls"])
+    check("M2 개인 명함 컬러는 localStorage 캐시(Burgundy)가 아니라 서버 DTO(Forest Green)로 표시된다",
+          res["personalShown"] == "Forest Green", res["personalShown"])
+    check("M3 모임 명함 컬러도 localStorage 캐시(Rose)가 아니라 서버 DTO(myCardColor Sage)로 표시된다",
+          res["roomShown"] == "Sage", res["roomShown"])
+    check("M4 앱 테마(appTheme)는 서버 모드에서도 사용자 로컬(localStorage) 값(Obsidian)을 적용한다",
+          res["theme"] == "Obsidian", res["theme"])
+    check("M5 서버 DTO·호출 어디에도 appTheme 이 실리지 않는다", not any("appTheme" in x or "Obsidian" in x for x in res["calls"]), res["calls"])
+    c.close()
+
+
+# ============================================================
+# N. P0-02 목업 Archive 파기 정합성 (3경로 + 단일 출처)
+# ============================================================
+def sec_n(browser):
+    section("N. P0-02 목업 Archive 파기 정합성 — 동의 철회·명함 삭제·차단, 색 단일 출처(card.cardColor)")
+    c = Ctx(browser)
+    pg = c.page
+    out = pg.evaluate("""async () => {
+      const S = TasteCardV3.MemoryAdapter;
+      const seed = JSON.parse(JSON.stringify(TasteCardV3.App.SEED));
+      const mk = async () => {
+        const db = S.create(JSON.parse(JSON.stringify(seed)), { gatherings: JSON.parse(JSON.stringify(TasteCardV3.App.GATHERINGS)) });
+        const r1 = await db.adapter('b').requests.send({ targetUserId: 'a', intro: {}, requestDisclosure: {} });
+        await db.adapter('a').requests.respond(r1.id, 'accept', { permissions: {} });
+        const r2 = await db.adapter('a').requests.send({ targetUserId: 'b', intro: {}, requestDisclosure: {} });
+        await db.adapter('b').requests.respond(r2.id, 'accept', { permissions: {} });
+        return db;
+      };
+      const snap = async (db) => {
+        await db.adapter('a').following.remove('b');   // a→b 언팔로우 → b(동의 true) 스냅샷
+        const lst = await db.adapter('a').archive.list({});
+        return lst.items.find(x => x.userId === 'b');
+      };
+      const res = {};
+
+      // (a) 동의 철회
+      let db = await mk();
+      let it = await snap(db);
+      res.preserved = { cardStatus: it.cardStatus, cardColor: it.card && it.card.cardColor, hasTopLevel: Object.prototype.hasOwnProperty.call(it, 'cardColor') };
+      await db.adapter('b').archive.setConsent(false);
+      let lst = await db.adapter('a').archive.list({});
+      let it2 = lst.items.find(x => x.userId === 'b');
+      res.revoked = it2 ? { cardStatus: it2.cardStatus, card: it2.card, topColor: it2.cardColor == null ? null : it2.cardColor, displayName: it2.displayName } : null;
+
+      // (b) 명함 삭제
+      db = await mk();
+      it = await snap(db);
+      await db.adapter('b').profile.deleteAll(true);
+      lst = await db.adapter('a').archive.list({});
+      let it3 = lst.items.find(x => x.userId === 'b');
+      res.purged = it3 ? { cardStatus: it3.cardStatus, card: it3.card, topColor: it3.cardColor == null ? null : it3.cardColor, displayName: it3.displayName } : null;
+
+      // (c) 차단
+      db = await mk();
+      it = await snap(db);
+      await db.adapter('a').blocks.add('b');
+      lst = await db.adapter('a').archive.list({});
+      res.afterBlock = lst.items.filter(x => x.userId === 'b').length;
+      return res;
+    }""")
+    check("N1 보존 스냅샷은 card.cardColor 하나만(최상위 cardColor 중복 없음) · 시점 색 Navy",
+          out["preserved"]["cardStatus"] == "preserved" and out["preserved"]["cardColor"] == "Navy" and out["preserved"]["hasTopLevel"] is False, out["preserved"])
+    check("N2 (a) 동의 철회 → cardStatus revoked · card=null(색 포함 NULL) · displayName null",
+          out["revoked"] is not None and out["revoked"]["cardStatus"] == "revoked" and out["revoked"]["card"] is None
+          and out["revoked"]["topColor"] is None and out["revoked"]["displayName"] is None, out["revoked"])
+    check("N3 (b) 명함 삭제 → cardStatus purged · card=null(색 포함 NULL) · displayName null",
+          out["purged"] is not None and out["purged"]["cardStatus"] == "purged" and out["purged"]["card"] is None
+          and out["purged"]["topColor"] is None and out["purged"]["displayName"] is None, out["purged"])
+    check("N4 (c) 차단 → Archive 행 삭제(남은 카드·색 없음)", out["afterBlock"] == 0, out["afterBlock"])
+    c.close()
+
+
 def main():
-    sections = [sec_a, sec_b, sec_c, sec_d, sec_e, sec_f, sec_g, sec_h, sec_i, sec_j, sec_k]
+    sections = [sec_a, sec_b, sec_c, sec_d, sec_e, sec_f, sec_g, sec_h, sec_i, sec_j, sec_m, sec_n, sec_k]
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for fn in sections:

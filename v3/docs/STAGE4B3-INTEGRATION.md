@@ -6,6 +6,21 @@
 
 ---
 
+> **개정 2 (2026-12-23 · 짚희 독립 리뷰 P0-01 · P0-02 · P1-1..9 반영)** — 이 문서의 초판 내용 중 아래는 개정으로 대체되었습니다. 전체 요약은 이 절과 [`migrations/v3.0/stage4b3-impact-analysis.md`](../../migrations/v3.0/stage4b3-impact-analysis.md) · [`STAGE5-PREPARATION.md`](STAGE5-PREPARATION.md) 를 우선하세요.
+>
+> - **모임 명함 컬러 소유권(P0-01)**: `gatherings.room_card_color`(모임 공용)·주최자 전용 변경은 폐기. 이제 **참석자 각자의 모임 명함 행(`cards.card_color`)이 자기 색을 소유**합니다. 호스트·게스트 모두 자기 모임 카드를 처음 만들 때 자기 개인 컬러를 상속하고, 이후 개인 컬러·다른 모임과 100% 독립. **호스트도 다른 참석자의 색을 바꿀 수 없습니다.** 익명 게스트도 `require_uid` 로 자기 모임 명함 색만 바꿀 수 있음. UI: `room`/`roomPerson` 의 호스트 전용 컨트롤 제거 → 모든 참석자가 각자 자기 모임 명함 색을 편집(`data-action="my-room-color"`). `gatherings.list` 항목은 `myCardColor`/`myCardColorVersion`(호출자 기준), `gatherings.setMyCardColor`.
+> - **Archive 파기 정합성(P0-02)**: `archive_entries.card_color` 컬럼 폐기 → **`card` jsonb 안의 `cardColor` 단일 출처**. `preserved` 만 card·color 를 가지며(DB CHECK), `not_consented`·`revoked`·`purged` 는 card·이름·핸들 모두 NULL 강제. 동의 철회·명함 삭제·차단 3경로 모두 실제 함수 패치로 보장. `unfollow`/`remove_follower` 잠금 순서(쌍 잠금 → 명함 주인 잠금 → follows 삭제) 패치로 명함 삭제와의 교착 제거(로컬 PostgreSQL 경쟁 검증).
+> - **P1-1**: 최소 공개 프로필(minimal·request_stage·검색·차단)에는 `cardColor` 키 없음(`card_json(p_full=false)` 포함). 승인된 팔로워(following)에만.
+> - **P1-2/P1-3**: `profile.save` ↔ `set_card_color` 동일 검증·동일 반환 DTO(`card_json` + `ok`·`created`) · `p_expected_version` 낙관적 동시성(개인 `profile_cards.version`, 모임 `cards.card_color_version`), 오래된 버전은 `version_conflict` + `serverVersion`/`serverCard|serverCardColor`.
+> - **P1-4/P1-5**: localStorage 카드 컬러 캐시 복원은 **목업(`__mock:true`)에서만**. 실제 서버 어댑터에서는 서버 DTO 가 단일 출처(`host.flags.cardColorSource = 'server'`). `appTheme` 은 늘 사용자 로컬 전용.
+> - **P1-6**: 신규·패치 함수 전부 `SECURITY DEFINER` + `set search_path = public, pg_temp` + PUBLIC/anon 회수 + authenticated 명시 GRANT, 테이블 직접 쓰기 차단.
+> - **P1-7**: 초안 SQL 을 로컬 PGlite 에서 검증(**91/91** — 구문·트랜잭션·백필·멱등·롤백) · 로컬 PostgreSQL 동시성(**14/14**). 롤백 스크립트 `stage4b3_theme_color_rollback_draft.sql` 추가.
+> - **P1-8**: 공유 미리보기에 자유 입력란 민감정보 주의 문구 추가(`data-share-free-text-notice`). 알레르기·연락처는 계속 기본 제외.
+> - **P1-9**: v3 CI 자동화 제안 [`V3-CI-PLAN.md`](V3-CI-PLAN.md) (`.github/workflows/ci.yml` 무변경).
+> - **갱신된 스위트 수**: Stage 4B.3 UI **213/213** · 어댑터 **57/57** · v3 SQL 200/200 · stage3 SQL 328/328(기대값 1건 갱신) · 마이그레이션 PGlite 91/91 · 동시성(초안) 14/14 · 기존 동시성 55/55 · v2.4 e2e 370/370 · v2.4 SQL 296/296.
+>
+> 아래 본문의 표·수치는 초판 기록으로 남겨 두되, 위 개정과 충돌하는 문구는 위 개정이 우선합니다.
+
 ## 1. 결과 요약
 
 | 항목 | 상태 |
@@ -21,8 +36,8 @@
 | WCAG 대비 | 프리셋 9종 배경↔글자 9.37~16.50:1 · 앱 테마 8종 bg/paper/accent 위 글자 모두 ≥4.5 · 자유 색은 상대휘도 0.179 임계값으로 최소 약 4.58:1 |
 | 의미 색상 | 알레르기 배지 `#8C2B1D`/흰 글자 · 경고 패널 왼쪽 테두리 `#B64A35` — 테마·명함 컬러와 독립(고정) |
 | 서버(DB) | **마이그레이션 초안만**: `migrations/v3.0/stage4b3_theme_color_draft.sql` + `stage4b3-impact-analysis.md` (실행 안 함) |
-| 어댑터 | `v3/store-v3.js`: `normalizeCardColor`·`profile.setCardColor`·`profile.save` cardColor 검증·`profile.get().cardColor`·`gatherings.setRoomCardColor` 추가 |
-| 회귀 테스트 | Stage 4B.3 UI **188/188** + 기존 스위트 전부 통과(§7) |
+| 어댑터 | `v3/store-v3.js`: `normalizeCardColor`·`profile.setCardColor`(기대 버전)·`profile.save` cardColor 검증·`profile.get().cardColor`·`gatherings.setMyCardColor`(개정; 구 `setRoomCardColor` 제거) |
+| 회귀 테스트 | 초판 Stage 4B.3 UI 188/188 → **개정 후 213/213** + 기존 스위트 전부 통과(§7·§0) |
 | 스크린샷 | 핸드오프 폴더 `screenshots/` (21장 · 모바일 390×844 / iPad 820×1180 / 데스크톱 1440×900) |
 
 ---
@@ -36,10 +51,10 @@
 | 1 | `card` | 내 명함 | MY CARD · 내 카드(내 색) · 명함 컬러/공유 미리보기/명함 수정/개인정보 설정/계정 설정 |
 | 2 | `settings` | 개인정보 설정 | **화면 테마 8종(앱 안 설정)** + 이름 검색 허용 + Archive 보존 허용 + 저장 피드백 |
 | 3 | `blocks` | 차단 목록 | 차단 해제 버튼·토스트 |
-| 4 | `gatherings` | 내 모임 | 상태·역할 한글(`진행 중 · 주최자 · 3명`) · 모임 명함 색 견본 · 새 모임/초대 코드 |
-| 5 | `room` | 모임방 | 초대 코드 읽기 전용·복사 · **참석자 명함 / 모임 취향 탭** · 내 모임용 명함(모임 명함 색 상속·변경) · 참석자/공개 명함 |
+| 4 | `gatherings` | 내 모임 | 상태·역할 한글(`진행 중 · 주최자 · 3명`) · **내 모임 명함 색 칩(`myCardColor`)** · 새 모임/초대 코드 |
+| 5 | `room` | 모임방 | 초대 코드 읽기 전용·복사 · **참석자 명함 / 모임 취향 탭** · 내 모임용 명함(참석자별 자기 모임 명함 색 상속·**각자 자기 것만** 변경) · 참석자/공개 명함 |
 | 6-7 | `roomForm` (create / join) | 새 모임 생성 · 초대 코드로 참여 | 제목(≤80)·날짜(`YYYY-MM-DD`) 또는 날짜 미정·설명(≤300) · 잘못된 코드 거부 |
-| 8 | `roomPerson` | 참석자 명함 상세 | 상대 명함 + 관계 바(모임 출처) · 차단 상대 `열람할 수 없습니다.` |
+| 8 | `roomPerson` | 참석자 명함 상세 | 상대 명함(그 사람의 모임 명함 색) + 관계 바(모임 출처) · 내 카드면 자기 모임 명함 색 편집기 · 차단 상대 `열람할 수 없습니다.` |
 | 9 | `following` | 명함첩 | 목록 색 견본 · 그룹·검색·정렬 · 개인 메모·그룹 · 차단/언팔로우 |
 | 10 | `archive` | Archive | **보존 시점 색 스냅샷** · 보존 동의 철회/미동의 상태 표시 · 삭제/차단 |
 | 11 | `records` | 개인 기록 | 비공개 개인 기록 목록 · 그룹 해제 · 기록 삭제 |
@@ -83,17 +98,17 @@
 | 요구 | 구현 |
 |---|---|
 | 앱 테마는 내 화면에만 | `Theme.setAppTheme(userId, name)` → `localStorage` + `Theme.applyAppTheme` 으로 `html` CSS 변수. 어댑터·RPC·DTO 어디에도 싣지 않음(테스트 B7: `profile.get`·`people.get` 문자열에 `appTheme`/테마명 없음). 사용자 전환 시 그 사용자의 테마 적용(테스트 B5/B6) |
-| 저장 구조 분리 | `tastecard.v3.appTheme.v1` / `tastecard.v3.cardColor.v1` / `tastecard.v3.roomCardColor.v1` 3개 키(테스트 B18). 어댑터에도 `cardColor`(프로필)·`roomCardColor`(모임) 필드로 분리 |
+| 저장 구조 분리 | `tastecard.v3.appTheme.v1` / `tastecard.v3.cardColor.v1` / `tastecard.v3.roomCardColor.v1`(모임×사용자 키) 3개 키(테스트 B18·J13). DTO: 개인 `cardColor`(profile) · 참석자별 `myCardColor`/`myCardColorVersion` · Archive `card.cardColor`. 캐시 복원은 목업 전용(서버 DTO 우선) |
 | 클라이언트 HEX 검증 | `Theme.isValidHex` = `^#[0-9A-Fa-f]{6}$` · `normalizeHex` 대문자 · 잘못된 값은 오류 문구 + 상태 유지(테스트 B16/B17) |
-| 서버 검증 초안 | `migrations/v3.0/stage4b3_theme_color_draft.sql` — CHECK 제약 4개(`^#[0-9A-Fa-f]{6}$` 또는 프리셋 9종) + RPC 내부 검증 |
-| 어댑터 검증 | `store-v3.js` `normalizeCardColor` · `profile.setCardColor` · `profile.save` 의 `cardColor` · `gatherings.setRoomCardColor` — 잘못된 값은 RPC 호출 없이 `invalid_input` (테스트 7건) |
+| 서버 검증 초안(개정) | `migrations/v3.0/stage4b3_theme_color_draft.sql` — CHECK 5개(`profile_cards`·`cards`·`cards.card_color_version`·Archive 색 유효·Archive 파기 payload) + `normalize_card_color` + RPC 내부 검증 + 12개 함수 패치 + 롤백 스크립트 |
+| 어댑터 검증 | `store-v3.js` `normalizeCardColor` · `profile.setCardColor` · `profile.save` 의 `cardColor` · `gatherings.setMyCardColor` — 잘못된 값은 RPC 호출 없이 `invalid_input`, `profile.save`↔`setCardColor` 규칙 동일, 버전 충돌 details (Stage 4B.3 테스트 12건) |
 | 하위 호환 | `Theme.resolveCardColor(value, legacyTheme)`: HEX → Custom / 프리셋 / 레거시 `theme` → 기본 Ivory. `resolveAppTheme` 실패 → Deep Teal. 무효 값·누락 모두 안전 폴백(테스트 B24/B25) |
 | 대비 검증 | `Theme.relativeLuminance`·`contrastRatio`·`inkFor` — 상대휘도 0.179 임계값. 프리셋 9종·앱 테마 8종·자유 색 16종 샘플·의미 색상 확인(테스트 C1~C4) |
 | 개인 명함 색 → 승인된 팔로워 화면 | mock/서버 계약: `people.get`(following)·`following.list`·`get_shared_profile` 이 `card.cardColor` 를 반환. b 가 색을 바꾸면 a 의 상대 명함 상세에 새 색 표시(테스트 F3). 실환경 멀티유저 동기화는 Stage 5 |
-| 모임 명함 색 상속·독립 | 모임 생성 시 만든 사람의 현재 개인 컬러를 `roomCardColor` 초기값으로 복사 → 이후 개인 컬러 변경과 무관 → 모임방에서 모임 명함 색 변경(주최자만, 프리셋 9 + 자유 색) → 개인 컬러 변경에도 불변(테스트 J6·J10~J12·J16) |
+| 모임 명함 색 상속·독립(개정) | 호스트·참석자 모두 자기 모임 카드 생성 시 자기 개인 컬러 상속 → 이후 개인 컬러·다른 모임·다른 참석자와 100% 독립 → 각자 자기 모임 명함 색만 변경(프리셋 9 + 자유 HEX). 호스트도 남의 색 불가(테스트 J6·J10~J12·J16·J19b·J20b·J21·J22b·J25) |
 | Archive 색 스냅샷 | 언팔로우 시점의 카드(색 포함)를 스냅샷으로 보존 → 원 주인이 나중에 색을 바꿔도 Archive 카드 색 불변(테스트 F1·F2·F4). 보존 동의 철회 시 즉시 파기(이름·카드 없음, 테스트 F5) · 미동의는 '보존되지 않은 명함'(테스트 F6) |
 | 공유 PNG | `v3/share-png.js` Canvas 2D: 배경 `--cb` · 글자 `--ci` · 구분선 `--cl` · 공개 필드 6종만(LIKES·DRINK PREFERENCE·AVOID·DINING NOTE·INTO·REGIONS) — 알레르기·연락처는 그리지 않고 텍스트 목록에도 없음. `PNG 저장` → `tastecard.png` 다운로드(테스트 I1~I7) |
-| 지속성 | 화면 이동·새로고침·사용자 전환(재연결) 뒤에도 유지 — `localStorage` 캐시를 부팅/전환 시 어댑터(`profile.setCardColor`·`demoRoom.setRoomCardColor`)에 복원(테스트 B19~B20, J13~J15). 메모리 목업의 프라이버시 설정(검색 허용·Archive 동의)은 세션 내 어댑터에만 저장되고 새로고침 시 시드로 돌아감 — 실서버(Stage 5)에서는 서버가 보관 |
+| 지속성(개정) | 화면 이동·새로고침·사용자 전환(재연결) 뒤 유지 — **목업에서만** `localStorage` 캐시를 부팅/전환 시 어댑터(`profile.setCardColor`·`demoRoom.setMyCardColor`, 모임×사용자 키)에 복원(테스트 B19~B20, J13~J15). 실제 서버(비목업)에서는 서버 DTO 가 단일 출처로 캐시를 덮어쓰지 않음(테스트 M1~M5). 메모리 목업의 프라이버시 설정은 세션 내 저장 — 실서버(Stage 5)에서 영속 |
 
 ### 4B.3 프로토타입에서 발견된 문제 3건 수정
 1. **앱 테마 위치**: 헤더가 아니라 설정(`settings`) 화면 안 '화면 테마' 섹션에 8종 배치(테스트 B1).
@@ -138,18 +153,23 @@
 | `v3/ui/room-view.js` | 모임방(참석자 명함/모임 취향·모임 명함 색)·모임 생성/참여 |
 | `v3/ui/menu-config.js` | 20 라우트·상위 3탭·하위 메뉴 표 |
 | `v3/logic/search-filter.js` | 명함첩 검색/정렬 필터 |
-| `v3/mock/memory-adapter.js` | 검수용 메모리 어댑터(4A.7 규칙 + cardColor·roomCardColor·Archive 색 스냅샷·검증) |
-| `migrations/v3.0/stage4b3_theme_color_draft.sql` | **DB 마이그레이션 초안**(실행 금지 · 컬럼 3 + CHECK 4 + 트리거 + RPC 2 + 함수 패치 3 + 검증 SQL) |
+| `v3/mock/memory-adapter.js` | 검수용 메모리 어댑터(4A.7 규칙 + 참석자별 모임 명함 색 `g.cards[memberId]` · 개인/모임 버전 · `demoRoom.setMyCardColor` · `profile.deleteAll` · Archive `card.cardColor` 단일 출처 · `__mock:true`) |
+| `migrations/v3.0/stage4b3_theme_color_draft.sql` | **DB 마이그레이션 초안(개정 2)**(실행 금지 · 컬럼 3 + CHECK 5 + 트리거 + RPC 2 + 함수 패치 12 + 뷰 패치 + 검증 SQL) |
+| `migrations/v3.0/stage4b3_theme_color_rollback_draft.sql` | 초안 롤백(신규 객체 제거 · 패치 12개·`cards_view` 원복 · 권한 복원) |
+| `tests/sql/run_v3_stage4b3_migration_tests.py` | 초안 마이그레이션 PGlite 검증 **91 checks** |
+| `tests/concurrency/run_v3_stage4b3_concurrency_tests.py` | 초안 적용 PostgreSQL 동시성 **14 checks** |
+| `v3/docs/V3-CI-PLAN.md` | v3 CI 자동화 제안(워크플로 미수정) |
+| `v3/docs/STAGE5-PREPARATION.md` | Stage 5 준비(기대값 변경 A / 신규 테스트 B 분리 · 실환경 검증 계획) |
 | `migrations/v3.0/stage4b3-impact-analysis.md` | 초안 영향 분석(v2.4/v3/어댑터/UI/보안/롤백/Stage 5 체크리스트) |
-| `tests/v3/stage4b3_ui_browser.py` | Stage 4B.3 UI 회귀 **188 checks** (Chromium) |
+| `tests/v3/stage4b3_ui_browser.py` | Stage 4B.3 UI 회귀 **213 checks**(개정 후 · Chromium) |
 | `v3/docs/STAGE4B3-INTEGRATION.md` | 이 문서 |
 | `v3/docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md` | iOS/iPadOS Safari 실기기 확인 체크리스트 |
 
 ### 수정
 | 파일 | 내용 |
 |---|---|
-| `v3/store-v3.js` | `CARD_COLOR_PRESETS`·`normalizeCardColor`, `profile.setCardColor`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setRoomCardColor`, 반환 객체에 헬퍼 노출 |
-| `tests/v3/adapter_cases.js` | Stage 4B.3 어댑터 계약 7건 추가(45 → 52) |
+| `v3/store-v3.js` | `CARD_COLOR_PRESETS`·`normalizeCardColor`, `profile.setCardColor(color,{expectedVersion})`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setMyCardColor`, `gatherings.list` `myCardColor`·`myCardColorVersion`, 반환 객체에 헬퍼 노출 |
+| `tests/v3/adapter_cases.js` | Stage 4B.3 어댑터 계약 12건(45 → 57) |
 | `v3/README.md` | Stage 4B.3 파일·정책·테스트 항목 추가 |
 
 ### 무변경 (확인)
@@ -164,15 +184,17 @@
 
 | 스위트 | 결과 | 비고 |
 |---|---|---|
-| **`tests/v3/stage4b3_ui_browser.py`** (신규) | **188 / 188** | 부트·라우트/화면·테마 8종·명함 컬러 9+자유·HEX 검증·대비·의미 색상·팔로우/네트워크·명함첩/검색·Archive/개인 기록·차단/모임 내 차단·개인정보·공유 PNG·모임·5뷰포트·정적 스캔 |
-| `tests/v3/adapter_browser.py` | 52 / 52 | 45 기존 + 7 Stage 4B.3 (normalizeCardColor·setCardColor·save 검증·profile.get cardColor·setRoomCardColor·list_gatherings roomCardColor) |
+| **`tests/v3/stage4b3_ui_browser.py`** | **213 / 213** | 초판 188 → 개정: J 섹션 참석자별 모임 명함 색 재작성 + M(서버 단일 출처) · N(목업 Archive 파기 3경로) 추가 · H2b 공유 자유입력 주의 문구 |
+| `tests/v3/adapter_browser.py` | 57 / 57 | 45 기존 + 12 Stage 4B.3 |
 | `tests/v3/host_bridge_browser.py` | 25 / 25 | 호스트 브리지 회귀 |
 | `tests/v3/storage_otp_browser.py` | 20 / 20 | 이메일 OTP 회귀 |
 | `tests/e2e.py` (v2.4) | 370 / 370 | v2.4 앱 회귀 |
-| `tests/sql/run_v3_sql_tests.py` (PGlite) | 199 / 199 | v3 Phase 1 + Stage 3/4A/4A.1/4A.2 |
-| `tests/sql/run_v3_stage3_tests.py` (PGlite) | 327 / 327 | v3 Stage 3~4A.2 |
-| `tests/sql/run_sql_tests.py` (PGlite) | 296 / 296 | v2.4 스키마 회귀 |
-| `tests/concurrency/run_v3_concurrency_tests.py` (실제 PostgreSQL) | 55 / 55 | v3 다중 세션 경쟁 |
+| `tests/sql/run_v3_sql_tests.py` (PGlite · 초안 적용) | 200 / 200 | 199 + 초안 적용 확인 1 |
+| `tests/sql/run_v3_stage3_tests.py` (PGlite · 초안 적용) | 328 / 328 | 327 + 초안 적용 확인 1 · 기대값 1건 갱신(§STAGE5-PREPARATION A) |
+| **`tests/sql/run_v3_stage4b3_migration_tests.py`** (PGlite · 신규) | **91 / 91** | 구문·트랜잭션·백필·계약·P0-01·P0-02·멱등·롤백 |
+| `tests/sql/run_sql_tests.py` (PGlite · v2.4) | 296 / 296 | v2.4 스키마 회귀 |
+| `tests/concurrency/run_v3_concurrency_tests.py` (실제 PostgreSQL) | 55 / 55 | Stage 3.1 경쟁 회귀 |
+| **`tests/concurrency/run_v3_stage4b3_concurrency_tests.py`** (실제 PostgreSQL · 신규) | **14 / 14** | 철회↔스냅샷 · 삭제↔스냅샷 · 개인/모임 버전 충돌 · 참석자 독립 |
 | `node --test tests/v3/adapter.test.mjs` | **미실행** | 이 환경에 `node` 없음(같은 케이스를 `adapter_browser.py` 로 실행) |
 
 - Stage 4B.3 UI 테스트 상세 결과 JSON: 핸드오프 폴더 `stage4b3_results.json` (`188 passed / 0 failed`).
@@ -212,9 +234,9 @@
 ## 9. 검증하지 못한 것 / 남은 위험
 
 - **실서버 미연결**: 실 OTP 가입·로그인, 실 멀티유저 동기화(팔로워 화면에 개인 명함 색 반영), Realtime, 실 RLS/서버 권한 검증 — Stage 5(별도 테스트 환경). 이번 확인은 mock 어댑터 + 어댑터 계약 테스트까지.
-- **DB 초안 미적용**: `stage4b3_theme_color_draft.sql` 은 실행·구문 검증(PGlite 포함)을 하지 않았습니다. 적용 전 §6 체크리스트(특히 `set_archive_consent`/`delete_my_profile` 의 `card_color=null` 패치)가 필요합니다.
+- **DB 초안 미적용(여전히)**: `stage4b3_theme_color_draft.sql` 은 **로컬 PGlite(91/91) · 로컬 PostgreSQL 동시성(14/14)** 으로만 검증했고 실제 Supabase DB 어디에도 적용하지 않았습니다. 실환경 적용은 Stage 5 — [`STAGE5-PREPARATION.md`](STAGE5-PREPARATION.md) 참고.
 - **Node 러너**: `node` 미설치로 `tests/v3/adapter.test.mjs` 미실행(동일 케이스 Chromium 실행으로 대체).
 - **실기기 Safari**: iOS/iPadOS Safari 실기기 확인은 Jihyun/짚희 몫 — `STAGE4B3-IOS-SAFARI-CHECKLIST.md` 참고. 특히 iOS Safari 에서 `a[download]`(PNG 저장)는 새 탭/공유 시트로 열릴 수 있어 동작 확인이 필요합니다.
-- **CI**: `.github/workflows/ci.yml` 은 v2.4 3개 스위트만 실행합니다(v3 스위트 추가는 별도 결정 — 이번 범위에서 수정하지 않음).
-- **메모리 목업 특성**: 새로고침 시 시드로 돌아가므로 색·테마만 localStorage 캐시로 복원합니다. 프라이버시 설정·관계·모임 등은 세션 내 어댑터 상태이며 실서버(Stage 5)에서 영속됩니다.
+- **CI**: `.github/workflows/ci.yml` 은 v2.4 3개 스위트만 실행합니다(이번 범위에서 수정하지 않음). v3 스위트 추가 제안은 [`V3-CI-PLAN.md`](V3-CI-PLAN.md).
+- **메모리 목업 특성**: 새로고침 시 시드로 돌아가므로 색·테마만 localStorage 캐시로 복원합니다(목업 전용 — 서버 어댑터에서는 서버 DTO 우선). 프라이버시 설정·관계·모임 등은 세션 내 어댑터 상태이며 실서버(Stage 5)에서 영속됩니다.
 - **레거시 카드 컬러 백필**: 서버 `theme='obsidian'` 사용자만 `Obsidian` 으로 백필하고 나머지는 `Ivory` 로 통일합니다(디자인 확정). v2.4 카드 PNG 테마와의 시각 차이는 의도된 디자인 변경입니다.

@@ -3,8 +3,8 @@
    ------------------------------------------------------------
    · 앱 테마 8종 (Deep Teal 기본) — 사용자 "자기 화면"에만 적용. 상대에게 전달하지 않음.
    · 개인 명함 컬러 9종 + 자유 HEX(#RRGGBB) — 글자색은 상대휘도 임계값(0.179)으로 자동 결정.
-   · 모임 명함 컬러 — 모임마다 별도 저장(개인 명함 컬러와 독립).
-   · 저장 키를 appTheme / cardColor / roomCardColor 로 나눠 보관합니다.
+   · 모임 명함 컬러 — 참석자 각자의 모임 명함 기록(모임×사용자)마다 별도 저장(개인·다른 모임과 독립).
+   · 저장 키를 appTheme / cardColor / roomCardColor 로 나눠 보관합니다(캐시는 데모/목업 전용 — 실제 서버 DTO 가 우선).
    · 기존 카드 테마(theme:'ivory'|'obsidian')와 하위 호환: 없거나 레거시면 Ivory 로.
    · 의미 색상(알레르기 #8C2B1D, 경고 #B64A35)은 테마·명함 컬러와 무관하게 고정입니다.
    ============================================================ */
@@ -203,15 +203,19 @@
     writeMap(KEYS.cardColor, m);
     return norm;
   }
-  function getCachedRoomCardColor(gatheringId) {
-    var v = readMap(KEYS.roomCardColor)[gatheringId];
+  /* 모임 명함 컬러 캐시 — 모임×사용자 단위(같은 브라우저에서 사용자를 바꿔도 섞이지 않게). */
+  function roomCacheKey(userId, gatheringId) {
+    return (userId || 'default') + '::' + gatheringId;
+  }
+  function getCachedRoomCardColor(userId, gatheringId) {
+    var v = readMap(KEYS.roomCardColor)[roomCacheKey(userId, gatheringId)];
     return v == null ? null : normalizeCardColor(v);
   }
-  function setCachedRoomCardColor(gatheringId, value) {
+  function setCachedRoomCardColor(userId, gatheringId, value) {
     var norm = normalizeCardColor(value);
     if (!norm) return null;
     var m = readMap(KEYS.roomCardColor);
-    m[gatheringId] = norm;
+    m[roomCacheKey(userId, gatheringId)] = norm;
     writeMap(KEYS.roomCardColor, m);
     return norm;
   }

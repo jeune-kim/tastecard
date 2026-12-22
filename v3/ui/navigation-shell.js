@@ -119,17 +119,25 @@
             var norm = V.Theme.normalizeCardColor(value);
             try {
               if (typeof a.profile.setCardColor === 'function') {
-                await a.profile.setCardColor(norm);
+                await a.profile.setCardColor(norm, { expectedVersion: prof.version });
               } else if (typeof a.profile.save === 'function') {
                 await a.profile.save(Object.assign({}, prof.card, { cardColor: norm }), { expectedVersion: prof.version || 1 });
               }
-              V.Theme.setCachedCardColor(userId, norm);
+              // P1-4: localStorage 캐시는 데모/목업에서만 씁니다(실제 서버에서는 서버 DTO 가 단일 출처).
+              if (o.host && o.host.flags && o.host.flags.cardColorSource === 'mock-local-cache') {
+                V.Theme.setCachedCardColor(userId, norm);
+              }
               if (live()) {
                 await refresh();
                 h.toast('명함 컬러를 ' + norm + '로 저장했습니다.', 'ok');
               }
             } catch (err) {
-              showError('명함 컬러를 저장하지 못했습니다. 다시 시도해 주세요.');
+              if (err && err.code === 'version_conflict') {
+                showError('다른 곳에서 먼저 바뀌었습니다. 새 정보로 다시 불러왔습니다.');
+                if (live()) await refresh();
+              } else {
+                showError('명함 컬러를 저장하지 못했습니다. 다시 시도해 주세요.');
+              }
             }
           }
           return;
@@ -145,6 +153,9 @@
           holder.setAttribute('data-sensitive-excluded', 'true');
           V.CardView.render(holder, sp, { share: true });
           add(root, 'p', '민감 정보 제외 · 실제 외부 전송 없음').className = 'muted';
+          var notice = add(root, 'p', 'Dining Note · Likes · Avoid 같은 자유 입력란에 연락처·알레르기 등 민감한 내용을 직접 적었다면 이미지에 그대로 보일 수 있습니다. 저장 전에 미리보기를 꼭 확인해 주세요.');
+          notice.className = 'muted';
+          notice.setAttribute('data-share-free-text-notice', 'true');
           var srow = add(root, 'div', null);
           srow.className = 'row';
           btn(srow, 'PNG 저장', function () {
