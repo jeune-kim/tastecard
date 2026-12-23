@@ -991,6 +991,13 @@
       e.raw = msg;
       return e;
     }
+    // v3 도메인 힌트(raise exception ... using hint = '...')는 v2.4 문구 표에 없어도 코드를 잃지 않게 보존합니다.
+    //   (예: retry_later · version_required · identity_required — StoreV3.normalizeError 가 KNOWN_CODES 로 매핑)
+    if (hint) {
+      var he = makeError('요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.', hint, { hint: hint });
+      he.raw = msg;
+      return he;
+    }
     // Supabase Auth(GoTrue) 이메일 OTP 오류 코드
     var authCode = String(err.code || '');
     var authMap = {
@@ -1106,6 +1113,19 @@
     rpcRaw: function (name, args) {
       return ensureSupabase().then(function (sb) {
         return rpc(sb, name, args || {});
+      }).catch(function (err) { throw mapError(err); });
+    },
+
+    /**
+     * v3 어댑터(v3/server-adapter.js)가 읽기 전용 뷰(cards_view 등)를 조회하기 위한 통로.
+     * build(q) 는 sb.from(table) 에 select/eq 등 읽기 질의만 붙여 돌려줍니다(쓰기 질의는 쓰지 않음).
+     */
+    selectRaw: function (table, build) {
+      return ensureSupabase().then(function (sb) {
+        return Promise.resolve(build(sb.from(table)));
+      }).then(function (res) {
+        if (res && res.error) throw mapError(res.error);
+        return (res && res.data) || [];
       }).catch(function (err) { throw mapError(err); });
     },
 
@@ -1228,14 +1248,24 @@
           };
         }).catch(function (err) { throw mapError(err); });
       },
-      signOut: function () {
-        return ensureSupabase().then(function (sb) { return sb.auth.signOut(); }).then(function () {
+      /**
+       * 로그아웃 — 기본은 이 기기만(scope 'local').
+       * 2026-12-23 PO 확정: 한 기기 로그아웃이 다른 기기의 세션을 끊지 않습니다.
+       * 모든 기기에서 로그아웃은 signOutAll() 또는 signOut({ scope: 'global' }) 로만 실행합니다.
+       */
+      signOut: function (options) {
+        var scope = (options && options.scope === 'global') ? 'global' : 'local';
+        return ensureSupabase().then(function (sb) { return sb.auth.signOut({ scope: scope }); }).then(function () {
           session.userId = null;
           session.anonymous = null;
           session.ready = true;
           storeUid('');
-          return { ok: true };
+          return { ok: true, scope: scope };
         }).catch(function (err) { throw mapError(err); });
+      },
+      /** 모든 기기에서 로그아웃 — 계정 설정에서 확인 절차를 거쳐서만 호출합니다. */
+      signOutAll: function () {
+        return api.auth.signOut({ scope: 'global' });
       },
       onChange: function (cb) {
         if (typeof cb !== 'function') return function () {};

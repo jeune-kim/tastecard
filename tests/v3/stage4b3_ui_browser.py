@@ -140,10 +140,10 @@ def sec_a(browser):
       return { routes: Object.keys(M.routes), a7: M.STAGE4A7_ROUTES, top: M.top.map(x => x[0]), branches: Object.fromEntries(Object.entries(M.branches).map(([k, v]) => [k, v.map(x => x[0])])) };
     }""")
     check("A3 4A.7 18 라우트 모두 보존", all(r in meta["routes"] for r in meta["a7"]) and len(meta["a7"]) == 18, meta["a7"])
-    check("A4 Stage 4B.3 라우트 theme·share 추가(총 20)", "theme" in meta["routes"] and "share" in meta["routes"] and len(meta["routes"]) == 20)
+    check("A4 Stage 4B.3 라우트 theme·share + Stage 5.3 account 추가(총 21)", "theme" in meta["routes"] and "share" in meta["routes"] and "account" in meta["routes"] and len(meta["routes"]) == 21, len(meta["routes"]))
     check("A5 최상위는 내 카드/내 모임/네트워크 3개 유지", meta["top"] == ["card", "gatherings", "following"])
-    check("A6 하위 메뉴: 내 카드=명함·컬러·공유·설정·차단 / 네트워크=명함첩·검색·팔로워·요청",
-          meta["branches"]["card"] == ["card", "theme", "share", "settings", "blocks"] and meta["branches"]["following"] == ["following", "search", "followers", "inbox"])
+    check("A6 하위 메뉴: 내 카드=명함·컬러·공유·설정·계정 설정·차단 / 네트워크=명함첩·검색·팔로워·요청",
+          meta["branches"]["card"] == ["card", "theme", "share", "settings", "account", "blocks"] and meta["branches"]["following"] == ["following", "search", "followers", "inbox"])
 
     # 쇼룸 잔재 제거
     html = pg.content()
@@ -1461,8 +1461,64 @@ def sec_n(browser):
     c.close()
 
 
+def sec_o(browser):
+    section("O. Stage 5.3 계정 설정 — 기본 로그아웃(local) · 모든 기기에서 로그아웃(global) 별도 버튼 + 확인 절차")
+    c = Ctx(browser)
+    pg = c.page
+    # 내 카드 → '계정 설정' 버튼으로 이동
+    c.click("계정 설정", scope="#root")
+    t = c.text()
+    check("O1 '계정 설정' 버튼 → account 화면(라우트 account) · 제목·두 로그아웃 영역",
+          pg.evaluate("window.__tc3App.state.mode") == "account" and "계정 설정" in t
+          and pg.locator('#root [data-logout-section="local"]').count() == 1 and pg.locator('#root [data-logout-section="global"]').count() == 1, t[:160])
+    btn_local = pg.locator('#root [data-action="logout-local"]')
+    btn_global = pg.locator('#root [data-action="logout-global"]')
+    check("O2 '이 기기에서 로그아웃' · '모든 기기에서 로그아웃' 별도 버튼(서로 다른 영역)",
+          btn_local.count() == 1 and btn_global.count() == 1 and btn_local.inner_text() == "이 기기에서 로그아웃"
+          and btn_global.inner_text() == "모든 기기에서 로그아웃")
+    check("O3 목업(인증 없음)에서는 두 버튼 비활성 + 안내 문구",
+          btn_local.is_disabled() and btn_global.is_disabled() and "서버 로그인 연결 후 사용할 수 있습니다" in t, t[-120:])
+    # 호스트 인증 스텁 주입 후 동작·확인 절차 실측(목업 UI)
+    pg.evaluate("""() => {
+      window.__scopes = [];
+      window.__tc3App.host.auth = { signOut: function (scope) { window.__scopes.push(scope); return Promise.resolve({ ok: true }); } };
+    }""")
+    c.show("account", {})
+    t2 = c.text()
+    btn_local = pg.locator('#root [data-action="logout-local"]')
+    btn_global = pg.locator('#root [data-action="logout-global"]')
+    check("O4 인증 연결 시 두 버튼 활성", (not btn_local.is_disabled()) and (not btn_global.is_disabled()))
+    # 기본 로그아웃: 확인창 없이 local
+    btn_local.click()
+    pg.wait_for_timeout(160)
+    check("O5 '이 기기에서 로그아웃' → 확인창 없이 scope 'local' 호출",
+          pg.evaluate("window.__scopes") == ["local"] and pg.locator("dialog").count() == 0,
+          pg.evaluate("window.__scopes"))
+    # 모든 기기에서 로그아웃: 확인창 → 취소면 호출 없음
+    btn_global.click()
+    pg.wait_for_timeout(160)
+    dlg = pg.locator("dialog")
+    check("O6 '모든 기기에서 로그아웃' → 확인 모달 표시(문구에 모든 기기·세션 종료)",
+          dlg.count() == 1 and "모든 기기" in dlg.inner_text() and "세션" in dlg.inner_text(), dlg.inner_text()[:160] if dlg.count() else "")
+    dlg.get_by_role("button", name="취소", exact=True).click()
+    pg.wait_for_timeout(160)
+    check("O7 확인창 취소 → global 호출 없음(여전히 local 1건)", pg.evaluate("window.__scopes") == ["local"], pg.evaluate("window.__scopes"))
+    btn_global.click()
+    pg.wait_for_timeout(160)
+    pg.locator("dialog").get_by_role("button", name="확인", exact=True).click()
+    pg.wait_for_timeout(200)
+    check("O8 확인창 확인 → scope 'global' 호출 · 상태 문구 표시",
+          pg.evaluate("window.__scopes") == ["local", "global"] and "모든 기기에서 로그아웃되었습니다" in c.text(), pg.evaluate("window.__scopes"))
+    # 기본 로그아웃 정책이 storage.js 기본값도 local 인지(정적 확인)
+    src = open(os.path.join(ROOT, "storage.js"), encoding="utf-8").read()
+    check("O9 storage.js auth.signOut 기본 scope='local' · signOutAll(global) 별도 함수",
+          "var scope = (options && options.scope === 'global') ? 'global' : 'local';" in src
+          and "sb.auth.signOut({ scope: scope })" in src and "signOutAll: function" in src and "scope: 'global'" in src)
+    c.close()
+
+
 def main():
-    sections = [sec_a, sec_b, sec_c, sec_d, sec_e, sec_f, sec_g, sec_h, sec_i, sec_j, sec_m, sec_n, sec_k]
+    sections = [sec_a, sec_b, sec_c, sec_d, sec_e, sec_f, sec_g, sec_h, sec_i, sec_j, sec_m, sec_n, sec_o, sec_k]
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for fn in sections:

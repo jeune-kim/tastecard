@@ -3899,7 +3899,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_uid uuid := public.tastecard_v3_require_uid();
   v_cursor int := greatest(coalesce(p_cursor, 0), 0);
   v_limit int := least(greatest(coalesce(p_limit, 20), 1), 50);
   v_total int := 0;

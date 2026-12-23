@@ -97,6 +97,65 @@
           return;
         }
 
+        // ---- account (Stage 5.3: 로그아웃 정책 — 기본 local · 모든 기기 global 별도 + 확인 절차) ----
+        if (o.mode === 'account') {
+          add(root, 'h1', '계정 설정');
+          var profA = null, acct = null;
+          try { profA = await a.profile.get(); } catch (eA) { profA = null; }
+          try { if (typeof a.account === 'function') acct = await a.account(); } catch (eB) { acct = null; }
+          if (!live()) return;
+          var hasAuth = !!(o.host && o.host.auth && typeof o.host.auth.signOut === 'function');
+          var accSec = add(root, 'section', null);
+          accSec.className = 'tc3-panel';
+          accSec.setAttribute('data-section', 'account');
+          var accName = profA && profA.card && (profA.card.nameKo || profA.card.nameEn);
+          add(accSec, 'p', (accName || '내 계정') + (profA && profA.handle ? ' · @' + profA.handle : '')).className = 'subhead';
+          if (acct) add(accSec, 'p', acct.isPermanent ? '정식 계정 (이메일 로그인 연결됨)' : '익명 세션 (정식 계정 연결 전)');
+          else if (o.viewer) add(accSec, 'p', o.viewer.isPermanent ? '정식 계정' : '익명 세션');
+
+          var localSec = add(accSec, 'div', null);
+          localSec.setAttribute('data-logout-section', 'local');
+          add(localSec, 'h2', '이 기기에서 로그아웃');
+          add(localSec, 'p', '이 기기의 로그인만 해제합니다. 다른 기기의 로그인은 유지됩니다.').className = 'muted';
+          var localStatus = add(localSec, 'p', '');
+          localStatus.setAttribute('role', 'status');
+          var bLocal = button(localSec, '이 기기에서 로그아웃', async function () {
+            if (!hasAuth) return;
+            try {
+              await o.host.auth.signOut('local');
+              localStatus.textContent = '이 기기에서 로그아웃되었습니다.';
+              o.host.toast('이 기기에서 로그아웃되었습니다.', 'ok');
+            } catch (errL) { localStatus.textContent = '로그아웃하지 못했습니다.'; }
+          });
+          bLocal.setAttribute('data-action', 'logout-local');
+          bLocal.disabled = !hasAuth;
+
+          var globalSec = add(accSec, 'div', null);
+          globalSec.setAttribute('data-logout-section', 'global');
+          add(globalSec, 'h2', '모든 기기에서 로그아웃');
+          add(globalSec, 'p', '이 계정으로 로그인된 모든 기기(폰·태블릿·PC)의 세션을 종료합니다.').className = 'muted';
+          var globalStatus = add(globalSec, 'p', '');
+          globalStatus.setAttribute('role', 'status');
+          var bGlobal = button(globalSec, '모든 기기에서 로그아웃', async function () {
+            if (!hasAuth) return;
+            var okAll = await o.host.confirm({
+              title: '모든 기기에서 로그아웃',
+              text: '이 계정으로 로그인된 모든 기기의 세션을 종료합니다. 다른 기기에서도 다시 로그인해야 합니다. 계속할까요?',
+              danger: true
+            });
+            if (!okAll || !live()) return;
+            try {
+              await o.host.auth.signOut('global');
+              globalStatus.textContent = '모든 기기에서 로그아웃되었습니다.';
+              o.host.toast('모든 기기에서 로그아웃되었습니다.', 'ok');
+            } catch (errG) { globalStatus.textContent = '로그아웃하지 못했습니다.'; }
+          }, 'danger');
+          bGlobal.setAttribute('data-action', 'logout-global');
+          bGlobal.disabled = !hasAuth;
+          if (!hasAuth) add(accSec, 'p', '서버 로그인 연결 후 사용할 수 있습니다.').className = 'muted';
+          return;
+        }
+
         // ---- settings ----
         var pair = await Promise.all([a.profile.get(), a.archive.consent()]);
         if (!live()) return;
@@ -185,7 +244,9 @@
           b.disabled = true;
           feedback.textContent = '저장 중…';
           try {
-            await a.profile.setSearchable(search.checked, c.policyVersion);
+            // 검색 노출 동의는 계정 공통 문구 버전(p2.policy.version), Archive 보존은 Archive 문구 버전(c.policyVersion)을 씁니다(서버가 각각 대조).
+            var searchPolicyVersion = (p2.policy && p2.policy.version) || null;
+            await a.profile.setSearchable(search.checked, searchPolicyVersion);
             await a.archive.setConsent(archive.checked, c.policyVersion);
             if (live()) feedback.textContent = '개인정보 설정 저장 완료';
           } catch (err) {

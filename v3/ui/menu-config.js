@@ -18,18 +18,20 @@
   var top = [['card', '내 카드'], ['gatherings', '내 모임'], ['following', '네트워크']];
 
   var branches = {
-    card: [['card', '내 명함'], ['theme', '명함 컬러'], ['share', '공유 미리보기'], ['settings', '개인정보 설정'], ['blocks', '차단 목록']],
+    card: [['card', '내 명함'], ['theme', '명함 컬러'], ['share', '공유 미리보기'], ['settings', '개인정보 설정'], ['account', '계정 설정'], ['blocks', '차단 목록']],
     gatherings: [],
     following: [['following', '명함첩'], ['search', '검색'], ['followers', '팔로워'], ['inbox', '요청']]
   };
 
   /* 4A.7 18 라우트: card settings blocks gatherings room roomForm roomPerson following archive records view search person send followers permissions inbox sent
-     + Stage 4B.3: theme share  → 20 라우트 */
+     + Stage 4B.3: theme share  → 20 라우트
+     + Stage 5.3: account(계정 설정 — 로그아웃 정책) → 21 라우트 */
   var routes = {
     card: ['card', 'card'],
     theme: ['card', 'theme'],
     share: ['card', 'share'],
     settings: ['card', 'settings'],
+    account: ['card', 'account'],
     blocks: ['card', 'blocks'],
     gatherings: ['gatherings', null],
     room: ['gatherings', null],

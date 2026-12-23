@@ -74,6 +74,23 @@
     // Stage 4A — 거절 뒤 재요청 대기·차단 상대 전용 개인 기록
     retry_later: { retryable: true },
     not_blocked: { retryable: false },
+    // Stage 5.3 — v2.4 모임(v3 앱 모임방 연동) 도메인 코드
+    gathering_closed: { retryable: false },
+    gathering_expired: { retryable: false },
+    gathering_full: { retryable: false },
+    invalid_token: { retryable: false },
+    invalid_link: { retryable: false },
+    not_host: { retryable: false },
+    member_banned: { retryable: false },
+    consent_required: { retryable: false },
+    host_cannot_leave: { retryable: false },
+    cannot_kick_host: { retryable: false },
+    target_not_member: { retryable: false },
+    join_attempt_required: { retryable: false },
+    invalid_attempt: { retryable: false },
+    card_not_found: { retryable: false },
+    session_expired: { retryable: false },
+    adult_required: { retryable: false },
     // 이메일 OTP 인증(storage.js auth — GoTrue 오류 코드)
     otp_expired: { retryable: false },
     email_address_invalid: { retryable: false },

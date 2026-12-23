@@ -53,9 +53,12 @@
     var V = global.TasteCardV3;
     var Theme = V.Theme;
     var MemoryAdapter = V.MemoryAdapter;
+    // Stage 5.3 — 실제 서버 연결: 호스트가 __TASTECARD_V3_SERVER__ 를 주입하면(서버 어댑터 + 세션)
+    //   목업 시드 대신 그 어댑터를 씁니다. 주입이 없으면 기존 가상 데이터 모드 그대로입니다.
+    var serverFactory = options.server || global.__TASTECARD_V3_SERVER__ || null;
     var seed = options.seed || SEED;
     var gatherings = options.gatherings || GATHERINGS;
-    var db = options.db || MemoryAdapter.create(seed, { gatherings: JSON.parse(JSON.stringify(gatherings)) });
+    var db = options.db || (serverFactory ? null : MemoryAdapter.create(seed, { gatherings: JSON.parse(JSON.stringify(gatherings)) }));
     // P1-4: localStorage 카드 컬러 캐시 복원은 검수용 목업(__mock === true)에서만 합니다.
     //       실제 서버 어댑터가 주입되면 카드 컬러는 서버 DTO 에서만 읽습니다.
     var isMock = !!(db && db.__mock === true);
@@ -119,7 +122,7 @@
       openJoinGathering: function () { return show('roomForm', { kind: 'join' }); },
       editCard: function () { toast('명함 내용 수정은 기존 편집 화면 연결 단계에서 제공됩니다.'); },
       shareCard: function () { return show('share', {}); },
-      accountSettings: function () { toast('계정 설정은 실제 인증 연결(Stage 5)에서 제공됩니다.'); },
+      accountSettings: function () { return show('account', {}); },
       flags: { v3Enabled: true, schemaExpect: '3.0-stage4b3-draft', gatheringBlockPolicy: 'hide_cards',
                cardColorSource: isMock ? 'mock-local-cache' : 'server', auth: null, notify: null },
       version: '4B.3',
@@ -295,7 +298,7 @@
       }
 
       var mod = ['card', 'theme', 'share', 'view'].indexOf(mode) >= 0 ? V.NavigationShell
-        : ['settings', 'gatherings', 'records'].indexOf(mode) >= 0 ? V.IntegrationSettings
+        : ['settings', 'gatherings', 'records', 'account'].indexOf(mode) >= 0 ? V.IntegrationSettings
         : ['archive', 'blocks'].indexOf(mode) >= 0 ? V.ArchiveDirectory
         : ['following', 'followers'].indexOf(mode) >= 0 ? V.FollowingDirectory
         : mode === 'search' ? V.DiscoverySearch
@@ -325,7 +328,7 @@
     }
 
     /* ---------- 시작 ---------- */
-    if ($actor) {
+    if ($actor && !serverFactory) {
       $actor.replaceChildren();
       seed.forEach(function (u) {
         var opt = doc.createElement('option');
@@ -349,8 +352,28 @@
     };
 
     var ready = (async function () {
-      if (!options.skipSeedRelationships) await seedRelationships();
-      await hydrate($actor.value);
+      if (serverFactory) {
+        // Stage 5.3 — 실제 서버 연결: 세션·프로필에서 화면용 사용자 한 명을 만듭니다.
+        var conn = await serverFactory.connect();
+        seed = [{
+          userId: conn.viewer.userId, handle: conn.viewer.handle || null, isPermanent: conn.viewer.isPermanent === true,
+          card: conn.viewer.card || {}, displayName: conn.viewer.displayName || { ko: '', en: '' }
+        }];
+        db = { adapter: function () { return conn.adapter; } };
+        isMock = false;
+        adapterCache = {};
+        var bar = doc.querySelector('.demo-bar');
+        if (bar) bar.style.display = 'none';
+        var note = doc.querySelector('.demo-note');
+        if (note) note.textContent = '실제 서버 연결 · 테스트 데이터 전용';
+        host.auth = conn.auth || null;
+        host.flags.cardColorSource = 'server';
+        host.flags.auth = conn.auth ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
+        host.version = '5.3';
+      } else if (!options.skipSeedRelationships) {
+        await seedRelationships();
+      }
+      await hydrate(seed[0].userId);
       await show('card', {});
     })();
 

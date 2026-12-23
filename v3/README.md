@@ -216,7 +216,7 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 
 ## 6. Stage 4B.3 통합 (2026-12-23) — `feat/v3.0`
 
-- 앱 진입점: **`v3/index.html`** (가상 데이터 전용 · 외부 요청 0 · CSP `script-src 'self'`)
+- 앱 진입점: **`v3/index.html`** (기본 가상 데이터 전용 · 외부 요청 0 · CSP `script-src 'self'`). Stage 5.3: 호스트가 `window.__TASTECARD_V3_SERVER__` 를 주입하면 실제 서버 어댑터(`v3/server-adapter.js`)로 연결
 - 문서: [`v3/docs/STAGE4B3-INTEGRATION.md`](docs/STAGE4B3-INTEGRATION.md) · [`STAGE4B3-IOS-SAFARI-CHECKLIST.md`](docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md)
 - DB 초안(실행 금지 · 개정 2): [`migrations/v3.0/stage4b3_theme_color_draft.sql`](../migrations/v3.0/stage4b3_theme_color_draft.sql) · 롤백 [`stage4b3_theme_color_rollback_draft.sql`](../migrations/v3.0/stage4b3_theme_color_rollback_draft.sql) · [`stage4b3-impact-analysis.md`](../migrations/v3.0/stage4b3-impact-analysis.md) · [`STAGE5-PREPARATION.md`](docs/STAGE5-PREPARATION.md) · [`V3-CI-PLAN.md`](docs/V3-CI-PLAN.md)
 - 파일: `v3/app.js` · `v3/boot.js` · `v3/theme.js` · `v3/share-png.js` · `v3/styles/v3-network.css` · `v3/logic/search-filter.js` · `v3/mock/memory-adapter.js` · `v3/ui/{card-view,request-flow,relationship,viewer-permissions,discovery-search,following-directory,archive-directory,integration-settings,navigation-shell,room-view,menu-config}.js`
@@ -230,3 +230,12 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 - 어댑터 추가: `normalizeCardColor`·`CARD_COLOR_PRESETS`, `profile.setCardColor(color,{expectedVersion})`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setMyCardColor`·`myCardColor`/`myCardColorVersion` (서버 RPC 는 초안의 `tastecard_v3_set_card_color`·`tastecard_v3_set_my_gathering_card_color`). **R-02: expectedVersion 은 필수 숫자 — 없으면 `version_required` · 음수 `invalid_input`(어댑터·목업·UI 계약).** localStorage 캐시 복원은 목업 전용, 서버 DTO 우선
 - 테스트(개정 3): `tests/v3/stage4b3_ui_browser.py` **214** · `tests/v3/adapter_browser.py` **58**(45+13) · `tests/sql/run_v3_stage4b3_migration_tests.py` **116**(PGlite 초안 검증) · `tests/concurrency/run_v3_stage4b3_concurrency_tests.py` **40**(초안 동시성 · 4회 반복) · 기존 스위트 전부 통과 — 결과는 통합 리포트 §7 · [`STAGE5-PREPARATION.md`](docs/STAGE5-PREPARATION.md)
 - 정책: 기존 개인정보·접근제어 규칙 변경 없음. `v3/schema_v3.sql`·`supabase_schema.sql`·v2.4 파일·`config.js` 무변경.
+
+## 7. Stage 5.3 통합 (2026-12-23) — `feat/v3.0`
+
+- 문서: [`docs/STAGE53-INTEGRATION.md`](docs/STAGE53-INTEGRATION.md) — 7대 기능·모임 취향 6종 실서버 실측 결과·발견/미결·스크린샷 경로
+- 로그아웃 정책(PO 확정): `storage.js auth.signOut()` 기본 `scope:'local'` · `auth.signOutAll()` = `scope:'global'` · 계정 설정 화면(`account` 라우트·21 라우트)에 `이 기기에서 로그아웃`(확인 없음) / `모든 기기에서 로그아웃`(**확인 모달**) 별도 버튼
+- 실서버 UI 연동: `v3/server-adapter.js`(신규 · `StoreV3` + v2.4 모임 RPC + `cards_view`) · `v3/app.js` 서버 모드 부트(`__TASTECARD_V3_SERVER__`) · `storage.js selectRaw` · `store-v3.js` KNOWN_CODES(v2.4 모임 코드) · `mapError` hint 보존
+- 서버 패치: `migrations/v3.0/stage53_anonymous_list_gatherings_patch.sql` — `tastecard_v3_list_gatherings` 를 `require_uid()` 로(익명 게스트 모임방 허용 · v3 원칙 #4). `v3/schema_v3.sql`·Stage 4B.3 초안/롤백에도 반영
+- 테스트: UI 회귀 **223/223** · storage OTP **23/23** · 어댑터 58 · host 25 · v2.4 e2e 370 · PGlite v3 200 · stage3 328 · 4B.3 마이그레이션 116
+- 정책·권한 변경 없음(위 익명 모임 목록 허용 제외). 운영 `main`·운영 DB·`tastecard-preview`·ci.yml 무변경

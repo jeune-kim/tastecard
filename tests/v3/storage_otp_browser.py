@@ -82,8 +82,8 @@ STUB_SDK = r"""
           var s = window.__cfg.verifySession || window.__cfg.session || null;
           return reply(window.__cfg.refreshSession || {}, { user: s ? s.user : null, session: s });
         },
-        signOut: function () {
-          rec('auth.signOut');
+        signOut: function (a) {
+          rec('auth.signOut', a === undefined ? null : a);
           return Promise.resolve({ error: null });
         }
       };
@@ -291,6 +291,31 @@ def main():
         }""")
         r.check("adapter.auth.verify 는 otp_expired 를 Tc3Error(code=otp_expired) 로 보존한다",
                 res.get("name") == "Tc3Error" and res.get("code") == "otp_expired" and res.get("retryable") is False, res)
+
+        # 9. Stage 5.3 로그아웃 정책 — 기본 signOut 은 scope 'local', 모든 기기 로그아웃은 signOutAll/global 별도
+        res = p.evaluate("""async (session) => {
+            window.__reset({ verifySession: session });
+            await TasteCardStore.auth.verifyEmailCode('123456', { email: 'scope@example.com', type: 'email' });
+            window.__calls.length = 0;
+            const r1 = await TasteCardStore.auth.signOut();
+            const c1 = window.__calls.filter(c => c[0] === 'auth.signOut');
+            window.__calls.length = 0;
+            await TasteCardStore.auth.signOutAll();
+            const c2 = window.__calls.filter(c => c[0] === 'auth.signOut');
+            window.__calls.length = 0;
+            await TasteCardStore.auth.signOut({ scope: 'global' });
+            const c3 = window.__calls.filter(c => c[0] === 'auth.signOut');
+            window.__calls.length = 0;
+            await TasteCardStore.auth.signOut({ scope: 'local' });
+            const c4 = window.__calls.filter(c => c[0] === 'auth.signOut');
+            return { r1, c1, c2, c3, c4 };
+        }""", SESSION)
+        r.check("기본 signOut 은 scope 'local' 로 호출한다(다른 기기 세션 유지)",
+                res["c1"] == [["auth.signOut", {"scope": "local"}]] and (res["r1"] or {}).get("scope") == "local", res["c1"])
+        r.check("signOutAll 은 scope 'global' 로 호출한다(모든 기기에서 로그아웃 별도 경로)",
+                res["c2"] == [["auth.signOut", {"scope": "global"}]], res["c2"])
+        r.check("signOut({scope:'global'}) 은 global · signOut({scope:'local'}) 은 local 로 전달된다",
+                res["c3"] == [["auth.signOut", {"scope": "global"}]] and res["c4"] == [["auth.signOut", {"scope": "local"}]], (res["c3"], res["c4"]))
 
         if errs:
             print("  page errors:", errs[:3])

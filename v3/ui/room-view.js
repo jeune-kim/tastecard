@@ -56,14 +56,17 @@
         add(root, 'p', room.memberCount + '명 참여');
         add(root, 'p', '날짜: ' + (room.date || '미정'));
         if (room.description) add(root, 'p', room.description);
-        add(root, 'p', '초대 코드: ' + room.slug);
+        // Stage 5.3 — 실제 서버 모드에서는 방장에게만 초대 코드(모임 코드 + 초대 토큰)가 내려옵니다.
+        //   목업에서는 inviteCode 가 없으므로 기존처럼 slug 를 그대로 씀니다.
+        var inviteCode = room.inviteCode || room.slug;
+        add(root, 'p', '초대 코드: ' + inviteCode);
         var code = add(root, 'input', null);
-        code.value = room.slug;
+        code.value = inviteCode;
         code.readOnly = true;
         code.setAttribute('aria-label', '초대 코드');
         btn(root, '초대 코드 복사', async function () {
           try {
-            await global.navigator.clipboard.writeText(room.slug);
+            await global.navigator.clipboard.writeText(inviteCode);
             h.toast('초대 코드 복사 완료', 'ok');
           } catch (err) {
             code.select();
@@ -336,7 +339,9 @@
       form.appendChild(ds);
     } else {
       var hint = doc.createElement('p');
-      hint.textContent = '가상 테스트 코드: demo-room-1 (또는 모임 상세의 초대 코드)';
+      hint.textContent = (h && h.flags && h.flags.cardColorSource === 'server')
+        ? '모임 상세 화면의 초대 코드를 붙여넣어 주세요.'
+        : '가상 테스트 코드: demo-room-1 (또는 모임 상세의 초대 코드)';
       hint.className = 'muted';
       form.appendChild(hint);
     }

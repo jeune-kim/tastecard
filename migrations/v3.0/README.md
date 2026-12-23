@@ -180,3 +180,10 @@ LD_PRELOAD=... NSS_WRAPPER_... python3 tests/concurrency/run_v3_concurrency_test
 v2.4 회귀: `tests/sql/run_sql_tests.py`(296) · `tests/e2e.py`(370) · `tests/concurrency/run_concurrency_tests.py`(27).
 
 > `run_v3_concurrency_tests.py` 는 번들 PostgreSQL(pgserver)을 띄웁니다. 이 작업 환경처럼 `/etc/passwd` 에 현재 uid 항목이 없는 컨테이너에서는 `libnss_wrapper`(`NSS_WRAPPER_PASSWD`/`GROUP` + `LD_PRELOAD`)로 uid 조회를 통과시켜 실행합니다(CI 표준 우분투에서는 그대로 실행).
+
+## 7. Stage 5.3 패치 — `tastecard_v3_list_gatherings` 익명(게스트) 허용
+
+- 파일: `migrations/v3.0/stage53_anonymous_list_gatherings_patch.sql` (멱등 · 함수 1개 교체)
+- 배경: 실서버 연동에서 익명 게스트가 v3 모임방(`gatherings.list`)에 들어가지 못함(42501 `identity_required`). v3 원칙 #4(익명 모임 흐름 유지)에 맞춰 `require_permanent()` → `require_uid()`.
+- 적용 순서: `supabase_schema.sql` → `v3/schema_v3.sql` → `migrations/v3.0/stage4b3_theme_color_draft.sql` → **이 패치**. (`v3/schema_v3.sql`·Stage 4B.3 초안/롤백 파일의 같은 함수도 함께 갱신되어 있어 새로 부트스트랩하면 이 파일 없이도 반영됨.)
+- 적용 완료: `tastecard-seoul-v3` (Stage 5.3 · 2026-12-23). `v3/schema_v3.sql` 단독 적용 프로젝트(PGlite 테스트 포함)에도 포함.
