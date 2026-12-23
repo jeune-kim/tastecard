@@ -4693,26 +4693,33 @@ grant execute on function public.tastecard_v3_prune_private_data(boolean, int) t
 revoke all on function public.tastecard_v3_archive_block_guard() from public, anon, authenticated;
 
 -- ============================================================
--- 11d. Realtime — supabase_realtime publication 에 v3 테이블 6개를 멱등 추가
---      · v3 실시간 구독 대상: follows · follow_permissions · follow_requests ·
---        profile_cards · blocks · archive_entries (v3/STAGE3-INTEGRATION.md §7)
---      · profile_sensitive(연락처·알레르기)·archive_consents·v3_settings 등은
---        발행하지 않습니다(민감정보·운영 설정).
+-- 11d. Realtime — supabase_realtime publication (Stage 5.4 개인정보 우선 축소)
+--      · Stage 5.3 까지 v3 테이블 6개(follows · follow_permissions · follow_requests ·
+--        profile_cards · blocks · archive_entries)를 발행했습니다.
+--      · Stage 5.4 실서버 검증: Supabase Realtime 의 postgres_changes 는 INSERT/UPDATE 만
+--        RLS 로 행을 거릅니다. DELETE 이벤트는 RLS 필터 없이 모든 구독자(익명 세션·anon key 포함)
+--        에게 old_record 와 함께 전달됩니다.
+--        · follows / follow_permissions / blocks : PK 가 두 사용자 id → DELETE 가
+--          "누가 누구와 팔로우/차단"을 전 구독자에게 노출(차단 사실 비노출 원칙 위반).
+--        · profile_cards / archive_entries : 명함·보관 데이터 → DELETE 노출 차단 대상.
+--      · 그래서 위 5개 테이블은 publication 에서 제외합니다(기존 프로젝트도 제거).
+--        - 남기는 것: follow_requests — DELETE 의 old_record 가 요청 id(PK) 하나뿐이라
+--          관계·사용자 식별자를 노출하지 않고, INSERT/UPDATE 는 RLS 대로 당사자에게만 갑니다.
+--          (v3 앱의 실시간 용도는 "새 요청 도착 → 요청 배지 재조회" 하나입니다.)
+--        - cards 는 v2.4 기존 발행(v2.4 모임방 실시간)이라 이 스키마가 바꾸지 않습니다.
+--      · profile_sensitive(연락처·알레르기)·archive_consents·v3_settings 등은 발행하지 않습니다.
 --      · 로컬 PGlite·일반 PostgreSQL 에는 supabase_realtime publication 이 없을 수 있어
---        존재할 때만, 그리고 아직 없는 테이블만 추가합니다(재실행 멱등).
---      · RLS 가 켜진 테이블의 UPDATE/DELETE 도 policy 평가가 가능하도록
---        replica identity full 을 함께 설정합니다(v2.4 cards 와 같은 방식).
+--        존재할 때만 동작합니다(재실행 멱등).
+--      · follow_requests 만 replica identity full 을 유지합니다(v2.4 cards 와 같은 방식).
 -- ============================================================
 do $$
 declare
-  v_tables text[] := array[
-    'follows', 'follow_permissions', 'follow_requests',
-    'profile_cards', 'blocks', 'archive_entries'
-  ];
+  v_keep text[] := array['follow_requests'];
+  v_removed text[] := array['follows', 'follow_permissions', 'profile_cards', 'blocks', 'archive_entries'];
   v_table text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach v_table in array v_tables loop
+    foreach v_table in array v_keep loop
       if not exists (
         select 1 from pg_publication_tables
          where pubname = 'supabase_realtime'
@@ -4725,6 +4732,21 @@ begin
         execute format('alter table public.%I replica identity full', v_table);
       exception when others then
         raise notice 'replica identity 설정을 건너뜁니다(%): %', v_table, sqlerrm;
+      end;
+    end loop;
+    foreach v_table in array v_removed loop
+      if exists (
+        select 1 from pg_publication_tables
+         where pubname = 'supabase_realtime'
+           and schemaname = 'public'
+           and tablename = v_table
+      ) then
+        execute format('alter publication supabase_realtime drop table public.%I', v_table);
+      end if;
+      begin
+        execute format('alter table public.%I replica identity default', v_table);
+      exception when others then
+        raise notice 'replica identity 초기화를 건너뜁니다(%): %', v_table, sqlerrm;
       end;
     end loop;
   else

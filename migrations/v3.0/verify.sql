@@ -143,17 +143,19 @@ select 'cleanup_source_has_archive_guard' as section,
 --       helper_has_archive_consents = true, helper_guards_all_10 = true
 --       (정리 함수 본문에 archive_entries 문자열이 직접 없다고 보호가 없는 것이 아닙니다.)
 
--- 16. Realtime publication — v3 테이블 6개 -------------------------------
+-- 16. Realtime publication — Stage 5.4: v3 는 follow_requests 1개만 -------------
 select 'realtime_publication' as section,
-       count(*) filter (where tablename in ('follows','follow_permissions','follow_requests',
-                                            'profile_cards','blocks','archive_entries')) as v3_tables,
+       count(*) filter (where tablename = 'follow_requests') as v3_tables,
+       count(*) filter (where tablename in ('follows','follow_permissions','profile_cards',
+                                            'blocks','archive_entries')) as excluded_risk_tables,
        coalesce(bool_or(tablename = 'profile_sensitive'), false) as includes_sensitive,
        coalesce(bool_or(tablename = 'archive_consents'), false) as includes_archive_consents
   from pg_publication_tables
  where pubname = 'supabase_realtime' and schemaname = 'public';
--- 기대: v3_tables = 6, includes_sensitive = false, includes_archive_consents = false
+-- 기대: v3_tables = 1, excluded_risk_tables = 0, includes_sensitive = false, includes_archive_consents = false
 --       (supabase_realtime publication 이 없는 로컬 DB 에서는 v3_tables = 0 인 1행이 나옵니다.)
---       목록: follows · follow_permissions · follow_requests · profile_cards · blocks · archive_entries
+--       유지: follow_requests · cards(v2.4 기존) / 제외: follows · follow_permissions ·
+--       profile_cards · blocks · archive_entries (DELETE 이벤트 RLS 미적용 대응 — Stage 5.4)
 
 -- 17. 이름 검색 opt-out 전환(Stage 4A.1) — 기본값·명시 선택 컬럼·마이그레이션 마커 ----
 select 'search_opt_out' as section,

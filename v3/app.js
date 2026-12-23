@@ -71,6 +71,7 @@
 
     var state = { mode: 'card', params: {}, generation: 0 };
     var mounted = null, unsubscribe = null, toastTimer = null;
+    var currentInvalidate = null;
     var adapterCache = {};
 
     function getAdapter(userId) {
@@ -195,6 +196,7 @@
       };
       var invalidate = function () { updateBadge(); };
       unsubscribe = adapter.subscribe(invalidate);
+      currentInvalidate = invalidate;
       updateBadge();
 
       if (mode === 'roomForm') {
@@ -348,7 +350,10 @@
     }
 
     doc.onvisibilitychange = function () {
-      if (!doc.hidden && mounted && mounted.refresh) { /* 목록은 포커스 복귀 시 갱신 가능 */ }
+      if (doc.hidden) return;
+      // Stage 5.4 — 실시간 대신 재조회: 탭으로 돌아오면 배지와 현재 화면을 서버에서 다시 읽습니다.
+      try { if (currentInvalidate) currentInvalidate(); } catch (e1) { /* ignore */ }
+      try { if (mounted && typeof mounted.refresh === 'function') mounted.refresh(); } catch (e2) { /* ignore */ }
     };
 
     var ready = (async function () {

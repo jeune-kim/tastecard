@@ -1129,6 +1129,16 @@
       }).catch(function (err) { throw mapError(err); });
     },
 
+    /**
+     * Stage 5.4 — v3 실시간 구독 통로.
+     * 같은 세션(토큰 저장소·갱신)을 쓰는 Supabase 클라이언트를 그대로 돌려줍니다(추가 로그인 없음).
+     * v3/server-adapter.js 의 ServerAdapter.createRealtime({ client }) 에 넘겨 follow_requests 만 구독합니다.
+     * (INSERT/UPDATE 이벤트는 RLS 로 거르고, DELETE 는 RLS 미적용이라 구독하지 않음 — Stage 5.4)
+     */
+    realtimeClient: function () {
+      return ensureSupabase();
+    },
+
     ensureSessionInfo: function () {
       return ensureSession().then(function (s) {
         return { userId: s.userId, anonymous: s.anonymous, error: s.error };

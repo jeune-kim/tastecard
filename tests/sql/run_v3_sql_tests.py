@@ -1105,12 +1105,13 @@ def main():
         again2 = db.rerun()
         r.check("publication 이 있는 상태에서 v3 스키마 적용(재실행)이 오류 없이 끝난다",
                 again2.get("ok") is True, json.dumps(again2, ensure_ascii=False)[:300])
-        EXPECTED_RT = sorted(["follows", "follow_permissions", "follow_requests",
-                              "profile_cards", "blocks", "archive_entries"])
+        EXPECTED_RT = sorted(["follow_requests"])
         pt = db.q("""select tablename from pg_publication_tables
                       where pubname = 'supabase_realtime' and schemaname = 'public' order by 1""")
         tabs = [x["tablename"] for x in (pt.get("rows") or [])]
-        r.check("supabase_realtime publication 에 v3 테이블 6개가 추가된다", tabs == EXPECTED_RT, tabs)
+        r.check("supabase_realtime publication 에 v3 테이블은 follow_requests 1개만 추가된다(Stage 5.4)", tabs == EXPECTED_RT, tabs)
+        r.check("DELETE 노출 위험 테이블 5개는 Realtime 발행 대상이 아니다(Stage 5.4)",
+                not any(t in tabs for t in ["follows", "follow_permissions", "profile_cards", "blocks", "archive_entries"]), tabs)
         r.check("민감정보·운영 테이블은 Realtime 발행 대상이 아니다",
                 not any(t in tabs for t in ["profile_sensitive", "archive_consents", "v3_settings",
                                             "account_recovery_codes", "recovery_tickets", "network_events"]), tabs)
@@ -1124,9 +1125,10 @@ def main():
                       join pg_namespace n on n.oid = c.relnamespace
                      where n.nspname = 'public' and c.relname = any(array['follows','follow_permissions',
                        'follow_requests','profile_cards','blocks','archive_entries'])""")
-        notfull = [x["relname"] for x in (ri.get("rows") or []) if x.get("relreplident") != "f"]
-        r.check("Realtime 대상 6개 테이블은 replica identity full",
-                not notfull and len(ri.get("rows") or []) == 6, notfull)
+        rep = {x["relname"]: x.get("relreplident") for x in (ri.get("rows") or [])}
+        r.check("Realtime 대상 follow_requests 는 replica identity full", rep.get("follow_requests") == "f", rep)
+        r.check("발행 제외 5개 테이블은 replica identity default",
+                all(rep.get(t) == "d" for t in ["follows", "follow_permissions", "profile_cards", "blocks", "archive_entries"]), rep)
 
         # verify.sql §15 와 같은 판정 — 정리 함수는 헬퍼를 호출하고, 헬퍼가 보호 테이블 10개를 본다.
         vq = db.one("""with defs as (

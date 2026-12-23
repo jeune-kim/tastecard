@@ -4,7 +4,7 @@
 > 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
-- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18** · **Stage 4A.2 반영: 2026-12-18** · **Stage 4B.3 통합 반영: 2026-12-23**
+- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18** · **Stage 4A.2 반영: 2026-12-18** · **Stage 4B.3 통합 반영: 2026-12-23** · **Stage 5.4 보안 검증 반영: 2026-12-23**
 - 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`) → 2026-12-18 `main`(Turnstile 준비) 병합
 - 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
 - 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
@@ -209,6 +209,7 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 13. ~~픽희: **Stage 4B.3 — 4A.7 기능 전수 보존 + 4B.3 디자인(A+D · Deep Teal) 통합**~~ → **완료**(2026-12-23 · `v3/docs/STAGE4B3-INTEGRATION.md` · UI 회귀 188 checks)
 13b. ~~픽희: **Stage 4B.3 짚희 P0·P1 수정**~~ → **완료**(2026-12-23 · 참석자별 모임 명함 색 소유권 · Archive 파기 정합성 · P1-1..9 · `v3/docs/STAGE5-PREPARATION.md` · `v3/docs/V3-CI-PLAN.md` · UI 213 · 어댑터 57 · 마이그레이션 PGlite 91 · 동시성 14)
 13c. ~~픽희: **Stage 4B.3 2차 검토 R-01~R-03 수정**~~ → **완료**(2026-12-23 · R-01 Archive CHECK NULL/타입 강제 · R-02 `p_expected_version` 필수(어댑터·목업·UI 포함) · R-03 잠금 순서 `gatherings→gathering_members→cards` 통일·동시성 5모드 · UI 214 · 어댑터 58 · 마이그레이션 PGlite 116 · 동시성 40×4회)
+13d. ~~픽희: **Stage 5.4 보안 검증 · Realtime publication 축소 · 재조회 갱신**~~ → **완료**(2026-12-23 · `v3/docs/STAGE54-INTEGRATION.md` · 11항목 실서버 검증 · 5개 테이블 publication 제외 · `ServerAdapter.createRealtime` · `visibilitychange` 재조회 · v3 SQL 202 · realtime adapter 7 · 로컬 스위트 1648/0)
 14. Stage 5: `migrations/v3.0/stage4b3_theme_color_draft.sql` 검토·적용(별도 테스트 환경) · 실 OTP·멀티유저 동기화·Realtime·실 RLS/서버 권한 검증
 15. iOS/iPadOS Safari 실기기 확인 → `v3/docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md`
 

@@ -26,6 +26,52 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (global) {
   'use strict';
 
+  /**
+   * Stage 5.4 — Realtime 안전 구독 팩토리.
+   *   · Supabase Realtime 의 postgres_changes 는 INSERT/UPDATE 만 RLS 로 행을 거릅니다.
+   *     DELETE 는 RLS 필터 없이 모든 구독자에게 전달되므로, 구독 이벤트 자체를 INSERT/UPDATE 로만 엽니다.
+   *   · 발행 대상도 Stage 5.4 publication 축소로 follow_requests 하나만 남습니다(v3/schema_v3.sql §11d).
+   *   · 수신 payload 는 화면에 쓰지 않고 "바뀜" 신호로만 씁니다(UI 는 다시 조회 · 어댑터는 캐시 없음).
+   *   · 사용: ServerAdapter.create({ ..., realtimeClient: sb }) 또는 realtime: ServerAdapter.createRealtime({ client: sb })
+   *   · 반환: realtimeImpl({ tables, onChange }) → unsubscribe 함수. client.channel 이 없으면 오류.
+   */
+  function createRealtime(opts) {
+    var o = opts || {};
+    var client = o.client;
+    var table = o.table || 'follow_requests';
+    var events = Array.isArray(o.events) ? o.events.slice() : ['INSERT', 'UPDATE'];
+    if (!client || typeof client.channel !== 'function') {
+      throw new Error('Realtime client(channel)가 필요합니다.');
+    }
+    // 안전 불변식: DELETE 는 구독하지 않습니다(RLS 미적용 · Stage 5.4 실측).
+    events = events.filter(function (ev) { return String(ev).toUpperCase() !== 'DELETE'; });
+    var seq = 0;
+    return function realtimeImpl(params) {
+      var p = params || {};
+      var onChange = p.onChange;
+      if (typeof onChange !== 'function') return function () {};
+      var name = (o.channelPrefix || 'tc3-rt') + '-' + (++seq);
+      var channel = client.channel(name);
+      events.forEach(function (ev) {
+        channel = channel.on('postgres_changes', { event: ev, schema: 'public', table: table }, function (payload) {
+          onChange({
+            type: 'request:changed',
+            table: table,
+            action: (payload && payload.eventType) || ev,
+            at: new Date().toISOString()
+          });
+        });
+      });
+      if (typeof channel.subscribe === 'function') channel.subscribe();
+      return function () {
+        try {
+          if (client && typeof client.removeChannel === 'function') client.removeChannel(channel);
+          else if (channel && typeof channel.unsubscribe === 'function') channel.unsubscribe();
+        } catch (e) { /* ignore */ }
+      };
+    };
+  }
+
   function create(opts) {
     var o = opts || {};
     if (typeof o.rpc !== 'function') throw new Error('rpc 통로가 필요합니다.');
@@ -37,7 +83,11 @@
     var sessionFn = typeof o.session === 'function' ? o.session : function () {
       return { userId: null, isPermanent: false, handle: null };
     };
-    var base = SV.create({ rpc: rpc, session: sessionFn, auth: o.auth || null, realtime: o.realtime || null });
+    // Stage 5.4 — 실시간은 안전 범위만: follow_requests INSERT/UPDATE 구독(신호로만 사용 · 재조회).
+    //   o.realtime(함수)을 그대로 쓰거나, o.realtimeClient(Supabase client)를 주면 createRealtime 로 만듭니다.
+    var realtimeImpl = typeof o.realtime === 'function' ? o.realtime
+      : (o.realtimeClient ? createRealtime({ client: o.realtimeClient }) : null);
+    var base = SV.create({ rpc: rpc, session: sessionFn, auth: o.auth || null, realtime: realtimeImpl });
     var state = { policyVersion: null };
 
     function call(name, args) {
@@ -373,7 +423,7 @@
     };
   }
 
-  return { create: create, toGatheringPayload: function (card) {
+  return { create: create, createRealtime: createRealtime, toGatheringPayload: function (card) {
     var c = card || {};
     return {
       name_ko: c.nameKo || '', name_en: c.nameEn || '', role: c.role || '',

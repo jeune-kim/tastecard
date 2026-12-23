@@ -47,37 +47,38 @@
 | `expire_requests`·`prune_private_data` | authenticated 실행 불가 / service_role 실행 가능 |
 | `cleanup_orphan_anon_users` | authenticated 실행 불가 / service_role 실행 가능 · `tastecard_v3_has_network_data` 헬퍼 경유 · Archive 포함 v3 보호 조건 10개 |
 | `pg_cron` 3잡 (`cron.job`) | `tc3-expire-requests` · `tc3-prune-private` · `tc3-cleanup-anon` 등록됨 |
-| Realtime publication (verify §16) | v3 테이블 6개 · `profile_sensitive`·`archive_consents` 미포함 |
+| Realtime publication (verify §16) | **Stage 5.4 축소** — v3 는 `follow_requests` 1개만 · 위험 5개 테이블 제외 · `profile_sensitive`·`archive_consents` 미포함 |
 
-## 1-1. Realtime publication (`supabase_realtime`)
+## 1-1. Realtime publication (`supabase_realtime`) — Stage 5.4 축소
 
-`v3/schema_v3.sql` 11d 장이 v3 테이블 6개를 `supabase_realtime` publication 에 **멱등**으로 추가합니다.
+> **Stage 5.4 보안 검증 결과(2026-12-23, `tastecard-seoul-v3` 실측)**: Supabase Realtime 의 `postgres_changes` 는
+> **INSERT/UPDATE 만 RLS 로 행을 거르고, DELETE 이벤트는 RLS 필터 없이 모든 구독자(익명 세션·anon key 포함)에게**
+> `old_record` 와 함께 전달됩니다.
+> · `follows`·`follow_permissions`·`blocks` 는 PK 가 두 사용자 id 라서 DELETE 가 **"누가 누구와 팔로우/차단"** 을 전 구독자에게 노출함(차단 사실 비노출 원칙 위반).
+> · `profile_cards`·`archive_entries` 는 명함·보관 데이터라 역시 제외함.
+> · `follow_requests` 는 DELETE `old_record` 가 요청 id(PK) 하나뿐(관계·식별자 없음)이고 INSERT/UPDATE 는 RLS 대로 당사자에게만 감 → **유지**.
+> · `cards` 는 **v2.4 기존 발행**(v2.4 모임방 Realtime)이라 v3 스키마가 바꾸지 않음. DELETE `old_record` 는 `id`(PK) 하나뿐이고 INSERT/UPDATE 는 RLS 대로 모임 멤버·비차단 상대에게만 감.
 
-| 테이블 | 용도 |
-|---|---|
-| `follows` | 팔로우 관계 변동 |
-| `follow_permissions` | 상대별 연락처·알레르기 공개 권한 변동 |
-| `follow_requests` | 요청 도착·수락·거절 |
-| `profile_cards` | 상대 명함 갱신 |
-| `blocks` | 차단 |
-| `archive_entries` | 보관 명함(Archive) 변동 |
+`v3/schema_v3.sql` 11d 장은 `supabase_realtime` publication 에서 v3 테이블 중 **`follow_requests` 1개만** 발행하고
+나머지 5개(`follows`·`follow_permissions`·`profile_cards`·`blocks`·`archive_entries`)는 **제거**하며(`replica identity default` 로 복귀),
+기존 프로젝트에도 같은 변화를 적용합니다(재실행 멱등). 별도 패치: `stage54_realtime_publication_narrow.sql` (롤백 초안 동봉).
+
+| 테이블 | 발행 | 용도 / 사유 |
+|---|---|---|
+| `follow_requests` | **유지** | 요청 도착·수락·거절 → 요청 배지 재조회 신호. DELETE `old_record` = id 뿐 |
+| `follows` | 제외 | DELETE `old_record` 에 follower_id+followee_id 노출(관계 유출) |
+| `follow_permissions` | 제외 | DELETE `old_record` 에 follower_id+followee_id 노출(관계 유출) |
+| `blocks` | 제외 | DELETE `old_record` 에 blocker_id+blocked_id 노출(차단 사실 유출) |
+| `profile_cards` | 제외 | 명함 프로필 데이터 DELETE 노출 차단 |
+| `archive_entries` | 제외 | 보관 명함 데이터 DELETE 노출 차단 |
+| `cards` | (v2.4 기존) | v2.4 모임방 Realtime — DELETE `old_record` id 뿐 · INSERT/UPDATE RLS |
 
 - `profile_sensitive`(연락처·알레르기) · `archive_consents` · `v3_settings` 등은 **발행하지 않습니다.**
 - Supabase 프로젝트에는 `supabase_realtime` publication 이 기본으로 있으므로 `v3/schema_v3.sql` 을 실행하면
-  자동으로 추가됩니다(이미 들어 있는 테이블은 건너뜀). publication 이 없는 로컬 PostgreSQL/PGlite 에서는
-  아무 일도 하지 않고 통과합니다. 같은 루프에서 `replica identity full` 도 함께 설정합니다(v2.4 `cards` 와 같은 방식).
-- 이미 스키마를 적용한 프로젝트는 **`v3/schema_v3.sql` 을 한 번 더 실행**하면 됩니다(멱등).
-  수동으로 추가할 때는 아래를 한 번씩 실행합니다(이미 들어 있는 테이블을 다시 추가하면 오류가 나므로 스키마 재실행 권장).
-  ```sql
-  alter publication supabase_realtime add table public.follows;
-  alter publication supabase_realtime add table public.follow_permissions;
-  alter publication supabase_realtime add table public.follow_requests;
-  alter publication supabase_realtime add table public.profile_cards;
-  alter publication supabase_realtime add table public.blocks;
-  alter publication supabase_realtime add table public.archive_entries;
-  ```
-- 확인: `migrations/v3.0/verify.sql` §16 (`v3_tables = 6`, `includes_sensitive = false`, `includes_archive_consents = false`).
-  또는 Supabase Dashboard → Database → Publications → `supabase_realtime`.
+  자동으로 적용됩니다. publication 이 없는 로컬 PostgreSQL/PGlite 에서는 아무 일도 하지 않고 통과합니다.
+- 이미 스키마를 적용한 프로젝트는 **`v3/schema_v3.sql` 을 한 번 더 실행**하거나 `stage54_realtime_publication_narrow.sql` 을 실행합니다(멱등).
+- 확인: `migrations/v3.0/verify.sql` §16 (`v3_tables = 1`, `excluded_risk_tables = 0`, `includes_sensitive = false`, `includes_archive_consents = false`).
+  또는 Supabase Dashboard → Database → Publications → `supabase_realtime` (v3 는 `follow_requests` 만).
 - RLS 는 그대로 적용됩니다. 구독은 로그인한 사용자 토큰으로 하고, payload 는 id·동작만 받아 재조회합니다
   (`v3/STAGE3-INTEGRATION.md` §7).
 
