@@ -4276,7 +4276,9 @@ begin
        'tastecard_v3_expire_request_if_due', 'tastecard_v3_private_record_scope',
        'tastecard_v3_pair_key', 'tastecard_v3_lock_pair', 'tastecard_v3_lock_archive_subject',
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
-       'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
+       'tastecard_v3_assert_note_target', 'tastecard_v3_group_json',
+       -- Stage 5.4.1
+       'tastecard_v3_follow_request_signal'
      )
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
@@ -4285,6 +4287,11 @@ begin
   -- 9-a2. RLS 정책이 직접 호출하는 헬퍼 — authenticated 실행이 필요합니다.
   execute 'revoke all on function public.tastecard_v3_blocked(uuid, uuid) from public, anon';
   execute 'grant execute on function public.tastecard_v3_blocked(uuid, uuid) to authenticated';
+  -- Stage 5.4.1 — §11d-1 에서 정의되므로(재실행 시 존재) 있을 때만 조정합니다.
+  if to_regprocedure('public.tastecard_v3_session_alive()') is not null then
+    execute 'revoke all on function public.tastecard_v3_session_alive() from public, anon';
+    execute 'grant execute on function public.tastecard_v3_session_alive() to authenticated';
+  end if;
 
   -- 9-b. 공개 RPC: authenticated 만
   for f in
@@ -4316,7 +4323,9 @@ begin
        'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
        'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
-       'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings'
+       'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings',
+       -- Stage 5.4.1
+       'tastecard_v3_get_gathering_roster'
      )
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
@@ -4388,7 +4397,9 @@ begin
        'tastecard_v3_expire_request_if_due', 'tastecard_v3_private_record_scope',
        'tastecard_v3_pair_key', 'tastecard_v3_lock_pair', 'tastecard_v3_lock_archive_subject',
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
-       'tastecard_v3_assert_note_target', 'tastecard_v3_group_json'
+       'tastecard_v3_assert_note_target', 'tastecard_v3_group_json',
+       -- Stage 5.4.1
+       'tastecard_v3_follow_request_signal'
      )
      and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'));
 
@@ -4429,7 +4440,9 @@ begin
        'tastecard_v3_list_groups', 'tastecard_v3_create_group', 'tastecard_v3_rename_group',
        'tastecard_v3_remove_group', 'tastecard_v3_set_group_members',
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
-       'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings'
+       'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings',
+       -- Stage 5.4.1
+       'tastecard_v3_get_gathering_roster'
      )
      and not has_function_privilege('authenticated', p.oid, 'execute');
 
@@ -4693,29 +4706,33 @@ grant execute on function public.tastecard_v3_prune_private_data(boolean, int) t
 revoke all on function public.tastecard_v3_archive_block_guard() from public, anon, authenticated;
 
 -- ============================================================
--- 11d. Realtime — supabase_realtime publication (Stage 5.4 개인정보 우선 축소)
---      · Stage 5.3 까지 v3 테이블 6개(follows · follow_permissions · follow_requests ·
---        profile_cards · blocks · archive_entries)를 발행했습니다.
+-- 11d. Realtime — Stage 5.4.1 Private Broadcast 최소 신호 (테이블 publication 0개)
 --      · Stage 5.4 실서버 검증: Supabase Realtime 의 postgres_changes 는 INSERT/UPDATE 만
 --        RLS 로 행을 거릅니다. DELETE 이벤트는 RLS 필터 없이 모든 구독자(익명 세션·anon key 포함)
---        에게 old_record 와 함께 전달됩니다.
---        · follows / follow_permissions / blocks : PK 가 두 사용자 id → DELETE 가
---          "누가 누구와 팔로우/차단"을 전 구독자에게 노출(차단 사실 비노출 원칙 위반).
---        · profile_cards / archive_entries : 명함·보관 데이터 → DELETE 노출 차단 대상.
---      · 그래서 위 5개 테이블은 publication 에서 제외합니다(기존 프로젝트도 제거).
---        - 남기는 것: follow_requests — DELETE 의 old_record 가 요청 id(PK) 하나뿐이라
---          관계·사용자 식별자를 노출하지 않고, INSERT/UPDATE 는 RLS 대로 당사자에게만 갑니다.
---          (v3 앱의 실시간 용도는 "새 요청 도착 → 요청 배지 재조회" 하나입니다.)
---        - cards 는 v2.4 기존 발행(v2.4 모임방 실시간)이라 이 스키마가 바꾸지 않습니다.
+--        에게 old_record 와 함께 전달됩니다(follows · follow_permissions · blocks 는 관계/차단 노출).
+--      · Stage 5.4 에서 위험 5개 테이블을 publication 에서 제외하고 follow_requests 1개만 남겼으나,
+--        Stage 5.4.1(PO 승인)에서 **원본 테이블 직접 구독을 완전히 없앱니다** — v3 테이블은
+--        supabase_realtime publication 에 넣지 않습니다(v_keep 없음 · 기존 프로젝트는 제거).
+--        · cards 는 v2.4 기존 발행(v2.4 모임방 실시간)이라 이 스키마가 바꾸지 않습니다.
+--      · v3 앱의 실시간 용도는 "follow_requests 가 바뀌었다"는 신호 하나뿐입니다.
+--        → follow_requests AFTER INSERT/UPDATE/DELETE 트리거가 realtime.send(...) 로
+--          payload {"kind":"follow_request_changed"} · event 'signal' · topic 'user:<uid>' · private=true
+--          신호만 보냅니다(관계·id·카드 데이터 0 — realtime.send 가 붙이는 임의 UUID 'id' 는 데이터 아님).
+--          알림 대상: INSERT → target_id / UPDATE → target_id + requester_id / DELETE → OLD 의 둘.
+--        → 수신 권한은 realtime.messages RLS select 정책이 강제합니다:
+--          topic = 'user:' || auth.uid() 인 authenticated 만 읽을 수 있습니다(private 채널 → Realtime 이
+--          realtime.authorize 로 SELECT 정책을 평가). 익명·타인은 신호 자체를 받지 못합니다.
+--        → 기존 연결 철회: 신호에 개인정보가 없고, 채널 topic 은 본인 uid 하나뿐입니다. 로그아웃 시
+--          클라이언트가 채널을 해지(removeChannel) + Realtime 토큰 비움(supabase-js SIGNED_OUT 처리)이고,
+--          세션이 끝나면 채널 재가입(새 JWT 검증)이 거부됩니다.
 --      · profile_sensitive(연락처·알레르기)·archive_consents·v3_settings 등은 발행하지 않습니다.
---      · 로컬 PGlite·일반 PostgreSQL 에는 supabase_realtime publication 이 없을 수 있어
+--      · 로컬 PGlite·일반 PostgreSQL 에는 supabase_realtime publication·realtime 스키마가 없을 수 있어
 --        존재할 때만 동작합니다(재실행 멱등).
---      · follow_requests 만 replica identity full 을 유지합니다(v2.4 cards 와 같은 방식).
 -- ============================================================
 do $$
 declare
-  v_keep text[] := array['follow_requests'];
-  v_removed text[] := array['follows', 'follow_permissions', 'profile_cards', 'blocks', 'archive_entries'];
+  v_keep text[] := array[]::text[];
+  v_removed text[] := array['follow_requests', 'follows', 'follow_permissions', 'profile_cards', 'blocks', 'archive_entries'];
   v_table text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
@@ -4754,6 +4771,98 @@ begin
   end if;
 exception when others then
   raise notice 'v3 Realtime 등록을 건너뜁니다: %', sqlerrm;
+end $$;
+
+-- ------------------------------------------------------------
+-- 11d-1. Stage 5.4.1 — Private Broadcast 최소 신호 (follow_requests → realtime.send)
+--   · 이 함수는 내부 트리거 전용입니다(authenticated/anon 실행 권한 없음 · §9-a).
+--   · realtime.send 가 없는 로컬 DB(PGlite)에서는 호출 시 예외를 조용히 넘깁니다.
+-- ------------------------------------------------------------
+create or replace function public.tastecard_v3_follow_request_signal()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_payload jsonb := jsonb_build_object('kind', 'follow_request_changed');
+  v_target uuid;
+  v_requester uuid;
+begin
+  if tg_op = 'INSERT' then
+    v_target := new.target_id;
+    v_requester := null;
+  elsif tg_op = 'UPDATE' then
+    v_target := new.target_id;
+    v_requester := new.requester_id;
+  else
+    v_target := old.target_id;
+    v_requester := old.requester_id;
+  end if;
+  begin
+    if v_target is not null then
+      perform realtime.send(v_payload, 'signal', 'user:' || v_target::text, true);
+    end if;
+    if v_requester is not null and v_requester is distinct from v_target then
+      perform realtime.send(v_payload, 'signal', 'user:' || v_requester::text, true);
+    end if;
+  exception when others then
+    raise notice 'follow_request signal skipped: %', sqlerrm;
+  end;
+  return null;
+end;
+$$;
+
+revoke all on function public.tastecard_v3_follow_request_signal() from public, anon, authenticated;
+
+-- 수신 정책 보조 — "지금 이 JWT 의 세션이 아직 살아 있는가"(로그아웃·세션 종료 뒤에는 private 채널 join 거부).
+--   · realtime.authorize 가 authenticated 역할로 정책을 평가하므로 authenticated 실행 권한이 필요합니다.
+--   · 남의 세션 존재 여부는 알려주지 않습니다(auth.uid() 본인 것만 확인).
+create or replace function public.tastecard_v3_session_alive()
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  return exists (
+    select 1 from auth.sessions s
+     where s.id::text = coalesce(auth.jwt() ->> 'session_id', '')
+       and s.user_id = auth.uid()
+  );
+end;
+$$;
+
+revoke all on function public.tastecard_v3_session_alive() from public, anon;
+grant execute on function public.tastecard_v3_session_alive() to authenticated;
+
+do $$
+begin
+  if exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+     where n.nspname = 'realtime' and p.proname = 'send'
+  ) then
+    execute 'drop trigger if exists tastecard_v3_follow_request_signal_trg on public.follow_requests';
+    execute 'create trigger tastecard_v3_follow_request_signal_trg after insert or update or delete on public.follow_requests for each row execute function public.tastecard_v3_follow_request_signal()';
+  else
+    raise notice 'realtime.send 가 없어 follow_requests 신호 트리거를 건너뜁니다.';
+  end if;
+end $$;
+
+do $$
+begin
+  if exists (
+    select 1 from information_schema.tables
+     where table_schema = 'realtime' and table_name = 'messages'
+  ) then
+    execute 'drop policy if exists tastecard_v3_realtime_user_topic_select on realtime.messages';
+    execute $p$create policy tastecard_v3_realtime_user_topic_select on realtime.messages
+      for select to authenticated
+      using ( (select realtime.topic()) = 'user:' || (select auth.uid())::text and (select public.tastecard_v3_session_alive()) )$p$;
+  else
+    raise notice 'realtime.messages 가 없어 수신 정책을 건너뜁니다.';
+  end if;
 end $$;
 
 -- ============================================================
@@ -4887,6 +4996,120 @@ revoke all on function public.tastecard_can_read_contact(uuid, uuid) from public
 grant execute on function public.tastecard_can_read_contact(uuid, uuid) to authenticated;
 revoke all on function public.tastecard_can_read_allergy(uuid, uuid) from public, anon;
 grant execute on function public.tastecard_can_read_allergy(uuid, uuid) to authenticated;
+
+-- ============================================================
+-- 11d-3. Stage 5.4.1 — 모임 참석자 명단(roster) RPC · 동일 모임 내 차단 양측 표시 정책(2026-12-24 PO 확정)
+--   정책(같은 모임 안)
+--     · 양측 모두 상대방 이름을 표시합니다.
+--     · 차단자 화면: '내가 차단한 사용자'(access = 'blocked_by_me')
+--     · 피차단자 화면: '명함 열람 불가'(access = 'unavailable') — 역방향 차단 여부 자체를
+--       클라이언트에 전달하지 않습니다(피차단자에게는 차단 사실·방향이 드러나지 않고,
+--       명함을 공개하지 않은 다른 참석자와 같은 값으로 내려갑니다).
+--     · 양측 모두 명함·연락처·알레르기 열람 불가(cards · card_contact · card_allergy · cards_view RLS 그대로)
+--     · 양측 모두 취향 통계에서 제외(cards_view 가 차단 당사자 행을 내려주지 않음 → 통계는 cards 기준)
+--     · 실제 모임 참여 인원수(memberCount)·참여 상태는 그대로 유지.
+--   · 이름은 같은 모임의 모임 카드(cards) → 없으면 개인 명함(profile_cards) 이름 순으로 찾습니다.
+--     차단 당사자가 아닌 'unavailable'(명함 미공개·카드 없음) 참석자의 이름은 내려주지 않습니다.
+--   · userId 는 visible 항목에만 넣습니다(차단·비공개 항목은 식별자 없이 이름과 access 만).
+--   · 모임 외부(people.get · 검색 · 팔로우 요청)의 양방향 차단(not_found) 정책은 그대로입니다.
+-- ============================================================
+create or replace function public.tastecard_v3_get_gathering_roster(p_gathering uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_uid();
+  v_g public.gatherings;
+  v_items jsonb := '[]'::jsonb;
+  v_count int := 0;
+  r record;
+  v_access text;
+  v_name text;
+  v_blocked_pair boolean;
+  v_i_blocked boolean;
+  v_card_found boolean := false;
+  v_card_ko text;
+  v_card_en text;
+  v_item jsonb;
+begin
+  if p_gathering is null then
+    raise exception '모임을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+  select * into v_g from public.gatherings g where g.id = p_gathering;
+  if v_g.id is null then
+    raise exception '모임을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+  if not exists (select 1 from public.gathering_members m
+                  where m.gathering_id = p_gathering and m.user_id = v_uid) then
+    raise exception '모임방에 참여한 사람만 볼 수 있습니다.' using errcode = '42501', hint = 'not_member';
+  end if;
+  if v_g.status = 'closed' then
+    raise exception '이미 종료된 모임입니다' using errcode = 'P0001', hint = 'gathering_closed';
+  end if;
+  if v_g.expires_at <= now() then
+    raise exception '만료된 모임방입니다.' using errcode = 'P0001', hint = 'gathering_expired';
+  end if;
+
+  for r in
+    select m.user_id, m.consent_shared
+      from public.gathering_members m
+     where m.gathering_id = p_gathering
+     order by m.joined_at asc, m.user_id asc
+  loop
+    v_count := v_count + 1;
+    v_card_found := false;
+    v_card_ko := null;
+    v_card_en := null;
+    select true, c.name_ko, c.name_en into v_card_found, v_card_ko, v_card_en
+      from public.cards c
+     where c.gathering_id = p_gathering and c.owner_id = r.user_id;
+    v_card_found := coalesce(v_card_found, false);
+
+    if r.user_id = v_uid then
+      v_access := 'visible';
+      v_name := coalesce(nullif(btrim(coalesce(v_card_ko, '')), ''), nullif(btrim(coalesce(v_card_en, '')), ''), '이름 미등록');
+    else
+      v_blocked_pair := public.tastecard_v3_blocked(v_uid, r.user_id);
+      v_i_blocked := v_blocked_pair and exists (
+        select 1 from public.blocks b where b.blocker_id = v_uid and b.blocked_id = r.user_id);
+      if v_blocked_pair then
+        -- 양측 모두 이름은 표시. 방향은 차단자에게만 'blocked_by_me' 로, 피차단자에게는 'unavailable'.
+        v_access := case when v_i_blocked then 'blocked_by_me' else 'unavailable' end;
+        v_name := coalesce(nullif(btrim(coalesce(v_card_ko, '')), ''), nullif(btrim(coalesce(v_card_en, '')), ''),
+                          (select nullif(btrim(coalesce(pc.name_ko, '')), '') from public.profile_cards pc where pc.user_id = r.user_id),
+                          (select nullif(btrim(coalesce(pc.name_en, '')), '') from public.profile_cards pc where pc.user_id = r.user_id),
+                          '이름 미등록');
+      elsif v_card_found and coalesce(r.consent_shared, false) then
+        v_access := 'visible';
+        v_name := coalesce(nullif(btrim(coalesce(v_card_ko, '')), ''), nullif(btrim(coalesce(v_card_en, '')), ''), '이름 미등록');
+      else
+        v_access := 'unavailable';
+        v_name := '이름 미등록';
+      end if;
+    end if;
+
+    v_item := jsonb_build_object('displayName', v_name, 'access', v_access);
+    if v_access = 'visible' then
+      v_item := v_item || jsonb_build_object('userId', r.user_id);
+    end if;
+    v_items := v_items || jsonb_build_array(v_item);
+  end loop;
+
+  return jsonb_build_object(
+    'ok', true,
+    'gatheringId', p_gathering,
+    'memberCount', v_count,
+    'items', v_items
+  );
+end;
+$$;
+
+-- 공개 RPC — authenticated 만(§9-b 목록은 이 함수 정의보다 먼저 실행되므로 여기서 직접 부여합니다).
+revoke all on function public.tastecard_v3_get_gathering_roster(uuid) from public, anon;
+grant execute on function public.tastecard_v3_get_gathering_roster(uuid) to authenticated;
 
 -- ============================================================
 -- 11e. 스키마 버전 기록 — v2.4 베이스라인의 tastecard_schema_versions 에 3.0 행

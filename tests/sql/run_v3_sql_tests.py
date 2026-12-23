@@ -1094,6 +1094,92 @@ def main():
         r.check("v2.4 cards_view 를 읽을 수 있다", res.get("ok") is True, err_msg(res)[:200])
 
         # ============================================================
+        r.section("10b. Stage 5.4.1 — 모임 참석자 명단(roster) · 동일 모임 내 차단 양측 표시 정책")
+        db.as_perm(U2, "host-roster@example.com")
+        res = db.rpc("tastecard_create_gathering",
+                     {"p_title": "Stage 5.4.1 roster 모임", "p_default_region": "서초", "p_adult_confirmed": True, "p_max_members": 10})
+        rg = (res.get("rows") or [{}])[0].get("result") or {}
+        rgid, rslug = rg.get("id"), rg.get("slug")
+        r.check("roster 테스트 모임 생성", bool(rgid and rslug), rg)
+        res = db.rpc("tastecard_get_invite_token", {"p_gathering": rgid})
+        rinv = ((res.get("rows") or [{}])[0].get("result") or {}).get("invite_token")
+        db.rpc("tastecard_save_card", {"p_gathering": rgid, "p_payload": {"name_ko": "호스트로스터", "likes": ["한식"]},
+                                       "p_consent": True, "p_contact_consent": None, "p_allergy_consent": None, "p_allergy_collect": None})
+        # U3 · U4 참석(카드 있음), U8 참석(카드 없음)
+        for uid, nm in ((U3, "참석자셋"), (U4, "참석자넷")):
+            db.as_perm(uid, "m-%s@example.com" % uid[-2:])
+            at = db.rpc("tastecard_begin_join_attempt", {"p_slug": rslug})
+            aid = ((at.get("rows") or [{}])[0].get("result") or {}).get("attempt_id")
+            jt = db.rpc("tastecard_join_gathering", {"p_slug": rslug, "p_invite_token": rinv, "p_consent": True,
+                                                    "p_contact_consent": False, "p_allergy_consent": False,
+                                                    "p_attempt_id": aid, "p_allergy_collect": False, "p_adult_confirmed": True})
+            r.check("%s 참여" % uid[-2:], (jt.get("rows") or [{}])[0].get("result") is not None, err_msg(jt)[:200])
+            sc = db.rpc("tastecard_save_card", {"p_gathering": rgid, "p_payload": {"name_ko": nm, "likes": ["한식"]},
+                                                 "p_consent": True, "p_contact_consent": None, "p_allergy_consent": None, "p_allergy_collect": None})
+            r.check("%s 카드 저장" % nm, isinstance((sc.get("rows") or [{}])[0].get("result"), dict), err_msg(sc)[:200])
+        db.as_perm(U8, "m-nocard@example.com")
+        at = db.rpc("tastecard_begin_join_attempt", {"p_slug": rslug})
+        aid = ((at.get("rows") or [{}])[0].get("result") or {}).get("attempt_id")
+        db.rpc("tastecard_join_gathering", {"p_slug": rslug, "p_invite_token": rinv, "p_consent": True,
+                                            "p_contact_consent": False, "p_allergy_consent": False,
+                                            "p_attempt_id": aid, "p_allergy_collect": False, "p_adult_confirmed": True})
+
+        def roster_items(resp):
+            return ((resp.get("rows") or [{}])[0].get("result") or {}).get("items") or []
+
+        def by_name(items, name):
+            for it in items:
+                if it.get("displayName") == name:
+                    return it
+            return None
+
+        db.as_perm(U2, "host-roster@example.com")
+        res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
+        ri = roster_items(res)
+        r.check("호스트 roster: 참석자 4명 · memberCount 4", len(ri) == 4 and ((res.get("rows") or [{}])[0].get("result") or {}).get("memberCount") == 4, ri)
+        r.check("roster: 카드 공개 참석자는 visible + 이름 + userId", (by_name(ri, "참석자셋") or {}).get("access") == "visible" and (by_name(ri, "참석자셋") or {}).get("userId") == U3, ri)
+        r.check("roster: 카드 없는 참석자는 unavailable · '이름 미등록' · userId 없음",
+                (by_name(ri, "이름 미등록") or {}).get("access") == "unavailable" and "userId" not in (by_name(ri, "이름 미등록") or {}), ri)
+
+        db.as_perm(U3, "m-%s@example.com" % U3[-2:])
+        res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
+        r.check("비호스트 참석자도 roster 를 조회한다(4명)", len(roster_items(res)) == 4, roster_items(res))
+
+        # U2(호스트)가 U4("참석자넷")를 차단 — 양측 roster 표시 확인
+        db.as_perm(U2, "host-roster@example.com")
+        db.rpc("tastecard_v3_block_user", {"p_target": U4})
+        res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
+        ri = roster_items(res)
+        me = by_name(ri, "참석자넷")
+        r.check("차단자 roster: 상대 이름 표시 + access blocked_by_me", (me or {}).get("access") == "blocked_by_me" and (me or {}).get("displayName") == "참석자넷", ri)
+        r.check("차단자 roster: 차단 상대 항목에 userId 없음", me is not None and "userId" not in me, me)
+        r.check("차단자 roster: 차단 중에도 memberCount·인원 유지(4명)", len(ri) == 4 and ((res.get("rows") or [{}])[0].get("result") or {}).get("memberCount") == 4, ri)
+        r.check("차단자 roster: 제3자(참석자셋)는 그대로 visible", (by_name(ri, "참석자셋") or {}).get("access") == "visible", ri)
+
+        db.as_perm(U4, "m-%s@example.com" % U4[-2:])
+        res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
+        ri4 = roster_items(res)
+        host = by_name(ri4, "호스트로스터")
+        r.check("피차단자 roster: 상대 이름 표시 + access unavailable(차단 방향 미전달)", (host or {}).get("access") == "unavailable" and (host or {}).get("displayName") == "호스트로스터", ri4)
+        r.check("피차단자 roster: 역방향 차단 여부를 알 수 있는 값이 없다(항목 키는 displayName·access 뿐 · userId 없음)",
+                host is not None and sorted(host.keys()) == ["access", "displayName"], host)
+        r.check("피차단자 roster: 다른 참석자(참석자셋)는 visible", (by_name(ri4, "참석자셋") or {}).get("access") == "visible", ri4)
+        r.check("피차단자 roster 도 4명(memberCount 유지)", len(ri4) == 4, ri4)
+        pg2 = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U2})
+        r.check("차단 당사자 profiles 는 여전히 not_found(모임 밖 정책 유지)", err_hint(pg2) == "not_found", pg2)
+        cv2 = db.q("select count(*)::int as n from public.cards_view where gathering_id = $1", [rgid])
+        r.check("피차단자는 모임 카드뷰에서 상대 명함·카드를 볼 수 없다(명함 열람 불가)", ((cv2.get("rows") or [{}])[0]).get("n") in (2, 3), cv2)
+
+        db.as_perm(U1, "jihyun@example.com")
+        res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
+        r.check("비멤버 roster 요청은 not_member", err_hint(res) == "not_member", res)
+
+        db.as_perm(U2, "host-roster@example.com")
+        db.rpc("tastecard_v3_unblock_user", {"p_target": U4})
+        res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
+        r.check("차단 해제 뒤 roster 에서 다시 visible", (by_name(roster_items(res), "참석자넷") or {}).get("access") == "visible", roster_items(res))
+
+        # ============================================================
         r.section("11. Realtime publication · 정리 함수 보호 조건 · 스키마 버전")
         db.as_owner()
         # section 0 의 부팅은 publication 이 없는 DB 에서 했다 — 그 상태에서 오류가 없었다.
@@ -1105,11 +1191,11 @@ def main():
         again2 = db.rerun()
         r.check("publication 이 있는 상태에서 v3 스키마 적용(재실행)이 오류 없이 끝난다",
                 again2.get("ok") is True, json.dumps(again2, ensure_ascii=False)[:300])
-        EXPECTED_RT = sorted(["follow_requests"])
+        EXPECTED_RT = []
         pt = db.q("""select tablename from pg_publication_tables
                       where pubname = 'supabase_realtime' and schemaname = 'public' order by 1""")
         tabs = [x["tablename"] for x in (pt.get("rows") or [])]
-        r.check("supabase_realtime publication 에 v3 테이블은 follow_requests 1개만 추가된다(Stage 5.4)", tabs == EXPECTED_RT, tabs)
+        r.check("supabase_realtime publication 에 v3 테이블이 하나도 없다(Stage 5.4.1 Private Broadcast)", tabs == EXPECTED_RT, tabs)
         r.check("DELETE 노출 위험 테이블 5개는 Realtime 발행 대상이 아니다(Stage 5.4)",
                 not any(t in tabs for t in ["follows", "follow_permissions", "profile_cards", "blocks", "archive_entries"]), tabs)
         r.check("민감정보·운영 테이블은 Realtime 발행 대상이 아니다",
@@ -1126,9 +1212,16 @@ def main():
                      where n.nspname = 'public' and c.relname = any(array['follows','follow_permissions',
                        'follow_requests','profile_cards','blocks','archive_entries'])""")
         rep = {x["relname"]: x.get("relreplident") for x in (ri.get("rows") or [])}
-        r.check("Realtime 대상 follow_requests 는 replica identity full", rep.get("follow_requests") == "f", rep)
-        r.check("발행 제외 5개 테이블은 replica identity default",
-                all(rep.get(t) == "d" for t in ["follows", "follow_permissions", "profile_cards", "blocks", "archive_entries"]), rep)
+        r.check("발행 제외 6개 테이블(follow_requests 포함)은 replica identity default",
+                all(rep.get(t) == "d" for t in ["follow_requests", "follows", "follow_permissions", "profile_cards", "blocks", "archive_entries"]), rep)
+        sig_def = db.one("""select pg_get_functiondef('public.tastecard_v3_follow_request_signal()'::regprocedure) as def,
+                                 (select prosecdef from pg_proc where oid='public.tastecard_v3_follow_request_signal()'::regprocedure) as secdef,
+                                 has_function_privilege('authenticated','public.tastecard_v3_follow_request_signal()','execute') as auth_can,
+                                 has_function_privilege('anon','public.tastecard_v3_follow_request_signal()','execute') as anon_can""") or {}
+        r.check("Stage 5.4.1 신호 함수: security definer · realtime.send 신호만 사용",
+                sig_def.get("secdef") is True and "realtime.send" in (sig_def.get("def") or "") and "follow_request_changed" in (sig_def.get("def") or ""), sig_def)
+        r.check("Stage 5.4.1 신호 함수는 anon/authenticated 가 실행할 수 없다(트리거 전용)",
+                sig_def.get("auth_can") is False and sig_def.get("anon_can") is False, sig_def)
 
         # verify.sql §15 와 같은 판정 — 정리 함수는 헬퍼를 호출하고, 헬퍼가 보호 테이블 10개를 본다.
         vq = db.one("""with defs as (
@@ -1155,6 +1248,7 @@ def main():
                 all(k in verify_sql for k in ["cleanup_uses_helper", "helper_has_archive_entries",
                                               "helper_has_archive_consents", "helper_guards_all_10"]), verify_sql[-400:])
         r.check("verify.sql §16 에 Realtime publication 확인이 있다", "realtime_publication" in verify_sql, None)
+        r.check("verify.sql §16-b 이 Private Broadcast 신호 확인을 포함한다", "private_broadcast_signal" in verify_sql, None)
         sv = db.q("select version, count(*)::int as n from public.tastecard_schema_versions group by version")
         vmap = {x["version"]: x["n"] for x in (sv.get("rows") or [])}
         r.check("tastecard_schema_versions 에 3.0 행이 정확히 1개 있다(멱등)", vmap.get("3.0") == 1, vmap)

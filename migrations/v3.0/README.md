@@ -47,9 +47,15 @@
 | `expire_requests`·`prune_private_data` | authenticated 실행 불가 / service_role 실행 가능 |
 | `cleanup_orphan_anon_users` | authenticated 실행 불가 / service_role 실행 가능 · `tastecard_v3_has_network_data` 헬퍼 경유 · Archive 포함 v3 보호 조건 10개 |
 | `pg_cron` 3잡 (`cron.job`) | `tc3-expire-requests` · `tc3-prune-private` · `tc3-cleanup-anon` 등록됨 |
-| Realtime publication (verify §16) | **Stage 5.4 축소** — v3 는 `follow_requests` 1개만 · 위험 5개 테이블 제외 · `profile_sensitive`·`archive_consents` 미포함 |
+| Realtime publication (verify §16) | **Stage 5.4.1** — v3 테이블 **0개**(`cards` v2.4 만) · Private Broadcast 최소 신호(트리거 `realtime.send` + `realtime.messages` RLS) · `profile_sensitive`·`archive_consents` 미포함 |
 
-## 1-1. Realtime publication (`supabase_realtime`) — Stage 5.4 축소
+## 1-1. Realtime publication (`supabase_realtime`) — Stage 5.4.1 Private Broadcast 최소 신호
+
+> **Stage 5.4.1(2026-12-24)**: `follow_requests` 도 publication 에서 제거(v3 테이블 0개)하고, 트리거가
+> `realtime.send('{"kind":"follow_request_changed"}', 'signal', 'user:<uid>', true)` 로 신호만 보냅니다.
+> 수신은 `realtime.messages` RLS select 정책(`topic = 'user:' || auth.uid()` + `tastecard_v3_session_alive()`)으로 본인 세션만.
+> 패치: `stage541_private_broadcast_signal.sql` · 상세 `v3/docs/STAGE541-INTEGRATION.md` §2.
+> (아래 Stage 5.4 표는 이력 설명 — 현재 `follow_requests` 행은 "제외" 입니다.)
 
 > **Stage 5.4 보안 검증 결과(2026-12-23, `tastecard-seoul-v3` 실측)**: Supabase Realtime 의 `postgres_changes` 는
 > **INSERT/UPDATE 만 RLS 로 행을 거르고, DELETE 이벤트는 RLS 필터 없이 모든 구독자(익명 세션·anon key 포함)에게**
@@ -76,9 +82,9 @@
 - `profile_sensitive`(연락처·알레르기) · `archive_consents` · `v3_settings` 등은 **발행하지 않습니다.**
 - Supabase 프로젝트에는 `supabase_realtime` publication 이 기본으로 있으므로 `v3/schema_v3.sql` 을 실행하면
   자동으로 적용됩니다. publication 이 없는 로컬 PostgreSQL/PGlite 에서는 아무 일도 하지 않고 통과합니다.
-- 이미 스키마를 적용한 프로젝트는 **`v3/schema_v3.sql` 을 한 번 더 실행**하거나 `stage54_realtime_publication_narrow.sql` 을 실행합니다(멱등).
-- 확인: `migrations/v3.0/verify.sql` §16 (`v3_tables = 1`, `excluded_risk_tables = 0`, `includes_sensitive = false`, `includes_archive_consents = false`).
-  또는 Supabase Dashboard → Database → Publications → `supabase_realtime` (v3 는 `follow_requests` 만).
+- 이미 스키마를 적용한 프로젝트는 **`v3/schema_v3.sql` 을 한 번 더 실행**하거나 `stage541_private_broadcast_signal.sql`(+ roster 는 `stage541_gathering_roster_policy.sql`)을 실행합니다(멱등).
+- 확인: `migrations/v3.0/verify.sql` §16 (`v3_tables = 0`, `excluded_risk_tables = 0`, `includes_sensitive = false`, `includes_archive_consents = false`) · §16-b(`signal_trigger = 1` · `messages_policy = 1` · `messages_policy_session_checked = true` · `roster_authenticated_can = true`).
+  또는 Supabase Dashboard → Database → Publications → `supabase_realtime` (v3 테이블 없음 · `cards` 만).
 - RLS 는 그대로 적용됩니다. 구독은 로그인한 사용자 토큰으로 하고, payload 는 id·동작만 받아 재조회합니다
   (`v3/STAGE3-INTEGRATION.md` §7).
 

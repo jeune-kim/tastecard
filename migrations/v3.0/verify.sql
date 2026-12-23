@@ -143,7 +143,7 @@ select 'cleanup_source_has_archive_guard' as section,
 --       helper_has_archive_consents = true, helper_guards_all_10 = true
 --       (정리 함수 본문에 archive_entries 문자열이 직접 없다고 보호가 없는 것이 아닙니다.)
 
--- 16. Realtime publication — Stage 5.4: v3 는 follow_requests 1개만 -------------
+-- 16. Realtime — Stage 5.4.1: v3 테이블 publication 0개 + Private Broadcast 신호 -----
 select 'realtime_publication' as section,
        count(*) filter (where tablename = 'follow_requests') as v3_tables,
        count(*) filter (where tablename in ('follows','follow_permissions','profile_cards',
@@ -152,10 +152,35 @@ select 'realtime_publication' as section,
        coalesce(bool_or(tablename = 'archive_consents'), false) as includes_archive_consents
   from pg_publication_tables
  where pubname = 'supabase_realtime' and schemaname = 'public';
--- 기대: v3_tables = 1, excluded_risk_tables = 0, includes_sensitive = false, includes_archive_consents = false
---       (supabase_realtime publication 이 없는 로컬 DB 에서는 v3_tables = 0 인 1행이 나옵니다.)
---       유지: follow_requests · cards(v2.4 기존) / 제외: follows · follow_permissions ·
---       profile_cards · blocks · archive_entries (DELETE 이벤트 RLS 미적용 대응 — Stage 5.4)
+-- 기대: v3_tables = 0, excluded_risk_tables = 0, includes_sensitive = false, includes_archive_consents = false
+--       (supabase_realtime publication 이 없는 로컬 DB 에서도 v3_tables = 0 인 1행이 나옵니다.)
+--       유지: cards(v2.4 기존)만 / v3 테이블 0개 — Stage 5.4.1 Private Broadcast(원본 테이블 구독 제거)
+
+-- 16-b. Stage 5.4.1 Private Broadcast 최소 신호 — 트리거·수신 정책·roster RPC -------------
+with sig as (
+  select pg_get_functiondef('public.tastecard_v3_follow_request_signal()'::regprocedure) as fn_def
+)
+select 'private_broadcast_signal' as section,
+       (select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid
+         where c.relname = 'follow_requests' and t.tgname = 'tastecard_v3_follow_request_signal_trg'
+           and not t.tgisinternal) as signal_trigger,
+       (sig.fn_def like '%realtime.send%' and sig.fn_def like '%follow_request_changed%') as fn_sends_signal_only,
+       (select prosecdef from pg_proc where oid = 'public.tastecard_v3_follow_request_signal()'::regprocedure) as fn_security_definer,
+       has_function_privilege('authenticated', 'public.tastecard_v3_follow_request_signal()', 'execute') as fn_authenticated_can,
+       (select count(*) from pg_policy p join pg_class c on c.oid = p.polrelid
+          join pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = 'realtime' and c.relname = 'messages'
+           and p.polname = 'tastecard_v3_realtime_user_topic_select') as messages_policy,
+       has_function_privilege('authenticated', 'public.tastecard_v3_get_gathering_roster(uuid)', 'execute') as roster_authenticated_can,
+       (select coalesce(bool_or(p.polqual::text like '%tastecard_v3_session_alive%'), false)
+          from pg_policy p join pg_class c on c.oid = p.polrelid join pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = 'realtime' and c.relname = 'messages'
+           and p.polname = 'tastecard_v3_realtime_user_topic_select') as messages_policy_session_checked,
+       has_function_privilege('authenticated', 'public.tastecard_v3_session_alive()', 'execute') as session_alive_authenticated_can
+  from sig;
+-- 기대: signal_trigger = 1 · fn_sends_signal_only = true · fn_security_definer = true
+--       fn_authenticated_can = false · messages_policy = 1 · roster_authenticated_can = true
+--       messages_policy_session_checked = true · session_alive_authenticated_can = true
 
 -- 17. 이름 검색 opt-out 전환(Stage 4A.1) — 기본값·명시 선택 컬럼·마이그레이션 마커 ----
 select 'search_opt_out' as section,

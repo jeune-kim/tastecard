@@ -210,6 +210,7 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 13b. ~~픽희: **Stage 4B.3 짚희 P0·P1 수정**~~ → **완료**(2026-12-23 · 참석자별 모임 명함 색 소유권 · Archive 파기 정합성 · P1-1..9 · `v3/docs/STAGE5-PREPARATION.md` · `v3/docs/V3-CI-PLAN.md` · UI 213 · 어댑터 57 · 마이그레이션 PGlite 91 · 동시성 14)
 13c. ~~픽희: **Stage 4B.3 2차 검토 R-01~R-03 수정**~~ → **완료**(2026-12-23 · R-01 Archive CHECK NULL/타입 강제 · R-02 `p_expected_version` 필수(어댑터·목업·UI 포함) · R-03 잠금 순서 `gatherings→gathering_members→cards` 통일·동시성 5모드 · UI 214 · 어댑터 58 · 마이그레이션 PGlite 116 · 동시성 40×4회)
 13d. ~~픽희: **Stage 5.4 보안 검증 · Realtime publication 축소 · 재조회 갱신**~~ → **완료**(2026-12-23 · `v3/docs/STAGE54-INTEGRATION.md` · 11항목 실서버 검증 · 5개 테이블 publication 제외 · `ServerAdapter.createRealtime` · `visibilitychange` 재조회 · v3 SQL 202 · realtime adapter 7 · 로컬 스위트 1648/0)
+13e. ~~픽희: **Stage 5.4.1 보안 보완 · Private Broadcast · 모임 내 차단 양측 표시(roster)**~~ → **완료**(2026-12-24 · `v3/docs/STAGE541-INTEGRATION.md` · `jwt_exp` 3600→900 적용·재검증 · RT 재사용 원인 규명(GoTrue v2.200.0 부모 토큰 예외·10초 간격) · 기존 JWT 접근 행렬 · v3 publication 0개 + `realtime.send` 신호 + `realtime.messages` RLS(세션 생존 확인) · roster RPC · v3 SQL 225 · realtime adapter 10 · 로컬 스위트 1674/0)
 14. Stage 5: `migrations/v3.0/stage4b3_theme_color_draft.sql` 검토·적용(별도 테스트 환경) · 실 OTP·멀티유저 동기화·Realtime·실 RLS/서버 권한 검증
 15. iOS/iPadOS Safari 실기기 확인 → `v3/docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md`
 

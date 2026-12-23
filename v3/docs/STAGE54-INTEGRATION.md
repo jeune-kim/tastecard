@@ -92,6 +92,7 @@ var adapter = TasteCardV3.ServerAdapter.create({
 - `save_profile_card` 의 `version_required`/`invalid_input` 힌트 부재(현재 `version_conflict`) — 기능 안전.
 - `preview_gathering` rate 키를 토큰 검증 후로 옮기는 보강 — 미적용(경미).
 - `jwt_exp` 단축·RT 재사용 차단 강화 — Supabase Auth 설정 영역(무료) · 별도 결정.
+  → **Stage 5.4.1 에서 처리**: `jwt_exp` 3600→900 적용 · RT 재사용 원인 규명(`v3/docs/STAGE541-INTEGRATION.md` §1) · `follow_requests` publication 도 제거하고 Private Broadcast 최소 신호로 전환(§8 실행) · 모임 내 차단 양측 표시 roster RPC(§5 참고). `모임 날짜·설명 DTO` 는 Stage 5.4.1 에서 범위 확정만(구현 승인 대기).
 
 ## 7. 검증 방법 (재현)
 

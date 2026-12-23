@@ -27,47 +27,70 @@
   'use strict';
 
   /**
-   * Stage 5.4 — Realtime 안전 구독 팩토리.
-   *   · Supabase Realtime 의 postgres_changes 는 INSERT/UPDATE 만 RLS 로 행을 거릅니다.
-   *     DELETE 는 RLS 필터 없이 모든 구독자에게 전달되므로, 구독 이벤트 자체를 INSERT/UPDATE 로만 엽니다.
-   *   · 발행 대상도 Stage 5.4 publication 축소로 follow_requests 하나만 남습니다(v3/schema_v3.sql §11d).
+   * Stage 5.4.1 — Realtime Private Broadcast 최소 신호 구독 팩토리.
+   *   · 원본 테이블(postgres_changes) 구독을 완전히 없앴습니다 — Stage 5.4 실측상
+   *     postgres_changes 의 DELETE 이벤트는 RLS 필터 없이 모든 구독자에게 갑니다.
+   *   · DB 트리거가 realtime.send(payload {"kind":"follow_request_changed"}, 'signal',
+   *     'user:<uid>', true) 로 보낸 "바뀜" 신호만 받습니다. 신호에는 관계·id·카드 데이터가 없습니다.
+   *   · 채널: topic 'user:<본인 uid>' · config { private: true } — 수신 권한은 realtime.messages
+   *     RLS(select, topic = 'user:' || auth.uid())가 서버에서 강제합니다.
    *   · 수신 payload 는 화면에 쓰지 않고 "바뀜" 신호로만 씁니다(UI 는 다시 조회 · 어댑터는 캐시 없음).
-   *   · 사용: ServerAdapter.create({ ..., realtimeClient: sb }) 또는 realtime: ServerAdapter.createRealtime({ client: sb })
-   *   · 반환: realtimeImpl({ tables, onChange }) → unsubscribe 함수. client.channel 이 없으면 오류.
+   *   · 사용: ServerAdapter.create({ ..., realtimeClient: sb }) (session 의 userId 로 토픽 결정)
+   *          또는 realtime: ServerAdapter.createRealtime({ client: sb, userId: '...' })
+   *   · 반환: realtimeImpl({ onChange }) → unsubscribe 함수. client.channel 이 없으면 오류.
+   *   · 로그아웃·화면 이탈 시 unsubscribe(removeChannel) → 열린 채널을 닫습니다.
    */
   function createRealtime(opts) {
     var o = opts || {};
     var client = o.client;
-    var table = o.table || 'follow_requests';
-    var events = Array.isArray(o.events) ? o.events.slice() : ['INSERT', 'UPDATE'];
+    var eventName = o.event || 'signal';
+    var kind = o.kind || 'follow_request_changed';
+    var userIdFn = typeof o.userId === 'function' ? o.userId : function () { return o.userId || null; };
     if (!client || typeof client.channel !== 'function') {
       throw new Error('Realtime client(channel)가 필요합니다.');
     }
-    // 안전 불변식: DELETE 는 구독하지 않습니다(RLS 미적용 · Stage 5.4 실측).
-    events = events.filter(function (ev) { return String(ev).toUpperCase() !== 'DELETE'; });
     var seq = 0;
     return function realtimeImpl(params) {
       var p = params || {};
       var onChange = p.onChange;
       if (typeof onChange !== 'function') return function () {};
-      var name = (o.channelPrefix || 'tc3-rt') + '-' + (++seq);
-      var channel = client.channel(name);
-      events.forEach(function (ev) {
-        channel = channel.on('postgres_changes', { event: ev, schema: 'public', table: table }, function (payload) {
+      var uid = userIdFn();
+      if (!uid) return function () {};   // 세션이 없으면 구독하지 않음(재조회만)
+      var topic = 'user:' + uid;
+      var cancelled = false;
+      var channel = null;
+      function start() {
+        if (cancelled) return;
+        channel = client.channel(topic, { config: { private: true, broadcast: { self: false } } });
+        channel = channel.on('broadcast', { event: eventName }, function () {
+          // 최소 신호 — payload 를 쓰지 않고 "바뀜"만 전달합니다.
           onChange({
             type: 'request:changed',
-            table: table,
-            action: (payload && payload.eventType) || ev,
+            table: 'follow_requests',
+            action: 'SIGNAL',
+            kind: kind,
             at: new Date().toISOString()
           });
         });
-      });
-      if (typeof channel.subscribe === 'function') channel.subscribe();
+        if (typeof channel.subscribe === 'function') channel.subscribe();
+      }
+      // private 채널은 join 시 access_token 이 필요합니다 — 현재 세션 토큰을 realtime 에 먼저 심습니다.
+      var authClient = client.auth && typeof client.auth.getSession === 'function' ? client.auth : null;
+      if (authClient && client.realtime && typeof client.realtime.setAuth === 'function') {
+        Promise.resolve().then(function () { return authClient.getSession(); }).then(function (r) {
+          var tok = r && r.data && r.data.session && r.data.session.access_token;
+          if (tok) return client.realtime.setAuth(tok);
+        }).catch(function () { /* 토큰 조회 실패 — 기존 토큰으로 시도 */ }).then(start);
+      } else {
+        start();
+      }
       return function () {
+        cancelled = true;
         try {
-          if (client && typeof client.removeChannel === 'function') client.removeChannel(channel);
+          if (channel && client && typeof client.removeChannel === 'function') client.removeChannel(channel);
           else if (channel && typeof channel.unsubscribe === 'function') channel.unsubscribe();
         } catch (e) { /* ignore */ }
+        channel = null;
       };
     };
   }
@@ -83,10 +106,10 @@
     var sessionFn = typeof o.session === 'function' ? o.session : function () {
       return { userId: null, isPermanent: false, handle: null };
     };
-    // Stage 5.4 — 실시간은 안전 범위만: follow_requests INSERT/UPDATE 구독(신호로만 사용 · 재조회).
+    // Stage 5.4.1 — 실시간은 Private Broadcast 최소 신호만: topic 'user:<본인 uid>' · private 채널.
     //   o.realtime(함수)을 그대로 쓰거나, o.realtimeClient(Supabase client)를 주면 createRealtime 로 만듭니다.
     var realtimeImpl = typeof o.realtime === 'function' ? o.realtime
-      : (o.realtimeClient ? createRealtime({ client: o.realtimeClient }) : null);
+      : (o.realtimeClient ? createRealtime({ client: o.realtimeClient, userId: function () { return (sessionFn() || {}).userId || null; } }) : null);
     var base = SV.create({ rpc: rpc, session: sessionFn, auth: o.auth || null, realtime: realtimeImpl });
     var state = { policyVersion: null };
 
@@ -292,31 +315,59 @@
       }
     };
 
+    /* ---------- Stage 5.4.1 — 모임 참석자 명단 ----------
+     * 서버 RPC tastecard_v3_get_gathering_roster 가 단일 출처입니다(같은 모임 내 차단 양측 이름 표시 정책).
+     *   · visible       : 명함 열람 가능(이름 표시 · userId 포함)
+     *   · blocked_by_me : 내가 차단한 사용자(이름 표시 · 라벨 '내가 차단한 사용자')
+     *   · unavailable   : 명함 열람 불가(피차단자에게도 같은 값 — 역방향 차단 여부를 전달하지 않음)
+     * 구 스키마(roster RPC 없음 → missing_rpc)일 때만 이전 클라이언트 조립으로 폴백합니다. */
+    function legacyRoster(g) {
+      return Promise.all([
+        roomCards(g),
+        g.role === 'host' ? select('gathering_members', function (q) { return q.select('user_id').eq('gathering_id', g.id); }) : Promise.resolve(null),
+        g.role === 'host' ? base.blocks.list({ limit: 50 }).catch(function () { return { items: [] }; }) : Promise.resolve(null)
+      ]).then(function (t) {
+        var cards = t[0], memRows = t[1], blocksPage = t[2];
+        var blockIds = {};
+        ((blocksPage && blocksPage.items) || []).forEach(function (b) { blockIds[b.userId] = true; });
+        var seen = {}, out = [];
+        cards.forEach(function (c) {
+          seen[c.userId] = true;
+          out.push({ userId: c.userId, displayName: c.card.nameKo || c.card.nameEn || '이름 미등록',
+            access: blockIds[c.userId] ? 'blocked_by_me' : 'visible' });
+        });
+        if (memRows) memRows.forEach(function (m) {
+          if (!seen[m.user_id]) out.push({ userId: m.user_id, displayName: '이름 미등록',
+            access: blockIds[m.user_id] ? 'blocked_by_me' : 'unavailable' });
+        });
+        return out;
+      });
+    }
+
+    function rosterFromServer(gid) {
+      return Promise.resolve().then(function () {
+        return rpc('tastecard_v3_get_gathering_roster', { p_gathering: gid });
+      }).then(function (d) {
+        if (d && d.ok === false && d.hint) {
+          throw SV.tc3Error(d.hint, d.hint, { raw: 'tastecard_v3_get_gathering_roster:' + d.hint });
+        }
+        return ((d && d.items) || []).map(function (it) {
+          var out = { displayName: it.displayName || '이름 미등록', access: it.access || 'unavailable' };
+          if (it.userId) out.userId = it.userId;
+          return out;
+        });
+      });
+    }
+
     var demoRoom = {
       cards: function (slug) {
         return findGathering(slug).then(roomCards);
       },
       roster: function (slug) {
         return findGathering(slug).then(function (g) {
-          return Promise.all([
-            roomCards(g),
-            g.role === 'host' ? select('gathering_members', function (q) { return q.select('user_id').eq('gathering_id', g.id); }) : Promise.resolve(null),
-            g.role === 'host' ? base.blocks.list({ limit: 50 }).catch(function () { return { items: [] }; }) : Promise.resolve(null)
-          ]).then(function (t) {
-            var cards = t[0], memRows = t[1], blocksPage = t[2];
-            var blockIds = {};
-            ((blocksPage && blocksPage.items) || []).forEach(function (b) { blockIds[b.userId] = true; });
-            var seen = {}, out = [];
-            cards.forEach(function (c) {
-              seen[c.userId] = true;
-              out.push({ userId: c.userId, displayName: c.card.nameKo || c.card.nameEn || '이름 미등록',
-                access: blockIds[c.userId] ? 'blocked_by_me' : 'visible' });
-            });
-            if (memRows) memRows.forEach(function (m) {
-              if (!seen[m.user_id]) out.push({ userId: m.user_id, displayName: '이름 미등록',
-                access: blockIds[m.user_id] ? 'blocked_by_me' : 'unavailable' });
-            });
-            return out;
+          return rosterFromServer(g.id).catch(function (err) {
+            if (err && err.code === 'missing_rpc') return legacyRoster(g);
+            throw SV.normalizeError(err);
           });
         });
       },
