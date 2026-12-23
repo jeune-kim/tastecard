@@ -185,7 +185,10 @@
     /* ---------- 모임 목록 ---------- */
     function enrichGathering(it) {
       it.date = it.date || null;
-      it.description = it.description || '';
+      // Stage 5.4.2 — 날짜·설명 DTO: dateTbd(날짜 미정) · description 매핑
+      it.dateTbd = (it.dateTbd === true) || (it.date_tbd === true) || !it.date;
+      if (it.dateTbd) it.date = null;
+      it.description = typeof it.description === 'string' ? it.description : '';
       if (it.role === 'host' && it.inviteCode === undefined) {
         return call('tastecard_get_invite_token', { p_gathering: it.id }).then(function (t) {
           if (t && t.invite_token) it.inviteCode = t.slug + '.' + t.invite_token;
@@ -219,6 +222,11 @@
     }
 
     var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    function isValidDateOnly(s) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s || ''))) return false;
+      var d = new Date(String(s) + 'T00:00:00Z');
+      return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === String(s);
+    }
     function resolveGatheringId(slugOrId) {
       var key = String(slugOrId == null ? '' : slugOrId);
       if (UUID_RE.test(key)) return Promise.resolve(key);
@@ -371,15 +379,37 @@
           });
         });
       },
-      /** 모임 생성 — v2.4 tastecard_create_gathering. 날짜·설명은 v2.4 스키마에 컬럼이 없어 저장하지 않습니다. */
+      /** 모임 생성 — v2.4 tastecard_create_gathering(date·date_tbd·description 파라미터 포함, 4인자 호환). */
       create: function (input) {
         var src = typeof input === 'string' ? { title: input } : (input || {});
         var title = String(src.title == null ? '' : src.title).trim();
         if (!title) return Promise.reject(SV.tc3Error('invalid_input', '모임 이름을 입력해 주세요.'));
+        var rawDate = src.date == null ? '' : String(src.date).trim();
+        var dateOk = isValidDateOnly(rawDate);
+        var tbd = src.dateTbd === true || src.date_tbd === true || !dateOk;
+        var desc = typeof src.description === 'string' ? src.description : '';
         return call('tastecard_create_gathering', {
-          p_title: title, p_default_region: '', p_max_members: 30, p_adult_confirmed: true
+          p_title: title, p_default_region: typeof src.region === 'string' ? src.region : '', p_max_members: 30, p_adult_confirmed: true,
+          p_date: tbd ? null : rawDate, p_date_tbd: tbd, p_description: desc
         }).then(function (r) {
-          return { id: r.id, slug: r.slug, inviteCode: r.slug + '.' + r.invite_token, myCardColor: null, version: null };
+          return { id: r.id, slug: r.slug, inviteCode: r.slug + '.' + r.invite_token, myCardColor: null, version: null,
+                   date: r.date || null, dateTbd: r.date_tbd !== false, description: r.description || '' };
+        });
+      },
+      /** Stage 5.4.2 — 모임 날짜·설명 수정(호스트만 · 서버 RPC 가 권한을 강제). */
+      update: function (slugOrId, details) {
+        var src = details || {};
+        var rawDate = src.date == null ? '' : String(src.date).trim();
+        var dateOk = isValidDateOnly(rawDate);
+        var tbd = src.dateTbd === true || src.date_tbd === true || !dateOk;
+        var desc = typeof src.description === 'string' ? src.description : null;
+        return resolveGatheringId(slugOrId).then(function (gid) {
+          return call('tastecard_v3_update_gathering_details', {
+            p_gathering: gid, p_date: tbd ? null : rawDate, p_date_tbd: tbd, p_description: desc
+          });
+        }).then(function (r) {
+          return { ok: true, gatheringId: r.gatheringId, slug: r.slug, date: r.date || null,
+                   dateTbd: r.dateTbd !== false, description: r.description || '' };
         });
       },
       /** 초대 코드('slug.token' · 'slug' · 초대 링크 URL)로 참여 — begin_join_attempt → join_gathering. */

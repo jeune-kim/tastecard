@@ -83,6 +83,7 @@
 - Supabase 프로젝트에는 `supabase_realtime` publication 이 기본으로 있으므로 `v3/schema_v3.sql` 을 실행하면
   자동으로 적용됩니다. publication 이 없는 로컬 PostgreSQL/PGlite 에서는 아무 일도 하지 않고 통과합니다.
 - 이미 스키마를 적용한 프로젝트는 **`v3/schema_v3.sql` 을 한 번 더 실행**하거나 `stage541_private_broadcast_signal.sql`(+ roster 는 `stage541_gathering_roster_policy.sql`)을 실행합니다(멱등).
+- **Stage 5.4.2(2026-12-24)**: 계정 삭제 보완 = `stage542_account_deletion_security.sql`, 모임 날짜·설명 DTO = `stage542_gathering_datetime_dto.sql` (둘 다 멱등 · 적용 순서 계정 삭제 → DTO). 확인: `verify.sql` §20. 상세 `v3/docs/STAGE542-INTEGRATION.md`.
 - 확인: `migrations/v3.0/verify.sql` §16 (`v3_tables = 0`, `excluded_risk_tables = 0`, `includes_sensitive = false`, `includes_archive_consents = false`) · §16-b(`signal_trigger = 1` · `messages_policy = 1` · `messages_policy_session_checked = true` · `roster_authenticated_can = true`).
   또는 Supabase Dashboard → Database → Publications → `supabase_realtime` (v3 테이블 없음 · `cards` 만).
 - RLS 는 그대로 적용됩니다. 구독은 로그인한 사용자 토큰으로 하고, payload 는 id·동작만 받아 재조회합니다

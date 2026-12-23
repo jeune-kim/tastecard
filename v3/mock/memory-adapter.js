@@ -663,7 +663,8 @@
           guard();
           var items = gatherings.filter(function (g) { return g.members.indexOf(id) >= 0; }).map(function (g) {
             return {
-              id: g.id, slug: g.slug || g.id, title: g.title || '가상 모임', date: g.date || null, description: g.description || '',
+              id: g.id, slug: g.slug || g.id, title: g.title || '가상 모임', date: g.date || null,
+              dateTbd: (g.dateTbd === true) || !g.date, description: g.description || '',
               status: g.active ? 'active' : 'closed', role: g.host === id ? 'host' : 'guest', memberCount: g.members.length,
               myCardColor: (g.cards && g.cards[id]) ? g.cards[id].cardColor : null,
               myCardColorVersion: (g.cards && g.cards[id]) ? g.cards[id].version : null,
@@ -711,9 +712,24 @@
           do { slug = 'demo-room-' + (++seq); } while (gatherings.some(function (g) { return (g.slug || g.id) === slug; }));
           var myCard = { cardColor: myColor, version: 1, updatedAt: stamp() };
           var cardsMap = {}; cardsMap[id] = myCard;
-          gatherings.push({ id: slug, slug: slug, title: title.trim(), date: date, description: description.trim(), active: true,
+          gatherings.push({ id: slug, slug: slug, title: title.trim(), date: date, dateTbd: date === null, description: description.trim(), active: true,
             members: [id], host: id, cards: cardsMap });
-          return { slug: slug, myCardColor: myColor, version: 1 };
+          return { slug: slug, myCardColor: myColor, version: 1, date: date, dateTbd: date === null, description: description.trim() };
+        }),
+        /** Stage 5.4.2 — 모임 날짜·설명 수정(호스트만). 종료된 모임은 수정 불가. */
+        update: run(function (slug, details) {
+          var g = gatherings.find(function (x) { return (x.slug || x.id) === slug; });
+          if (!g) throw err('not_found');
+          if (g.host !== id) throw err('not_host');
+          if (g.active === false) throw err('gathering_closed');
+          var src = details || {};
+          var date = src.date == null || src.date === '' ? null : src.date;
+          if (src.dateTbd === true) date = null;
+          if (date !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) throw err('invalid_input');
+          var description = src.description == null ? (g.description || '') : src.description;
+          if (typeof description !== 'string' || description.length > 300) throw err('invalid_input');
+          g.date = date; g.dateTbd = date === null; g.description = description.trim();
+          return { ok: true, gatheringId: g.id, slug: g.slug || g.id, date: g.date, dateTbd: g.dateTbd, description: g.description };
         }),
         join: run(function (slug) {
           var g = gatherings.find(function (x) { return (x.slug || x.id) === slug && x.active; });
@@ -767,7 +783,7 @@
         following: ['remove'], followers: ['remove'], permissions: ['set'],
         blocks: ['add', 'remove', 'unblock'],
         privateRecords: ['remove', 'removeFromGroup'],
-        demoRoom: ['create', 'join', 'setMyCardColor']
+        demoRoom: ['create', 'join', 'setMyCardColor', 'update']
       };
       Object.keys(wrapped).forEach(function (ns) {
         wrapped[ns].forEach(function (m) {

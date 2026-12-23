@@ -703,7 +703,6 @@ begin
 end;
 $$;
 
--- 원래 정의 복원: public.tastecard_v3_delete_my_profile(boolean)
 create or replace function public.tastecard_v3_delete_my_profile(p_confirm boolean default false)
 returns jsonb
 language plpgsql
@@ -711,17 +710,114 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_uid uuid := auth.uid();
+  v_user record;
+  v_g record;
+  v_m record;
+  v_host_closed int := 0;
+  v_left int := 0;
+  v_cards int := 0;
+  v_card_rows int := 0;
+  v_sessions int := 0;
+  v_refresh int := 0;
+  v_sensitive int := 0;
+  v_invites int := 0;
 begin
-  perform public.tastecard_v3_touch_user(auth.uid());
+  if v_uid is null then
+    raise exception '세션이 필요합니다. 페이지를 새로고침해 주세요.' using errcode = '28000', hint = 'auth_required';
+  end if;
   if p_confirm is not true then
     raise exception '삭제하려면 확인이 필요합니다.' using errcode = '22023', hint = 'confirm_required';
   end if;
+
+  -- 계정 행 잠금(직렬화). 이전에 삭제가 커밋된 계정의 재시도는 멱등 성공으로 답합니다.
+  select u.id, coalesce(u.is_anonymous, false) as is_anonymous into v_user
+    from auth.users u where u.id = v_uid for update;
+  if not found then
+    if exists (select 1 from public.network_events e
+                where e.kind = 'audit' and e.action = 'account_data_deleted' and e.actor = v_uid) then
+      return jsonb_build_object('ok', true, 'deleted', true, 'alreadyDeleted', true);
+    end if;
+    raise exception '계정을 찾을 수 없습니다.' using errcode = '28000', hint = 'auth_required';
+  end if;
+  if v_user.is_anonymous then
+    raise exception '계정 연결(이메일 인증)이 필요합니다.' using errcode = '42501', hint = 'identity_required';
+  end if;
+
   -- Archive 생성(동의 읽기·스냅샷 쓰기)과 직렬화 — 삭제 뒤 만들어지는 스냅샷을 막습니다.
   perform public.tastecard_v3_lock_archive_subject(v_uid);
-  perform public.tastecard_v3_log_event('account_data_deleted', v_uid, v_uid, '{}'::jsonb);
 
-  delete from public.contact_group_members where owner_id = v_uid;
+  -- ② 호스트인 모임 — 종료 · 초대 토큰 무효화 · 민감정보 삭제(기본 종료 정책) · 호스트 승계 없음
+  for v_g in
+    select g.id from public.gatherings g where g.owner_id = v_uid order by g.id
+  loop
+    -- 잠금 순서: 모임방 → 멤버십 (v2.4 save_card·join·close 와 같은 순서)
+    perform 1 from public.gatherings g where g.id = v_g.id for update;
+    update public.gatherings g
+       set status = 'closed', updated_at = now()
+     where g.id = v_g.id and g.status is distinct from 'closed';
+    get diagnostics v_sensitive = row_count;
+    v_host_closed := v_host_closed + 1;
+
+    delete from public.card_contact where gathering_id = v_g.id;
+    get diagnostics v_card_rows = row_count;
+    v_sensitive := v_sensitive + v_card_rows;
+    delete from public.card_allergy where gathering_id = v_g.id;
+    get diagnostics v_card_rows = row_count;
+    v_sensitive := v_sensitive + v_card_rows;
+
+    update public.gathering_members
+       set consent_contact = false,
+           allergy_collect_consent = false,
+           allergy_share_consent = false,
+           contact_consented_at = null,
+           allergy_collect_consented_at = null,
+           allergy_share_consented_at = null
+     where gathering_id = v_g.id;
+
+    -- 초대 링크·토큰 무효화
+    delete from public.gathering_invites where gathering_id = v_g.id;
+    get diagnostics v_invites = row_count;
+
+    -- 호스트 본인의 모임 카드·멤버십 정리
+    delete from public.cards where gathering_id = v_g.id and owner_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_cards := v_cards + v_card_rows;
+    delete from public.gathering_members where gathering_id = v_g.id and user_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_left := v_left + v_card_rows;
+
+    perform public.tastecard_log_consent(v_g.id, v_uid, 'close', 'sensitive_purge', true, false, public.tastecard_consent_version());
+  end loop;
+
+  -- ③ 참석자인 모든 모임에서 탈퇴 — 모임 카드·민감정보·멤버십 삭제(멤버십 유지 안 함)
+  for v_m in
+    select m.gathering_id from public.gathering_members m
+     where m.user_id = v_uid
+     order by m.gathering_id
+  loop
+    perform 1 from public.gatherings g where g.id = v_m.gathering_id for update;
+    delete from public.cards where gathering_id = v_m.gathering_id and owner_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_cards := v_cards + v_card_rows;
+    -- 카드가 이미 없었어도 남아 있을 수 있는 민감정보 행을 명시적으로 지웁니다.
+    delete from public.card_contact where gathering_id = v_m.gathering_id and owner_id = v_uid;
+    delete from public.card_allergy where gathering_id = v_m.gathering_id and owner_id = v_uid;
+    delete from public.gathering_members where gathering_id = v_m.gathering_id and user_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_left := v_left + v_card_rows;
+  end loop;
+
+  -- 어느 모임에도 속하지 않은 잔여 모임 카드·민감정보·강제퇴장 기록
+  delete from public.cards where owner_id = v_uid;
+  get diagnostics v_card_rows = row_count;
+  v_cards := v_cards + v_card_rows;
+  delete from public.card_contact where owner_id = v_uid;
+  delete from public.card_allergy where owner_id = v_uid;
+  delete from public.gathering_bans where user_id = v_uid or banned_by = v_uid;
+
+  -- ④ v3 데이터
+  delete from public.contact_group_members where owner_id = v_uid or followee_id = v_uid;
   delete from public.contact_groups where owner_id = v_uid;
   delete from public.personal_notes where owner_id = v_uid or followee_id = v_uid;
   delete from public.blocks where blocker_id = v_uid or blocked_id = v_uid;
@@ -729,7 +825,7 @@ begin
   delete from public.follows where follower_id = v_uid or followee_id = v_uid;       -- permissions CASCADE
   delete from public.account_recovery_codes where user_id = v_uid;
   delete from public.recovery_tickets where user_id = v_uid;
-  -- Archive: 내 명함 스냅샷을 모두 지우고(상대 명함첩에 있던 사본), 내가 보관한 사본도 지웁니다.
+  -- Archive: 내 명함 스냅샷을 모두 지우고(상대 명함첩에 있던 사본, 상대 Archive 행은 purged 로 남김), 내가 보관한 사본도 지웁니다.
   update public.archive_entries a
      set card = null, handle = null, name_ko = null, name_en = null,
          card_updated_at = null, card_status = 'purged', updated_at = now()
@@ -739,7 +835,34 @@ begin
   delete from public.profile_sensitive where user_id = v_uid;
   delete from public.profile_cards where user_id = v_uid;
 
-  return jsonb_build_object('ok', true, 'deleted', true);
+  -- ⑤ Auth 세션·Refresh Token 폐기 (PGlite 등 auth.sessions 가 없는 테스트 환경에서는 건너뜀)
+  if to_regclass('auth.sessions') is not null then
+    execute 'delete from auth.sessions where user_id = $1' using v_uid;
+    get diagnostics v_sessions = row_count;
+  end if;
+  if to_regclass('auth.refresh_tokens') is not null then
+    execute 'delete from auth.refresh_tokens where user_id::text = $1' using v_uid::text;
+    get diagnostics v_refresh = row_count;
+  end if;
+
+  -- ⑥ Auth 계정 행 삭제 — 이후 기존 JWT 는 모든 RPC 에서 거부되고,
+  --    같은 이메일로 다시 가입하면 새 계정(새 uid)이 됩니다.
+  delete from auth.users where id = v_uid;
+
+  perform public.tastecard_v3_log_event('account_data_deleted', v_uid, v_uid,
+    jsonb_build_object('gatheringsClosed', v_host_closed, 'gatheringsLeft', v_left,
+                       'cardsDeleted', v_cards, 'sessionsRevoked', v_sessions,
+                       'authAccountDeleted', true));
+
+  return jsonb_build_object(
+    'ok', true, 'deleted', true,
+    'gatheringsClosed', v_host_closed,
+    'gatheringsLeft', v_left,
+    'cardsDeleted', v_cards,
+    'sessionsRevoked', v_sessions,
+    'refreshTokensRevoked', v_refresh,
+    'authAccountDeleted', true
+  );
 end;
 $$;
 
@@ -795,7 +918,6 @@ begin
 end;
 $$;
 
--- 원래 정의 복원: public.tastecard_v3_list_gatherings(integer, integer)
 create or replace function public.tastecard_v3_list_gatherings(
   p_cursor int default 0,
   p_limit int default 20
@@ -827,6 +949,9 @@ begin
                'title', g.title,
                'status', g.status,
                'role', m.role,
+               'date', g.date,
+               'dateTbd', g.date_tbd,
+               'description', g.description,
                'memberCount', (select count(*) from public.gathering_members m2 where m2.gathering_id = g.id),
                'createdAt', g.created_at,
                'expiresAt', g.expires_at,

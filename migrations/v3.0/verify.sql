@@ -236,3 +236,46 @@ select 'request_history_90' as section,
 --       prune_sweeps_intros = true · prune_clears_disclosure = true
 --       (종결 요청은 responded_at, 없으면 created_at 기준 90일 경과 시 삭제 / 89일 유지 / pending 제외.
 --        소개·임시 공개는 보관 기간과 무관하게 종료 즉시 회수되고, 정리 함수가 잔여분도 다시 씻어냅니다.)
+
+-- 20. Stage 5.4.2 — P0 계정 삭제 보안 보완 · 모임 날짜·설명 DTO ----------------------------
+with f as (
+  select
+    pg_get_functiondef('public.tastecard_v3_delete_my_profile(boolean)'::regprocedure) as del_def,
+    pg_get_functiondef('public.tastecard_require_uid()'::regprocedure) as ru_def,
+    pg_get_functiondef('public.tastecard_v3_require_permanent()'::regprocedure) as rp_def,
+    pg_get_functiondef('public.tastecard_is_host(uuid)'::regprocedure) as host_def,
+    pg_get_functiondef('public.tastecard_v3_update_gathering_details(uuid,date,boolean,text)'::regprocedure) as upd_def,
+    pg_get_functiondef('public.tastecard_create_gathering(text,text,int,boolean,date,boolean,text)'::regprocedure) as crt_def
+)
+select 'stage542_account_deletion' as section,
+       (f.del_def like '%for update%' and f.del_def like '%auth.users%' and f.del_def like '%auth.sessions%'
+        and f.del_def like '%gathering_invites%' and f.del_def like '%gathering_members%' and f.del_def like '%alreadyDeleted%') as delete_rpc_patched,
+       (f.ru_def like '%for share%') as require_uid_locks_user,
+       (f.rp_def like '%for share%') as require_permanent_locks_user,
+       (f.host_def like '%auth.users%') as is_host_checks_account,
+       has_function_privilege('authenticated', 'public.tastecard_is_host(uuid)', 'execute') as is_host_auth_can,
+       has_function_privilege('authenticated', 'public.tastecard_require_uid()', 'execute') as require_uid_auth_can,
+       has_function_privilege('authenticated', 'public.tastecard_v3_update_gathering_details(uuid,date,boolean,text)', 'execute') as update_auth_can,
+       has_function_privilege('anon', 'public.tastecard_v3_update_gathering_details(uuid,date,boolean,text)', 'execute') as update_anon_can,
+       (select count(*) from pg_constraint where conrelid = 'public.archive_entries'::regclass and contype = 'f'
+          and pg_get_constraintdef(oid) like '%auth.users%') as archive_auth_fk_count
+  from f;
+-- 기대: delete_rpc_patched = true · require_uid_locks_user = true · require_permanent_locks_user = true
+--       is_host_checks_account = true · is_host_auth_can = true · require_uid_auth_can = false
+--       update_auth_can = true · update_anon_can = false · archive_auth_fk_count = 1 (owner_id FK 만)
+
+select 'stage542_gathering_dto' as section,
+       (select count(*) from information_schema.columns
+         where table_schema = 'public' and table_name = 'gatherings'
+           and column_name in ('date','date_tbd','description')) as dto_columns,
+       (select count(*) from pg_constraint where conrelid = 'public.gatherings'::regclass
+           and conname in ('gatherings_date_tbd_consistency','gatherings_description_len')) as dto_checks,
+       (select count(*) from pg_trigger where tgrelid = 'public.gatherings'::regclass and not tgisinternal
+           and tgname = 'tastecard_v3_gatherings_normalize_trg') as dto_normalize_trigger,
+       (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+          where n.nspname = 'public' and p.proname = 'tastecard_create_gathering') as create_gathering_signatures,
+       has_function_privilege('authenticated', 'public.tastecard_create_gathering(text,text,int,boolean,date,boolean,text)', 'execute') as create_auth_can,
+       (select pg_get_functiondef('public.tastecard_v3_list_gatherings(integer,integer)'::regprocedure) like '%dateTbd%') as list_has_date,
+       public.tastecard_v3_audit_function_privileges() -> 'ok' as v3_audit_ok;
+-- 기대: dto_columns = 3 · dto_checks = 2 · dto_normalize_trigger = 1 · create_gathering_signatures = 1
+--       create_auth_can = true · list_has_date = true · v3_audit_ok = true

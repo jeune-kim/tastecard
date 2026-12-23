@@ -86,7 +86,7 @@ end $$;
 create or replace function public.tastecard_v3_require_uid()
 returns uuid
 language plpgsql
-stable
+volatile
 security definer
 set search_path = public, pg_temp
 as $$
@@ -96,6 +96,21 @@ begin
   if v_uid is null then
     raise exception '세션이 필요합니다. 페이지를 새로고침해 주세요.'
       using errcode = '28000', hint = 'auth_required';
+  end if;
+  -- Stage 5.4.2: 계정 삭제(FOR UPDATE → auth.users 삭제)와 쓰기 경로를 직렬화하기 위해 계정 행에 FOR SHARE 를 잡습니다.
+  --   · 계정이 이미 삭제되었으면(행 없음) 기존 JWT 로 어떤 RPC 도 통과하지 못합니다.
+  --   · PostgREST 는 STABLE 함수를 읽기 전용 트랜잭션에서 실행하므로, 읽기 전용 트랜잭션에서는
+  --     잠금 없이 존재만 확인합니다(SELECT FOR SHARE 는 읽기 전용 트랜잭션에서 오류).
+  if current_setting('transaction_read_only', true) = 'on' then
+    if not exists (select 1 from auth.users u where u.id = v_uid) then
+      raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
+        using errcode = '28000', hint = 'session_expired';
+    end if;
+    return v_uid;
+  end if;
+  if not exists (select 1 from auth.users u where u.id = v_uid for share) then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
   end if;
   return v_uid;
 end;
@@ -109,20 +124,27 @@ $$;
 create or replace function public.tastecard_v3_require_permanent()
 returns uuid
 language plpgsql
-stable
+volatile
 security definer
 set search_path = public, pg_temp
 as $$
 declare
   v_uid uuid := auth.uid();
   v_anon boolean;
+  v_found boolean := false;
 begin
   if v_uid is null then
     raise exception '세션이 필요합니다. 페이지를 새로고침해 주세요.'
       using errcode = '28000', hint = 'auth_required';
   end if;
-  select u.is_anonymous into v_anon from auth.users u where u.id = v_uid;
-  if v_anon is null then
+  -- Stage 5.4.2: 계정 삭제와 직렬화(FOR SHARE). 읽기 전용 트랜잭션(PostgREST STABLE RPC)에서는 잠금 없이 확인만 합니다.
+  if current_setting('transaction_read_only', true) = 'on' then
+    select u.is_anonymous into v_anon from auth.users u where u.id = v_uid;
+  else
+    select u.is_anonymous into v_anon from auth.users u where u.id = v_uid for share;
+  end if;
+  v_found := found;
+  if not v_found then
     raise exception '계정을 찾을 수 없습니다.' using errcode = '28000', hint = 'auth_required';
   end if;
   if v_anon then
@@ -887,7 +909,9 @@ create table if not exists public.archive_consents (
 create table if not exists public.archive_entries (
   id            uuid primary key default gen_random_uuid(),
   owner_id      uuid not null references auth.users(id) on delete cascade,
-  subject_id    uuid not null references auth.users(id) on delete cascade,
+  -- Stage 5.4.2: subject_id 에는 auth.users FK 를 두지 않습니다(on delete cascade 금지).
+  --   계정 삭제로 auth.users 행이 사라져도 상대 Archive 의 '파기됨(purged)' 흔적 행을 보존해야 합니다.
+  subject_id    uuid not null,
   reason        text not null default 'unfollowed'
                 check (reason in ('unfollowed','follower_removed','profile_deleted')),
   card          jsonb,                     -- 기본 명함 스냅샷(연락처·알레르기 없음)
@@ -1539,7 +1563,21 @@ begin
 end;
 $$;
 
-/** 내 명함 삭제 — v3 데이터(프로필·민감·관계·메모·그룹·차단)를 지웁니다. 되돌릴 수 없음. */
+/** 내 명함·계정 데이터 삭제 (Stage 5.4.2 — P0 계정 삭제 보안 보완). 되돌릴 수 없음.
+ *  한 트랜잭션(원자적)에서:
+ *   ① auth.users 계정 행 FOR UPDATE 잠금 — 다른 RPC(require_uid/require_permanent 의 FOR SHARE)와 직렬화
+ *      · 먼저 시작된 쓰기 RPC 는 FOR SHARE 를 쥐고 있어 끝나면 그 변경까지 이어서 지우고,
+ *      · 삭제 중에 들어온 RPC 는 잠금 해제 뒤 "행 없음" 을 보고 거부됩니다.
+ *   ② 호스트(owner_id)인 모임: 종료(closed) · 초대 링크·토큰 무효화(gathering_invites 삭제) ·
+ *      전 참석자 민감정보 삭제(기존 종료 정책과 같은 규칙) · 자동 호스트 승계 없음 · 호스트 카드·멤버십 정리
+ *   ③ 참석자인 모든 모임에서 탈퇴: 모임 카드(cards → card_contact·card_allergy·card_deletion_codes CASCADE)와
+ *      멤버십(gathering_members) 삭제 — 차단과 달리 멤버십을 유지하지 않습니다.
+ *   ④ v3 데이터(프로필·민감·관계·요청·메모·그룹·차단·복구 코드) 삭제 · Archive 파기(purged) ·
+ *      동의 이력(tastecard_consent_events)·감사·rate 기록은 기존 보존 정책대로 유지.
+ *   ⑤ Auth 세션 · Refresh Token 폐기(auth.sessions · auth.refresh_tokens)
+ *   ⑥ Auth 계정 행 삭제(auth.users) — 이후 기존 JWT 는 require_uid/require_permanent 가 모두 거부.
+ *  멱등: 이미 삭제가 커밋된 계정의 재시도는 {ok:true, deleted:true, alreadyDeleted:true} 로 답합니다.
+ */
 create or replace function public.tastecard_v3_delete_my_profile(p_confirm boolean default false)
 returns jsonb
 language plpgsql
@@ -1547,17 +1585,114 @@ security definer
 set search_path = public, pg_temp
 as $$
 declare
-  v_uid uuid := public.tastecard_v3_require_permanent();
+  v_uid uuid := auth.uid();
+  v_user record;
+  v_g record;
+  v_m record;
+  v_host_closed int := 0;
+  v_left int := 0;
+  v_cards int := 0;
+  v_card_rows int := 0;
+  v_sessions int := 0;
+  v_refresh int := 0;
+  v_sensitive int := 0;
+  v_invites int := 0;
 begin
-  perform public.tastecard_v3_touch_user(auth.uid());
+  if v_uid is null then
+    raise exception '세션이 필요합니다. 페이지를 새로고침해 주세요.' using errcode = '28000', hint = 'auth_required';
+  end if;
   if p_confirm is not true then
     raise exception '삭제하려면 확인이 필요합니다.' using errcode = '22023', hint = 'confirm_required';
   end if;
+
+  -- 계정 행 잠금(직렬화). 이전에 삭제가 커밋된 계정의 재시도는 멱등 성공으로 답합니다.
+  select u.id, coalesce(u.is_anonymous, false) as is_anonymous into v_user
+    from auth.users u where u.id = v_uid for update;
+  if not found then
+    if exists (select 1 from public.network_events e
+                where e.kind = 'audit' and e.action = 'account_data_deleted' and e.actor = v_uid) then
+      return jsonb_build_object('ok', true, 'deleted', true, 'alreadyDeleted', true);
+    end if;
+    raise exception '계정을 찾을 수 없습니다.' using errcode = '28000', hint = 'auth_required';
+  end if;
+  if v_user.is_anonymous then
+    raise exception '계정 연결(이메일 인증)이 필요합니다.' using errcode = '42501', hint = 'identity_required';
+  end if;
+
   -- Archive 생성(동의 읽기·스냅샷 쓰기)과 직렬화 — 삭제 뒤 만들어지는 스냅샷을 막습니다.
   perform public.tastecard_v3_lock_archive_subject(v_uid);
-  perform public.tastecard_v3_log_event('account_data_deleted', v_uid, v_uid, '{}'::jsonb);
 
-  delete from public.contact_group_members where owner_id = v_uid;
+  -- ② 호스트인 모임 — 종료 · 초대 토큰 무효화 · 민감정보 삭제(기본 종료 정책) · 호스트 승계 없음
+  for v_g in
+    select g.id from public.gatherings g where g.owner_id = v_uid order by g.id
+  loop
+    -- 잠금 순서: 모임방 → 멤버십 (v2.4 save_card·join·close 와 같은 순서)
+    perform 1 from public.gatherings g where g.id = v_g.id for update;
+    update public.gatherings g
+       set status = 'closed', updated_at = now()
+     where g.id = v_g.id and g.status is distinct from 'closed';
+    get diagnostics v_sensitive = row_count;
+    v_host_closed := v_host_closed + 1;
+
+    delete from public.card_contact where gathering_id = v_g.id;
+    get diagnostics v_card_rows = row_count;
+    v_sensitive := v_sensitive + v_card_rows;
+    delete from public.card_allergy where gathering_id = v_g.id;
+    get diagnostics v_card_rows = row_count;
+    v_sensitive := v_sensitive + v_card_rows;
+
+    update public.gathering_members
+       set consent_contact = false,
+           allergy_collect_consent = false,
+           allergy_share_consent = false,
+           contact_consented_at = null,
+           allergy_collect_consented_at = null,
+           allergy_share_consented_at = null
+     where gathering_id = v_g.id;
+
+    -- 초대 링크·토큰 무효화
+    delete from public.gathering_invites where gathering_id = v_g.id;
+    get diagnostics v_invites = row_count;
+
+    -- 호스트 본인의 모임 카드·멤버십 정리
+    delete from public.cards where gathering_id = v_g.id and owner_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_cards := v_cards + v_card_rows;
+    delete from public.gathering_members where gathering_id = v_g.id and user_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_left := v_left + v_card_rows;
+
+    perform public.tastecard_log_consent(v_g.id, v_uid, 'close', 'sensitive_purge', true, false, public.tastecard_consent_version());
+  end loop;
+
+  -- ③ 참석자인 모든 모임에서 탈퇴 — 모임 카드·민감정보·멤버십 삭제(멤버십 유지 안 함)
+  for v_m in
+    select m.gathering_id from public.gathering_members m
+     where m.user_id = v_uid
+     order by m.gathering_id
+  loop
+    perform 1 from public.gatherings g where g.id = v_m.gathering_id for update;
+    delete from public.cards where gathering_id = v_m.gathering_id and owner_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_cards := v_cards + v_card_rows;
+    -- 카드가 이미 없었어도 남아 있을 수 있는 민감정보 행을 명시적으로 지웁니다.
+    delete from public.card_contact where gathering_id = v_m.gathering_id and owner_id = v_uid;
+    delete from public.card_allergy where gathering_id = v_m.gathering_id and owner_id = v_uid;
+    delete from public.gathering_members where gathering_id = v_m.gathering_id and user_id = v_uid;
+    get diagnostics v_card_rows = row_count;
+    v_left := v_left + v_card_rows;
+  end loop;
+
+  -- 어느 모임에도 속하지 않은 잔여 모임 카드·민감정보·강제퇴장 기록
+  delete from public.cards where owner_id = v_uid;
+  get diagnostics v_card_rows = row_count;
+  v_cards := v_cards + v_card_rows;
+  delete from public.card_contact where owner_id = v_uid;
+  delete from public.card_allergy where owner_id = v_uid;
+  delete from public.gathering_bans where user_id = v_uid or banned_by = v_uid;
+
+  -- ④ v3 데이터
+  delete from public.contact_group_members where owner_id = v_uid or followee_id = v_uid;
   delete from public.contact_groups where owner_id = v_uid;
   delete from public.personal_notes where owner_id = v_uid or followee_id = v_uid;
   delete from public.blocks where blocker_id = v_uid or blocked_id = v_uid;
@@ -1565,7 +1700,7 @@ begin
   delete from public.follows where follower_id = v_uid or followee_id = v_uid;       -- permissions CASCADE
   delete from public.account_recovery_codes where user_id = v_uid;
   delete from public.recovery_tickets where user_id = v_uid;
-  -- Archive: 내 명함 스냅샷을 모두 지우고(상대 명함첩에 있던 사본), 내가 보관한 사본도 지웁니다.
+  -- Archive: 내 명함 스냅샷을 모두 지우고(상대 명함첩에 있던 사본, 상대 Archive 행은 purged 로 남김), 내가 보관한 사본도 지웁니다.
   update public.archive_entries a
      set card = null, handle = null, name_ko = null, name_en = null,
          card_updated_at = null, card_status = 'purged', updated_at = now()
@@ -1575,7 +1710,34 @@ begin
   delete from public.profile_sensitive where user_id = v_uid;
   delete from public.profile_cards where user_id = v_uid;
 
-  return jsonb_build_object('ok', true, 'deleted', true);
+  -- ⑤ Auth 세션·Refresh Token 폐기 (PGlite 등 auth.sessions 가 없는 테스트 환경에서는 건너뜀)
+  if to_regclass('auth.sessions') is not null then
+    execute 'delete from auth.sessions where user_id = $1' using v_uid;
+    get diagnostics v_sessions = row_count;
+  end if;
+  if to_regclass('auth.refresh_tokens') is not null then
+    execute 'delete from auth.refresh_tokens where user_id::text = $1' using v_uid::text;
+    get diagnostics v_refresh = row_count;
+  end if;
+
+  -- ⑥ Auth 계정 행 삭제 — 이후 기존 JWT 는 모든 RPC 에서 거부되고,
+  --    같은 이메일로 다시 가입하면 새 계정(새 uid)이 됩니다.
+  delete from auth.users where id = v_uid;
+
+  perform public.tastecard_v3_log_event('account_data_deleted', v_uid, v_uid,
+    jsonb_build_object('gatheringsClosed', v_host_closed, 'gatheringsLeft', v_left,
+                       'cardsDeleted', v_cards, 'sessionsRevoked', v_sessions,
+                       'authAccountDeleted', true));
+
+  return jsonb_build_object(
+    'ok', true, 'deleted', true,
+    'gatheringsClosed', v_host_closed,
+    'gatheringsLeft', v_left,
+    'cardsDeleted', v_cards,
+    'sessionsRevoked', v_sessions,
+    'refreshTokensRevoked', v_refresh,
+    'authAccountDeleted', true
+  );
 end;
 $$;
 
@@ -3919,6 +4081,9 @@ begin
                'title', g.title,
                'status', g.status,
                'role', m.role,
+               'date', g.date,
+               'dateTbd', g.date_tbd,
+               'description', g.description,
                'memberCount', (select count(*) from public.gathering_members m2 where m2.gathering_id = g.id),
                'createdAt', g.created_at,
                'expiresAt', g.expires_at,
@@ -4278,7 +4443,9 @@ begin
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
        'tastecard_v3_assert_note_target', 'tastecard_v3_group_json',
        -- Stage 5.4.1
-       'tastecard_v3_follow_request_signal'
+       'tastecard_v3_follow_request_signal',
+       -- Stage 5.4.2
+       'tastecard_v3_clean_description', 'tastecard_v3_gatherings_normalize'
      )
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
@@ -4325,7 +4492,9 @@ begin
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
        'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings',
        -- Stage 5.4.1
-       'tastecard_v3_get_gathering_roster'
+       'tastecard_v3_get_gathering_roster',
+       -- Stage 5.4.2
+       'tastecard_v3_update_gathering_details'
      )
   loop
     execute format('revoke all on function %s from public, anon', f.sig);
@@ -4399,7 +4568,9 @@ begin
        'tastecard_v3_archive_from_relationship', 'tastecard_v3_can_note',
        'tastecard_v3_assert_note_target', 'tastecard_v3_group_json',
        -- Stage 5.4.1
-       'tastecard_v3_follow_request_signal'
+       'tastecard_v3_follow_request_signal',
+       -- Stage 5.4.2
+       'tastecard_v3_clean_description', 'tastecard_v3_gatherings_normalize'
      )
      and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'));
 
@@ -4442,7 +4613,9 @@ begin
        'tastecard_v3_set_groups_for_person', 'tastecard_v3_save_note_and_groups',
        'tastecard_v3_set_searchable', 'tastecard_v3_list_gatherings',
        -- Stage 5.4.1
-       'tastecard_v3_get_gathering_roster'
+       'tastecard_v3_get_gathering_roster',
+       -- Stage 5.4.2
+       'tastecard_v3_update_gathering_details'
      )
      and not has_function_privilege('authenticated', p.oid, 'execute');
 
@@ -5110,6 +5283,352 @@ $$;
 -- 공개 RPC — authenticated 만(§9-b 목록은 이 함수 정의보다 먼저 실행되므로 여기서 직접 부여합니다).
 revoke all on function public.tastecard_v3_get_gathering_roster(uuid) from public, anon;
 grant execute on function public.tastecard_v3_get_gathering_roster(uuid) to authenticated;
+
+-- ============================================================
+-- 11f. Stage 5.4.2 — P0 계정 삭제 보안 보완 (2026-12-24 PO 승인)
+--   · 삭제 RPC(tastecard_v3_delete_my_profile)가
+--     호스트 모임 종료·초대 토큰 무효화 / 참석 모임 전부 탈퇴·모임 카드·민감정보·멤버십 정리 /
+--     Auth 세션·Refresh Token 폐기 / Auth 계정 행 삭제(auth.users)까지 한 트랜잭션으로 처리합니다.
+--   · 계정 삭제 뒤 기존 JWT 가 쓰지 못하도록, 계정 행에 FOR SHARE 를 잡으며(require_uid·require_permanent),
+--     계정 행이 없으면 세션 만료로 거부합니다. RLS 방장 헬퍼(tastecard_is_host)도 계정 존재를 확인합니다.
+--   · Archive 상대 행(subject_id)은 purged 흔적으로 보존해야 하므로 auth.users FK CASCADE 를 뗍니다.
+-- ============================================================
+alter table public.archive_entries drop constraint if exists archive_entries_subject_id_fkey;
+
+-- v2.4 내부 헬퍼 재정의 — 익명 세션 확인 + 계정 행 FOR SHARE(계정 삭제와 직렬화). 계정 행이 없으면 거부.
+create or replace function public.tastecard_require_uid()
+returns uuid
+language plpgsql
+volatile
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception '익명 세션이 필요합니다. 페이지를 새로고침해 주세요.'
+      using errcode = '28000', hint = 'no_session';
+  end if;
+  if not exists (select 1 from auth.users u where u.id = v_uid for share) then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
+  end if;
+  return v_uid;
+end;
+$$;
+
+revoke all on function public.tastecard_require_uid() from public, anon, authenticated;
+
+-- RLS 방장 헬퍼 — 방장 계정이 삭제되었으면 방장 권한이 남지 않습니다(호스트 승계 없음).
+create or replace function public.tastecard_is_host(p_gathering uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.gatherings g
+      join auth.users u on u.id = auth.uid()
+     where g.id = p_gathering and g.owner_id = auth.uid()
+  );
+$$;
+
+revoke all on function public.tastecard_is_host(uuid) from public, anon;
+grant execute on function public.tastecard_is_host(uuid) to authenticated;
+
+-- ============================================================
+-- 11g. Stage 5.4.2 — 모임 날짜·설명 DTO (2026-12-24 PO 승인)
+--   · gatherings: date(date null) · date_tbd(boolean) · description(text ≤300)
+--   · 상태 일관성: CHECK ((date_tbd AND date IS NULL) OR (NOT date_tbd))
+--     + BEFORE 트리거가 date/date_tbd 를 정규화(날짜 없으면 미정=true, 있으면 false)
+--   · 날짜(date)와 모임 만료(expires_at)는 별개 — 날짜 경과만으로 자동 종료하지 않습니다.
+--   · 호스트만 수정: tastecard_v3_update_gathering_details(p_gathering, p_date, p_date_tbd, p_description)
+--   · 기존 모임·v2.4 호출 호환: tastecard_create_gathering 은 4인자 그대로 호출 가능(뒤 3인자 기본값).
+--   · 설명은 서버에서 HTML 태그·제어문자를 제거해 저장하고 화면은 textContent 로만 표시(XSS 방지).
+-- ============================================================
+alter table public.gatherings add column if not exists date date;
+alter table public.gatherings add column if not exists date_tbd boolean not null default false;
+alter table public.gatherings add column if not exists description text not null default '';
+
+-- 기존 행(날짜 미정)을 일관 상태로 맞춥니다.
+update public.gatherings g set date_tbd = true where g.date is null and g.date_tbd = false;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint c join pg_class r on r.oid = c.conrelid
+      join pg_namespace n on n.oid = r.relnamespace
+     where n.nspname = 'public' and r.relname = 'gatherings' and c.conname = 'gatherings_date_tbd_consistency'
+  ) then
+    alter table public.gatherings add constraint gatherings_date_tbd_consistency
+      check ((date_tbd and date is null) or (not date_tbd));
+  end if;
+  if not exists (
+    select 1 from pg_constraint c join pg_class r on r.oid = c.conrelid
+      join pg_namespace n on n.oid = r.relnamespace
+     where n.nspname = 'public' and r.relname = 'gatherings' and c.conname = 'gatherings_description_len'
+  ) then
+    alter table public.gatherings add constraint gatherings_description_len
+      check (char_length(description) <= 300);
+  end if;
+end $$;
+
+/** 설명 정제 — 줄바꿈(\n)은 살리고 제어문자·HTML 태그를 제거, 공백을 정리합니다. 300자 초과는 거부. */
+create or replace function public.tastecard_v3_clean_description(p_value text, p_max int default 300)
+returns text
+language plpgsql
+immutable
+set search_path = public, pg_temp
+as $$
+declare
+  v text;
+begin
+  v := coalesce(p_value, '');
+  v := replace(replace(v, chr(13) || chr(10), chr(10)), chr(13), chr(10));
+  v := regexp_replace(v, E'[\\x00-\\x09\\x0B-\\x1F\\x7F]', '', 'g');  -- 제어문자(줄바꿈 제외)
+  v := regexp_replace(v, '<[^>]*>', '', 'g');                         -- HTML 태그 제거
+  v := regexp_replace(v, E'[ \\t]+', ' ', 'g');
+  v := regexp_replace(v, E'\\n{3,}', chr(10) || chr(10), 'g');
+  v := btrim(v);
+  if char_length(v) > p_max then
+    raise exception '설명은 %자까지 입력할 수 있습니다.', p_max using errcode = '22023', hint = 'too_long';
+  end if;
+  return v;
+end;
+$$;
+
+revoke all on function public.tastecard_v3_clean_description(text, int) from public, anon, authenticated;
+
+/** date/date_tbd 정규화 — 날짜가 없으면 date_tbd=true, 있으면 false 로 항상 일관되게 만듭니다. */
+create or replace function public.tastecard_v3_gatherings_normalize()
+returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  if new.date is null then
+    new.date_tbd := true;
+  else
+    new.date_tbd := false;
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.tastecard_v3_gatherings_normalize() from public, anon, authenticated;
+
+drop trigger if exists tastecard_v3_gatherings_normalize_trg on public.gatherings;
+create trigger tastecard_v3_gatherings_normalize_trg
+  before insert or update of date, date_tbd on public.gatherings
+  for each row execute function public.tastecard_v3_gatherings_normalize();
+
+-- 11g-1. 모임 개설 — 날짜·설명 파라미터 추가(뒤 3개는 기본값 → 기존 4인자 호출 그대로 호환).
+--   ⚠️ 기존 4인자 시그니처를 먼저 drop 해야 오버로드 충돌(함수 중복·PostgREST 후보 모호)이 없습니다.
+drop function if exists public.tastecard_create_gathering(text, text, int, boolean);
+create or replace function public.tastecard_create_gathering(
+  p_title text,
+  p_default_region text default '',
+  p_max_members int default 30,
+  p_adult_confirmed boolean default false,
+  p_date date default null,
+  p_date_tbd boolean default false,
+  p_description text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  v_title text;
+  v_region text;
+  v_slug text;
+  v_token text;
+  v_limit int := least(greatest(coalesce(p_max_members, 30), 2), 200);
+  v_adult_policy text := public.tastecard_adult_policy_version();
+  v_date date;
+  v_date_tbd boolean;
+  v_desc text;
+  g public.gatherings;
+  i int;
+begin
+  -- v2.4: 90일 익명 계정 정리와 동시에 실행되어도 살아 있는 계정을 지우지 않습니다.
+  --   정리 작업은 auth.users 행에 FOR UPDATE, 여기서는 FOR SHARE 를 잡습니다.
+  if not exists (select 1 from auth.users u where u.id = v_uid for share) then
+    raise exception '익명 세션이 만료되었습니다. 페이지를 새로고침해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
+  end if;
+
+  -- v2.4: Beta 모임 개설은 19세 이상 자기확인이 필요합니다(신분증·생년월일 수집 없음).
+  if not coalesce(p_adult_confirmed, false) then
+    raise exception '만 19세 이상 자기확인이 필요합니다.'
+      using errcode = '22023', hint = 'adult_required';
+  end if;
+
+  perform public.tastecard_rate_check(v_uid, 'create_gathering', 5, interval '24 hours');
+
+  v_title := public.tastecard_clean_text(p_title, 80);
+  if v_title = '' then
+    raise exception '모임 이름을 입력해 주세요.' using errcode = '22023', hint = 'title_required';
+  end if;
+  v_region := public.tastecard_clean_text(coalesce(p_default_region, ''), 40);
+  v_desc := public.tastecard_v3_clean_description(p_description, 300);
+
+  -- 날짜 미정(date_tbd) 정규화 — 날짜가 없으면 미정, 있으면 지정.
+  if coalesce(p_date_tbd, false) or p_date is null then
+    v_date := null;
+    v_date_tbd := true;
+  else
+    v_date := p_date;
+    v_date_tbd := false;
+  end if;
+
+  v_token := replace(gen_random_uuid()::text, '-', '');
+
+  for i in 1..6 loop
+    v_slug := substr(replace(gen_random_uuid()::text, '-', ''), 1, 8);
+    begin
+      insert into public.gatherings (slug, title, default_region, owner_id, max_members, date, date_tbd, description)
+      values (v_slug, v_title, v_region, v_uid, v_limit, v_date, v_date_tbd, v_desc)
+      returning * into g;
+      exit;
+    exception when unique_violation then
+      if i = 6 then
+        raise exception '모임방 주소를 만들지 못했습니다. 다시 시도해 주세요.' using errcode = 'P0001';
+      end if;
+    end;
+  end loop;
+
+  insert into public.gathering_invites (gathering_id, invite_token)
+  values (g.id, v_token);
+
+  insert into public.gathering_members (
+    gathering_id, user_id, role, consent_shared,
+    adult_confirmed, adult_confirmed_at, adult_policy_version
+  ) values (g.id, v_uid, 'host', false, true, now(), v_adult_policy)
+  on conflict (gathering_id, user_id) do update
+    set role = 'host',
+        adult_confirmed = true,
+        adult_confirmed_at = coalesce(public.gathering_members.adult_confirmed_at, now()),
+        adult_policy_version = v_adult_policy;
+
+  return jsonb_build_object(
+    'id', g.id,
+    'slug', g.slug,
+    'title', g.title,
+    'default_region', g.default_region,
+    'owner_id', g.owner_id,
+    'invite_token', v_token,
+    'status', g.status,
+    'max_members', g.max_members,
+    'expires_at', g.expires_at,
+    'created_at', g.created_at,
+    'date', g.date,
+    'date_tbd', g.date_tbd,
+    'description', g.description,
+    'role', 'host',
+    'consent_shared', false,
+    'consent_contact', false,
+    'consent_allergy', false,
+    'allergy_collect_consent', false,
+    'allergy_share_consent', false,
+    'adult_confirmed', true,
+    'adult_policy_version', v_adult_policy,
+    'policy_version', public.tastecard_consent_version()
+  );
+end;
+$$;
+
+revoke all on function public.tastecard_create_gathering(text, text, int, boolean, date, boolean, text) from public, anon;
+grant execute on function public.tastecard_create_gathering(text, text, int, boolean, date, boolean, text) to authenticated;
+
+
+-- 11g-3. 모임 날짜·설명 수정 — 호스트만. 종료·만료된 모임은 수정 불가.
+--   p_date_tbd=true → 날짜 미정(date=null) · p_date 지정 → 지정일 · 둘 다 생략 → 기존 날짜 유지
+--   p_description=null → 기존 설명 유지 · '' → 비움 · 그 외에는 정제(태그 제거·300자 제한) 후 저장
+create or replace function public.tastecard_v3_update_gathering_details(
+  p_gathering uuid,
+  p_date date default null,
+  p_date_tbd boolean default null,
+  p_description text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_v3_require_permanent();
+  g public.gatherings;
+  v_date date;
+  v_date_tbd boolean;
+  v_desc text;
+begin
+  if p_gathering is null then
+    raise exception '모임을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+  -- 잠금 순서: auth.users(require_permanent FOR SHARE) → 모임방
+  select * into g from public.gatherings gg where gg.id = p_gathering for update;
+  if not found then
+    raise exception '모임을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
+  end if;
+  if g.owner_id <> v_uid then
+    raise exception '방장만 모임 정보를 수정할 수 있습니다.' using errcode = '42501', hint = 'not_host';
+  end if;
+  if g.status <> 'active' then
+    raise exception '종료된 모임방입니다. 정보를 수정할 수 없습니다.' using errcode = 'P0001', hint = 'gathering_closed';
+  end if;
+  if g.expires_at <= now() then
+    raise exception '만료된 모임방입니다.' using errcode = 'P0001', hint = 'gathering_expired';
+  end if;
+
+  if coalesce(p_date_tbd, false) then
+    v_date := null;
+    v_date_tbd := true;
+  elsif p_date is not null then
+    v_date := p_date;
+    v_date_tbd := false;
+  elsif p_date_tbd is not null then
+    v_date := null;
+    v_date_tbd := true;
+  else
+    v_date := g.date;
+    v_date_tbd := g.date_tbd;
+  end if;
+
+  if p_description is null then
+    v_desc := g.description;
+  else
+    v_desc := public.tastecard_v3_clean_description(p_description, 300);
+  end if;
+
+  update public.gatherings gg
+     set date = v_date,
+         date_tbd = v_date_tbd,
+         description = v_desc,
+         updated_at = now()
+   where gg.id = g.id
+  returning * into g;
+
+  return jsonb_build_object(
+    'ok', true,
+    'gatheringId', g.id,
+    'slug', g.slug,
+    'title', g.title,
+    'date', g.date,
+    'dateTbd', g.date_tbd,
+    'description', g.description,
+    'updatedAt', g.updated_at
+  );
+end;
+$$;
+
+revoke all on function public.tastecard_v3_update_gathering_details(uuid, date, boolean, text) from public, anon;
+grant execute on function public.tastecard_v3_update_gathering_details(uuid, date, boolean, text) to authenticated;
+
 
 -- ============================================================
 -- 11e. 스키마 버전 기록 — v2.4 베이스라인의 tastecard_schema_versions 에 3.0 행

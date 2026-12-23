@@ -4,7 +4,7 @@
 > 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
-- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18** · **Stage 4A.2 반영: 2026-12-18** · **Stage 4B.3 통합 반영: 2026-12-23** · **Stage 5.4 보안 검증 반영: 2026-12-23**
+- 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18** · **Stage 4A.2 반영: 2026-12-18** · **Stage 4B.3 통합 반영: 2026-12-23** · **Stage 5.4 보안 검증 반영: 2026-12-23** · **Stage 5.4.2 반영: 2026-12-24**
 - 분기 기준: `main` = v2.4 3단계 + 정리 커밋 (`8efbef6`) → 2026-12-18 `main`(Turnstile 준비) 병합
 - 이 브랜치의 목적: **v2.4는 그대로 두고**, v3 파일은 전부 `v3/` 아래에 **추가만** 한다.
 - 스키마 파일은 **한쪽만** 바뀝니다: v2.4는 `supabase_schema.sql`, v3는 `v3/schema_v3.sql`.
@@ -183,7 +183,7 @@ Phase 0 제안서 8.1·8.2 의 나머지 항목입니다. **정해지기 전에�
 | 차단 정책 | **Stage 4A.2 최종 확정**: 모임 멤버십·카드 소유·인원 수는 유지하고, 차단 당사자(양방향)끼리는 모임 안에서도 상대 카드·민감정보 비노출(서버 RLS 강제, 차단 사실 미노출) + 양방향 팔로우 즉시 삭제 + 양쪽 Archive 삭제 + 재요청 차단 + 차단 알림 없음 |
 | 차단 시 개인 메모·그룹 | 지우지 않고 보존. Archive 목록·상세에서 제외. 차단 중 조회·삭제는 허용, 저장은 `not_followed`(Stage 3.1 테스트 고정) |
 | v3 프로필 알레르기 동의 | v2.4와 같은 2단계 유지 |
-| 탈퇴 시 인맥 데이터 | 내 명함·권한 즉시 삭제, 팔로워 메모는 이름만 남기고 삭제 |
+| 탈퇴 시 인맥 데이터 | 내 명함·권한 즉시 삭제, 팔로워 메모는 이름만 남기고 삭제 · **Stage 5.4.2: 호스트 모임 종료·초대 무효(승계 없음) · 참석 모임 전부 탈퇴(모임 카드·연락처·알레르기·멤버십) · 상대 Archive 내 스냅샷은 `purged` 보존 · Auth 세션/Refresh Token 폐기 · Auth 계정 행 삭제(기존 JWT 즉시 차단)** |
 | 19세 자기확인 | v3 프로필 생성 시 1회 요구 |
 | 운영 플랜 | 무료 플랜(Closed Beta 규모) |
 
@@ -211,6 +211,8 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 13c. ~~픽희: **Stage 4B.3 2차 검토 R-01~R-03 수정**~~ → **완료**(2026-12-23 · R-01 Archive CHECK NULL/타입 강제 · R-02 `p_expected_version` 필수(어댑터·목업·UI 포함) · R-03 잠금 순서 `gatherings→gathering_members→cards` 통일·동시성 5모드 · UI 214 · 어댑터 58 · 마이그레이션 PGlite 116 · 동시성 40×4회)
 13d. ~~픽희: **Stage 5.4 보안 검증 · Realtime publication 축소 · 재조회 갱신**~~ → **완료**(2026-12-23 · `v3/docs/STAGE54-INTEGRATION.md` · 11항목 실서버 검증 · 5개 테이블 publication 제외 · `ServerAdapter.createRealtime` · `visibilitychange` 재조회 · v3 SQL 202 · realtime adapter 7 · 로컬 스위트 1648/0)
 13e. ~~픽희: **Stage 5.4.1 보안 보완 · Private Broadcast · 모임 내 차단 양측 표시(roster)**~~ → **완료**(2026-12-24 · `v3/docs/STAGE541-INTEGRATION.md` · `jwt_exp` 3600→900 적용·재검증 · RT 재사용 원인 규명(GoTrue v2.200.0 부모 토큰 예외·10초 간격) · 기존 JWT 접근 행렬 · v3 publication 0개 + `realtime.send` 신호 + `realtime.messages` RLS(세션 생존 확인) · roster RPC · v3 SQL 225 · realtime adapter 10 · 로컬 스위트 1674/0)
+13f. ~~픽희: **Stage 5.4.2 계정 삭제 보안 보완(P0) · 모임 날짜·설명 DTO · 5.4.1 추가 검토 실측**~~ → **완료**(2026-12-24 · `v3/docs/STAGE542-INTEGRATION.md` · `migrations/v3.0/stage542_account_deletion_security.sql` · `stage542_gathering_datetime_dto.sql` · 호스트 종료·초대 무효·참석 전 모임 탈퇴·세션/RT/계정 폐기·멱등 · 기존 JWT 20개 호출 차단 · v3 90체크·동시성 19 · UI 234 · 로컬 1775/0·동시성 141/0)
+
 14. Stage 5: `migrations/v3.0/stage4b3_theme_color_draft.sql` 검토·적용(별도 테스트 환경) · 실 OTP·멀티유저 동기화·Realtime·실 RLS/서버 권한 검증
 15. iOS/iPadOS Safari 실기기 확인 → `v3/docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md`
 

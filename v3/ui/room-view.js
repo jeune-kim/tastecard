@@ -54,8 +54,75 @@
         // ---- 머리 ----
         add(root, 'h1', room.title);
         add(root, 'p', room.memberCount + '명 참여');
-        add(root, 'p', '날짜: ' + (room.date || '미정'));
-        if (room.description) add(root, 'p', room.description);
+        // Stage 5.4.2 — 날짜·설명 DTO: 날짜 미정(dateTbd/date 없음)과 지정 날짜를 구분해 표시합니다.
+        var dateText = (room.dateTbd || !room.date) ? '미정' : String(room.date);
+        var dateLine = add(root, 'p', '날짜: ' + dateText);
+        dateLine.setAttribute('data-room-date', (room.dateTbd || !room.date) ? 'tbd' : String(room.date));
+        if (room.description) {
+          var descLine = add(root, 'p', room.description);
+          descLine.setAttribute('data-room-description', 'true');
+        }
+        // 호스트만 모임 날짜·설명 수정(서버 RPC 가 호스트 여부를 강제)
+        var canEdit = room.role === 'host' && room.status !== 'closed';
+        var editWrap = null;
+        function openEditForm() {
+          if (editWrap) { editWrap.remove(); editWrap = null; return; }
+          editWrap = add(root, 'form', null);
+          editWrap.className = 'tc3-panel';
+          editWrap.noValidate = true;
+          editWrap.setAttribute('data-gathering-form', 'edit');
+          var eh = add(editWrap, 'h2', '모임 정보 수정');
+          var dl = add(editWrap, 'label', '모임 날짜');
+          var dateInput = add(dl, 'input', null);
+          dateInput.type = 'date';
+          dateInput.setAttribute('aria-label', '모임 날짜');
+          dateInput.value = room.date || '';
+          var ul = add(editWrap, 'label', null);
+          ul.className = 'inline';
+          var tbdInput = add(ul, 'input', null);
+          tbdInput.type = 'checkbox';
+          tbdInput.setAttribute('aria-label', '날짜 미정');
+          tbdInput.checked = !!(room.dateTbd || !room.date);
+          ul.appendChild(doc.createTextNode(' 날짜 미정'));
+          dateInput.disabled = tbdInput.checked;
+          if (tbdInput.checked) dateInput.value = '';
+          tbdInput.onchange = function () {
+            dateInput.disabled = tbdInput.checked;
+            if (tbdInput.checked) dateInput.value = '';
+          };
+          var ds = add(editWrap, 'label', '간단한 설명 (선택)');
+          var descInput = add(ds, 'textarea', null);
+          descInput.maxLength = 300;
+          descInput.setAttribute('aria-label', '간단한 설명 (선택)');
+          descInput.value = room.description || '';
+          var emsg = add(editWrap, 'p', '');
+          emsg.setAttribute('role', 'alert');
+          var save = add(editWrap, 'button', '모임 정보 저장');
+          save.type = 'submit';
+          save.className = 'primary';
+          var cancel = add(editWrap, 'button', '취소');
+          cancel.type = 'button';
+          cancel.onclick = function () { if (editWrap) { editWrap.remove(); editWrap = null; } };
+          editWrap.onsubmit = async function (ev) {
+            ev.preventDefault();
+            var tbd = tbdInput.checked;
+            var dv = tbd ? null : String(dateInput.value || '').trim();
+            if (!tbd && !/^\d{4}-\d{2}-\d{2}$/.test(dv)) { emsg.textContent = '날짜를 선택하거나 날짜 미정을 체크해 주세요.'; return; }
+            save.disabled = true;
+            emsg.textContent = '저장 중…';
+            try {
+              await a.demoRoom.update(slug, { date: dv, dateTbd: tbd, description: String(descInput.value || '') });
+              if (live()) { await refresh(); h.toast('모임 정보를 저장했습니다.', 'ok'); }
+            } catch (err) {
+              emsg.textContent = (err && err.code === 'not_host') ? '방장만 모임 정보를 수정할 수 있습니다.' : '처리하지 못했습니다.';
+              save.disabled = false;
+            }
+          };
+        }
+        if (canEdit) {
+          var editBtn = btn(root, '모임 정보 수정', function () { openEditForm(); });
+          editBtn.setAttribute('data-action', 'edit-gathering');
+        }
         // Stage 5.3 — 실제 서버 모드에서는 방장에게만 초대 코드(모임 코드 + 초대 토큰)가 내려옵니다.
         //   목업에서는 inviteCode 가 없으므로 기존처럼 slug 를 그대로 씀니다.
         var inviteCode = room.inviteCode || room.slug;

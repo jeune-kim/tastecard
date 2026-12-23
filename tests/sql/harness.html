@@ -30,6 +30,18 @@ async function makeDb() {
       is_anonymous boolean not null default true,
       created_at timestamptz not null default now()
     );
+    -- Stage 5.4.2: Supabase auth 스키마의 최소 거울 — 계정 삭제 RPC 가 세션·refresh token 을 폐기합니다.
+    create table if not exists auth.sessions (
+      id uuid primary key default gen_random_uuid(),
+      user_id uuid,
+      created_at timestamptz not null default now()
+    );
+    create table if not exists auth.refresh_tokens (
+      token text primary key,
+      user_id text,
+      session_id uuid references auth.sessions(id) on delete cascade,
+      revoked boolean not null default false
+    );
     create or replace function auth.uid() returns uuid language sql stable as $$
       select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
     $$;

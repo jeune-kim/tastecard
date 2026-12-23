@@ -1517,8 +1517,74 @@ def sec_o(browser):
     c.close()
 
 
+# ============================================================
+# P. Stage 5.4.2 — 모임 날짜·설명 DTO: 생성(날짜 지정) · 상세 표시 · 호스트 수정 · 비호스트 숨김 · XSS 안전
+# ============================================================
+def sec_p(browser):
+    section("P. Stage 5.4.2 모임 날짜·설명 DTO — 생성 · 상세 · 호스트 수정 · 비호스트 · XSS 안전 렌더")
+    c = Ctx(browser)
+    pg = c.page
+    c.show("roomForm", {"kind": "create"})
+    pg.fill('#root input[aria-label="모임 이름"]', "날짜 지정 모임")
+    raw_desc = '<img src=x onerror="window.__xss=1"> 저녁 모임\n둘째 줄'
+    pg.fill('#root input[aria-label="모임 날짜"]', "2027-02-06")
+    pg.fill('#root textarea[aria-label="간단한 설명 (선택)"]', raw_desc)
+    pg.locator("#root").get_by_role("button", name="모임 생성", exact=True).click()
+    pg.wait_for_timeout(350)
+    rt = c.text()
+    check("P1 날짜 지정 생성 → 모임방에 '날짜: 2027-02-06' 표시 · data-room-date=2027-02-06",
+          pg.evaluate("window.__tc3App.state.mode") == "room" and "날짜: 2027-02-06" in rt
+          and c.attr("#root [data-room-date]", "data-room-date") == "2027-02-06", rt[:200])
+    xss = pg.evaluate("""() => {
+      const el = document.querySelector('#root [data-room-description]');
+      return { xss: window.__xss === undefined ? null : window.__xss, hasImg: !!document.querySelector('#root [data-room-description] img'),
+               text: el ? el.textContent : null };
+    }""")
+    check("P2 설명 XSS 안전 렌더 — <img> 요소 생성 0 · onerror 실행 0 · textContent 로 그대로 표시",
+          xss["xss"] is None and xss["hasImg"] is False and xss["text"] == raw_desc, xss)
+    slug = pg.evaluate("window.__tc3App.state.params.slug")
+    dto = pg.evaluate("""async (slug) => { const l = await window.__tc3App.getAdapter('a').gatherings.list({ limit: 50 });
+      const g = l.items.find(x => x.slug === slug); return g ? { date: g.date, dateTbd: g.dateTbd, description: g.description } : null; }""", slug)
+    check("P3 list DTO — date=2027-02-06 · dateTbd=false · description 저장",
+          dto and dto["date"] == "2027-02-06" and dto["dateTbd"] is False and dto["description"] == raw_desc, dto)
+    check("P4 호스트에게 '모임 정보 수정' 버튼 표시", pg.locator('#root [data-action="edit-gathering"]').count() == 1)
+    pg.locator('#root [data-action="edit-gathering"]').click()
+    pg.wait_for_timeout(120)
+    check("P5 수정 폼 열림 — 기존 날짜·설명 채워짐 · 날짜 미정 미체크",
+          pg.locator('#root form[data-gathering-form="edit"]').count() == 1
+          and pg.locator('#root form[data-gathering-form="edit"] input[aria-label="모임 날짜"]').input_value() == "2027-02-06"
+          and pg.locator('#root form[data-gathering-form="edit"] textarea[aria-label="간단한 설명 (선택)"]').input_value() == raw_desc
+          and not pg.locator('#root form[data-gathering-form="edit"] input[aria-label="날짜 미정"]').is_checked())
+    pg.fill('#root form[data-gathering-form="edit"] input[aria-label="모임 날짜"]', "2027-02-10")
+    pg.fill('#root form[data-gathering-form="edit"] textarea[aria-label="간단한 설명 (선택)"]', "수정된 설명")
+    pg.locator("#root").get_by_role("button", name="모임 정보 저장", exact=True).click()
+    pg.wait_for_timeout(300)
+    rt2 = c.text()
+    check("P6 호스트 수정 저장 → '날짜: 2027-02-10' · '수정된 설명' · 토스트",
+          "날짜: 2027-02-10" in rt2 and "수정된 설명" in rt2 and "모임 정보를 저장했습니다." in c.status(), (rt2[:160], c.status()))
+    pg.locator('#root [data-action="edit-gathering"]').click()
+    pg.wait_for_timeout(120)
+    pg.locator('#root form[data-gathering-form="edit"] input[aria-label="날짜 미정"]').check()
+    check("P7 수정 폼에서 '날짜 미정' 체크 시 날짜 입력 비활성", pg.locator('#root form[data-gathering-form="edit"] input[aria-label="모임 날짜"]').is_disabled())
+    pg.locator("#root").get_by_role("button", name="모임 정보 저장", exact=True).click()
+    pg.wait_for_timeout(300)
+    rt3 = c.text()
+    check("P8 날짜 미정으로 저장 → '날짜: 미정' · data-room-date=tbd",
+          "날짜: 미정" in rt3 and c.attr("#root [data-room-date]", "data-room-date") == "tbd", rt3[:120])
+    # 비호스트(참석자): 수정 버튼 없음 · 날짜는 그대로 표시
+    c.set_actor("b", "홍길동")
+    c.show("room", {"slug": "demo-room-1"})
+    check("P9 참석자(비호스트) 모임방 — 수정 버튼 없음 · 시드 날짜 표시(날짜: 2027-01-10)",
+          pg.locator('#root [data-action="edit-gathering"]').count() == 0 and "날짜: 2027-01-10" in c.text(), c.text()[:160])
+    err = pg.evaluate("""async () => { try { await window.__tc3App.getAdapter('b').demoRoom.update('demo-room-1', { date: '2027-01-11', dateTbd: false, description: '남의 수정' }); return null; }
+      catch (e) { return e.code || String(e); } }""")
+    check("P10 비호스트 수정 시도 → not_host 거부", err == "not_host", err)
+    check("P11 UI 오류 없음", not [e for e in c.errors if "pageerror" in e or "console.error" in e], c.errors[:3])
+    c.close()
+
+
 def main():
-    sections = [sec_a, sec_b, sec_c, sec_d, sec_e, sec_f, sec_g, sec_h, sec_i, sec_j, sec_m, sec_n, sec_o, sec_k]
+    sections = [sec_a, sec_b, sec_c, sec_d, sec_e, sec_f, sec_g, sec_h, sec_i, sec_j, sec_m, sec_n, sec_o, sec_p, sec_k]
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for fn in sections:
