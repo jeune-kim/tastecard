@@ -138,7 +138,9 @@
           if (cached) {
             var prof = await adapter.profile.get();
             var cur = V.CardView.colorOf(prof).value;
-            if (cur !== cached) await adapter.profile.setCardColor(cached, { expectedVersion: prof.version });
+            // R-02: expectedVersion 은 필수 숫자 — 없으면 호출하지 않습니다(어댑터도 거절).
+            if (cur !== cached && typeof prof.version === 'number')
+              await adapter.profile.setCardColor(cached, { expectedVersion: prof.version });
           }
         } catch (e) { /* ignore */ }
         try {
@@ -146,10 +148,11 @@
           for (var i = 0; i < list.items.length; i++) {
             var g = list.items[i];
             var cachedRoom = Theme.getCachedRoomCardColor(userId, g.id || g.slug);
-            if (cachedRoom && g.myCardColor !== cachedRoom && adapter.demoRoom && typeof adapter.demoRoom.setMyCardColor === 'function') {
+            if (cachedRoom && g.myCardColor !== cachedRoom && typeof g.myCardColorVersion === 'number'
+                && adapter.demoRoom && typeof adapter.demoRoom.setMyCardColor === 'function') {
               try {
                 await adapter.demoRoom.setMyCardColor(g.slug, cachedRoom,
-                  { expectedVersion: typeof g.myCardColorVersion === 'number' ? g.myCardColorVersion : null });
+                  { expectedVersion: g.myCardColorVersion });
               } catch (e2) { /* ignore */ }
             }
           }
@@ -225,8 +228,9 @@
             V.RoomView.renderMyColorEditor($root, {
               card: selfVisible,
               onSet: async function (norm) {
-                var expected = typeof selfVisible.cardColorVersion === 'number' ? selfVisible.cardColorVersion : null;
-                await adapter.demoRoom.setMyCardColor(t.slug, norm, { expectedVersion: expected });
+                // R-02: expectedVersion 은 항상 숫자여야 합니다(없으면 서버/목업이 version_required 로 거절).
+                if (typeof selfVisible.cardColorVersion !== 'number') { toast('명함 정보를 다시 불러와 주세요.', 'error'); return; }
+                await adapter.demoRoom.setMyCardColor(t.slug, norm, { expectedVersion: selfVisible.cardColorVersion });
                 if (isMock) {
                   var gl = await adapter.gatherings.list({ limit: 50 });
                   var gi = gl.items.find(function (x) { return x.slug === t.slug; });

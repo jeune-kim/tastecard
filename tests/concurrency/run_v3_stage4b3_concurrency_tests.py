@@ -119,6 +119,16 @@ def make_db(dsn):
     for path in ("supabase_schema.sql", "v3/schema_v3.sql", "migrations/v3.0/stage4b3_theme_color_draft.sql"):
         with open(os.path.join(APP, path), encoding="utf-8") as f:
             cur.execute(f.read())
+    # 테스트 전용 경합 순서 기록표(로컬 PostgreSQL 테스트 DB 에만 존재 · 제품 스키마 아님)
+    cur.execute("""
+      create table if not exists public._tc_race_log (
+        id bigserial primary key,
+        label text not null,
+        at timestamptz not null default clock_timestamp()
+      );
+      grant insert, select on public._tc_race_log to authenticated;
+      grant usage, select on sequence public._tc_race_log_id_seq to authenticated;
+    """)
     c.close()
     return base
 
@@ -206,7 +216,8 @@ def ensure_user(dsn, dbname, uid, color=None):
         out = s.rpc("tastecard_v3_save_profile_card", {"p_card": card, "p_expected_version": 0,
                                                        "p_adult_confirmed": True, "p_handle": HANDLES[uid]})
     else:
-        out = s.rpc("tastecard_v3_set_card_color", {"p_card_color": color or "Ivory"})
+        # R-02: p_expected_version 은 필수 — 현재 version 을 명시해 전달합니다.
+        out = s.rpc("tastecard_v3_set_card_color", {"p_card_color": color or "Ivory", "p_expected_version": cur.get("version")})
     s.commit()
     s.close()
     return out
@@ -215,6 +226,177 @@ def ensure_user(dsn, dbname, uid, color=None):
 def profile_state(dsn, dbname, uid):
     row = fetch1(dsn, dbname, "select card_color, version from public.profile_cards where user_id=%s", (uid,))
     return {"color": row[0], "version": row[1]} if row else None
+
+
+# ============================================================
+# R-02 / R-03 공용 헬퍼
+# ============================================================
+def classify_err(e):
+    d = getattr(e, "diag", None)
+    return {"code": getattr(e, "pgcode", None),
+            "hint": (d.message_hint if d is not None else None),
+            "msg": (str(e).splitlines()[0][:200] if str(e) else "")}
+
+
+def try_rpc(dsn, dbname, uid, name, args):
+    """새 세션에서 RPC 1회 실행 — 성공은 commit, 예외는 rollback 후 구조화해 돌려준다."""
+    s = Session(dsn, dbname); s.begin(uid)
+    try:
+        try:
+            out = s.rpc(name, args)
+            s.commit()
+            return {"ok": True, "out": out, "error": None}
+        except Exception as e:
+            s.rollback()
+            return {"ok": False, "out": None, "error": classify_err(e)}
+    finally:
+        s.close()
+
+
+def room_card(dsn, dbname, gid, uid=U4):
+    row = fetch1(dsn, dbname, "select card_color, card_color_version from public.cards "
+                              "where gathering_id=%s and owner_id=%s", (gid, uid))
+    if not row:
+        return None
+    return {"color": row[0], "version": row[1]}
+
+
+def reset_rate_limits(dsn, dbname):
+    admin_exec(dsn, dbname, "delete from public.tastecard_events "
+                            "where action in ('create_gathering','join_gathering','join_attempt','save_card')")
+    admin_exec(dsn, dbname, "delete from public.tastecard_join_attempts")
+
+
+def create_room_with_guest(dsn, dbname, title):
+    """U3(호스트) 모임 생성 · U4(게스트) 참여 · 둘 다 카드 저장 — 활성 모임 + 두 카드 준비."""
+    reset_rate_limits(dsn, dbname)
+    s = Session(dsn, dbname); s.begin(U3)
+    try:
+        cr = s.rpc("tastecard_create_gathering", {"p_title": title, "p_adult_confirmed": True})
+        s.commit()
+    finally:
+        s.close()
+    gid, slug, tok = cr["id"], cr["slug"], cr["invite_token"]
+    s = Session(dsn, dbname); s.begin(U4)
+    try:
+        at = s.rpc("tastecard_begin_join_attempt", {"p_slug": slug})
+        s.commit()
+    finally:
+        s.close()
+    s = Session(dsn, dbname); s.begin(U4)
+    try:
+        s.rpc("tastecard_join_gathering", {"p_slug": slug, "p_invite_token": tok, "p_consent": True,
+                                           "p_attempt_id": at["attempt_id"], "p_adult_confirmed": True})
+        s.commit()
+    finally:
+        s.close()
+    for uid, name in ((U3, "호스트카드"), (U4, "게스트카드")):
+        s = Session(dsn, dbname); s.begin(uid)
+        try:
+            s.rpc("tastecard_save_card", {"p_gathering": gid,
+                                          "p_payload": {"name_ko": name, "name_en": name, "likes": ["가상"]},
+                                          "p_consent": True})
+            s.commit()
+        finally:
+            s.close()
+    return gid
+
+
+def race_log_reset(dsn, dbname):
+    admin_exec(dsn, dbname, "delete from public._tc_race_log")
+
+
+def race_log_labels(dsn, dbname):
+    c = connect(dsn, dbname, True); cur = c.cursor()
+    cur.execute("select label from public._tc_race_log order by at asc, id asc")
+    out = [r[0] for r in cur.fetchall()]
+    c.close()
+    return out
+
+
+def wait_for_blocked_sessions(dsn, dbname, count, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        row = fetch1(dsn, dbname,
+                     "select count(*) from pg_stat_activity where datname=%s "
+                     "and wait_event_type='Lock' and state='active'", (dbname,))
+        if row and row[0] >= count:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def color_race_txn(dsn, dbname, uid, gid, expected, color="Navy"):
+    """모임 명함 컬러 변경 트랜잭션 — 성공하면 commit 직전에 표식('color')을 남긴다."""
+    s = Session(dsn, dbname); s.begin(uid)
+    try:
+        try:
+            out = s.rpc("tastecard_v3_set_my_gathering_card_color",
+                        {"p_gathering": gid, "p_card_color": color, "p_expected_version": expected})
+        except Exception as e:
+            s.rollback()
+            return {"ok": False, "err": classify_err(e), "out": None}
+        if isinstance(out, dict) and out.get("ok") is True:
+            s.cur.execute("insert into public._tc_race_log (label) values ('color')")
+            s.commit()
+            return {"ok": True, "out": out, "err": None}
+        s.commit()
+        return {"ok": False, "out": out, "err": None}
+    finally:
+        s.close()
+
+
+def perm_race_txn(dsn, dbname, kind, gid):
+    """권한 상실 트랜잭션 — 종료·삭제·강제퇴장·탈퇴·만료. 성공하면 commit 직전에 표식('perm')을 남긴다."""
+    if kind == "expire":
+        c = connect(dsn, dbname)
+        try:
+            cur = c.cursor()
+            cur.execute("update public.gatherings set expires_at = now() - interval '1 second' where id = %s", (gid,))
+            cur.execute("insert into public._tc_race_log (label) values ('perm')")
+            c.commit()
+            return {"ok": True, "err": None}
+        except Exception as e:
+            c.rollback()
+            return {"ok": False, "err": classify_err(e)}
+        finally:
+            c.close()
+    if kind == "leave":
+        uid, name, args = U4, "tastecard_leave_gathering", {"p_gathering": gid}
+    elif kind == "close":
+        uid, name, args = U3, "tastecard_close_gathering", {"p_gathering": gid}
+    elif kind == "delete":
+        uid, name, args = U3, "tastecard_delete_gathering", {"p_gathering": gid}
+    elif kind == "kick":
+        uid, name, args = U3, "tastecard_kick_member", {"p_gathering": gid, "p_target_user": U4}
+    else:
+        raise ValueError(kind)
+    s = Session(dsn, dbname); s.begin(uid)
+    try:
+        try:
+            out = s.rpc(name, args)
+        except Exception as e:
+            s.rollback()
+            return {"ok": False, "err": classify_err(e)}
+        if kind == "delete" and out is not True:
+            s.rollback()
+            return {"ok": False, "err": {"code": None, "hint": "delete_returned_false", "msg": str(out)}}
+        s.cur.execute("insert into public._tc_race_log (label) values ('perm')")
+        s.commit()
+        return {"ok": True, "err": None, "out": out}
+    finally:
+        s.close()
+
+
+def attempt_set_after_loss(dsn, dbname, gid):
+    """권한 상실 확정 뒤 새 세션의 set_my 재시도 — 반드시 거부돼야 하고 카드는 불변."""
+    before = room_card(dsn, dbname, gid, U4)
+    expected = before["version"] if before else 1
+    res = try_rpc(dsn, dbname, U4, "tastecard_v3_set_my_gathering_card_color",
+                  {"p_gathering": gid, "p_card_color": "Rose", "p_expected_version": expected})
+    after = room_card(dsn, dbname, gid, U4)
+    return {"blocked": not res["ok"], "error": res["error"],
+            "unchanged": before == after, "before": before, "after": after}
 
 
 def consent_version(dsn, dbname, uid):
@@ -481,6 +663,164 @@ def main():
                 denied, "expected permission denied")
         rows2 = fetch1(dsn, dbname, "select json_object_agg(owner_id::text, card_color) from public.cards where gathering_id=%s", (gid,))[0]
         r.check("R4-7 직접 UPDATE 시도 뒤에도 게스트 카드 색 #1B2430 유지", rows2[U4] == "#1B2430", rows2)
+
+        # ============================================================
+        r.section("5. [R-02] p_expected_version 필수 — 생략·NULL·음수 거절 (실제 PostgreSQL)")
+        p0 = profile_state(dsn, dbname, U3)
+        o1 = try_rpc(dsn, dbname, U3, "tastecard_v3_set_card_color", {"p_card_color": "Sage"})
+        o2 = try_rpc(dsn, dbname, U3, "tastecard_v3_set_card_color", {"p_card_color": "Sage", "p_expected_version": None})
+        o3 = try_rpc(dsn, dbname, U3, "tastecard_v3_set_card_color", {"p_card_color": "Sage", "p_expected_version": -1})
+        p1 = profile_state(dsn, dbname, U3)
+        r.check("R5-1 set_card_color: 생략 → version_required · NULL → version_required · 음수 → invalid_input (22023) · DB 불변",
+                (o1["error"] or {}).get("code") == "22023" and (o1["error"] or {}).get("hint") == "version_required"
+                and (o2["error"] or {}).get("code") == "22023" and (o2["error"] or {}).get("hint") == "version_required"
+                and (o3["error"] or {}).get("code") == "22023" and (o3["error"] or {}).get("hint") == "invalid_input"
+                and p1 == p0, (o1.get("error"), o2.get("error"), o3.get("error"), p0, p1))
+
+        gc0 = room_card(dsn, dbname, gid, U4)
+        g1 = try_rpc(dsn, dbname, U4, "tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid, "p_card_color": "Navy"})
+        g2 = try_rpc(dsn, dbname, U4, "tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid, "p_card_color": "Navy", "p_expected_version": None})
+        g3 = try_rpc(dsn, dbname, U4, "tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid, "p_card_color": "Navy", "p_expected_version": -1})
+        gc1 = room_card(dsn, dbname, gid, U4)
+        r.check("R5-2 set_my_gathering_card_color: 생략/NULL → version_required · 음수 → invalid_input (22023) · DB 불변",
+                (g1["error"] or {}).get("code") == "22023" and (g1["error"] or {}).get("hint") == "version_required"
+                and (g2["error"] or {}).get("code") == "22023" and (g2["error"] or {}).get("hint") == "version_required"
+                and (g3["error"] or {}).get("code") == "22023" and (g3["error"] or {}).get("hint") == "invalid_input"
+                and gc1 == gc0, (g1.get("error"), g2.get("error"), g3.get("error"), gc0, gc1))
+
+        g4 = try_rpc(dsn, dbname, U4, "tastecard_v3_set_my_gathering_card_color",
+                     {"p_gathering": gid, "p_card_color": "Navy", "p_expected_version": gc0["version"]})
+        gc2 = room_card(dsn, dbname, gid, U4)
+        r.check("R5-3 올바른 p_expected_version 이면 성공 · version +1 · 색 반영",
+                g4["ok"] and (g4["out"] or {}).get("version") == gc0["version"] + 1
+                and gc2["version"] == gc0["version"] + 1 and gc2["color"] == "Navy", (g4, gc2))
+
+        # ============================================================
+        r.section("6. [R-03] 권한 상실(종료·삭제·강제퇴장·탈퇴·만료) ↔ 모임 명함 컬러 변경")
+        AFTER_HINT = {"close": "gathering_closed", "delete": "not_found", "kick": "not_member",
+                      "leave": "not_member", "expire": "gathering_expired"}
+        TAGS = {"close": "C", "delete": "D", "kick": "K", "leave": "L", "expire": "E"}
+        MODE_ROUNDS = 3
+        global_dead = []
+        global_bypass = []
+        for kind in ("close", "delete", "kick", "leave", "expire"):
+            tag = TAGS[kind]
+            hint_expect = AFTER_HINT[kind]
+            odd, bypass, retry_bad, orders = [], [], [], []
+            for i in range(MODE_ROUNDS):
+                gid_r = create_room_with_guest(dsn, dbname, "R-03 %s 경쟁 %d" % (kind, i + 1))
+                st = room_card(dsn, dbname, gid_r, U4)
+                race_log_reset(dsn, dbname)
+
+                def do_color(gid_r=gid_r, st=st):
+                    return color_race_txn(dsn, dbname, U4, gid_r, st["version"])
+
+                def do_perm(gid_r=gid_r, kind=kind):
+                    return perm_race_txn(dsn, dbname, kind, gid_r)
+
+                res, errs = run_threads([do_color, do_perm])
+                if any(errs):
+                    odd.append(("thread", [str(e)[:120] for e in errs if e]))
+                    continue
+                c, p = res[0], res[1]
+                for x in (c, p):
+                    e = (x or {}).get("err")
+                    if e and e.get("code") in ("40P01", "55P03"):
+                        global_dead.append((kind, i, x))
+                labels = race_log_labels(dsn, dbname)
+                orders.append("".join(l[0] for l in labels))
+                if c["ok"]:
+                    if labels and labels[0] == "perm":
+                        bypass.append((i, "color ok after perm committed", labels))
+                else:
+                    e = c.get("err")
+                    if e is None:
+                        odd.append((i, "version_conflict unexpected", c.get("out")))
+                    elif e.get("hint") != hint_expect:
+                        odd.append((i, "unexpected color error", e))
+                if not p["ok"]:
+                    odd.append((i, "perm failed", p.get("err")))
+                rt = attempt_set_after_loss(dsn, dbname, gid_r)
+                if not (rt["blocked"] and (rt["error"] or {}).get("hint") == hint_expect and rt["unchanged"]):
+                    retry_bad.append((i, rt))
+            global_bypass.extend(bypass)
+
+            r.check("R6-%s1 %s ↔ set_my 무작위 %d회: 예상 밖 오류·교착 없이 끝난다" % (tag, kind, MODE_ROUNDS),
+                    not odd, odd[:3])
+            r.check("R6-%s2 %s ↔ set_my: 권한 상실이 먼저 커밋된 뒤 색 변경이 성공한 경우 0 (관찰 순서 %s)" % (tag, kind, orders),
+                    not bypass, bypass[:3])
+            r.check("R6-%s3 %s 확정 뒤 새 세션의 set_my 재시도는 모두 거부(%s) · 카드 불변" % (tag, kind, hint_expect),
+                    not retry_bad, retry_bad[:2])
+
+            # ---- 직렬화(blocker) 라운드: 카드 행 잠금을 테스트가 잡아 색 트랜잭션을 cards 단계에서 멈춰 둔다 ----
+            gid_b = create_room_with_guest(dsn, dbname, "R-03 %s 직렬화" % kind)
+            stb = room_card(dsn, dbname, gid_b, U4)
+            race_log_reset(dsn, dbname)
+            blocker = connect(dsn, dbname)
+            bcur = blocker.cursor()
+            bcur.execute("select id from public.cards where gathering_id=%s and owner_id=%s for update", (gid_b, U4))
+            c_holder, p_holder = {}, {}
+
+            def do_color_blk():
+                c_holder["r"] = color_race_txn(dsn, dbname, U4, gid_b, stb["version"])
+
+            tc = threading.Thread(target=do_color_blk)
+            tc.start()
+            color_waiting = wait_for_blocked_sessions(dsn, dbname, 1, 4.0)
+
+            def do_perm_blk():
+                p_holder["r"] = perm_race_txn(dsn, dbname, kind, gid_b)
+
+            tp = threading.Thread(target=do_perm_blk)
+            tp.start()
+            perm_waiting = wait_for_blocked_sessions(dsn, dbname, 2, 1.5)
+            perm_blocked = perm_waiting and tp.is_alive()
+            blocker.rollback(); blocker.close()
+            tc.join(timeout=20); tp.join(timeout=20)
+            labels_b = race_log_labels(dsn, dbname)
+            c_blk = c_holder.get("r") or {}
+            p_blk = p_holder.get("r") or {}
+            rt_b = attempt_set_after_loss(dsn, dbname, gid_b)
+            r.check("R6-%s4 %s 직렬화: 색 트랜잭션이 카드 잠금에서 대기할 때 %s 는 gatherings 잠금에 막혀 커밋하지 못하고, 풀면 색 → %s 순서로 커밋 · 이후 재시도 거부" % (tag, kind, kind, kind),
+                    color_waiting and perm_blocked and c_blk.get("ok") is True and p_blk.get("ok") is True
+                    and labels_b == ["color", "perm"]
+                    and rt_b["blocked"] and (rt_b["error"] or {}).get("hint") == hint_expect,
+                    {"color_waiting": color_waiting, "perm_blocked": perm_blocked, "labels": labels_b,
+                     "color": c_blk, "perm": p_blk, "retry": rt_b})
+
+        r.check("R6-Z1 전체 경쟁(무작위 %d + 직렬화 5): 교착(40P01)·잠금 타임아웃(55P03) 0" % (5 * MODE_ROUNDS),
+                not global_dead, global_dead[:3])
+        r.check("R6-Z2 전체 경쟁: 권한 상실 커밋 뒤 색 변경 성공(권한 우회) 0", not global_bypass, global_bypass[:3])
+
+        # 정적 잠금 순서 확인 — set_my · kick · leave 모두 gatherings → gathering_members → cards 순서
+        def fetch_src(fn, sig):
+            row = fetch1(dsn, dbname, "select pg_get_functiondef(p.oid) from pg_proc p "
+                                      "join pg_namespace n on n.oid = p.pronamespace "
+                                      "where n.nspname='public' and p.proname=%s "
+                                      "and pg_get_function_identity_arguments(p.oid)=%s", (fn, sig))
+            return (row[0] if row else "") or ""
+
+        src_my = fetch_src("tastecard_v3_set_my_gathering_card_color",
+                           "p_gathering uuid, p_card_color text, p_expected_version integer")
+        src_kick = fetch_src("tastecard_kick_member", "p_gathering uuid, p_target_user uuid")
+        src_leave = fetch_src("tastecard_leave_gathering", "p_gathering uuid")
+
+        def order_ok(src, card_lock_required):
+            low = src.lower()
+            i_g = low.find("from public.gatherings")
+            i_m = low.find("from public.gathering_members")
+            i_c = low.find("from public.cards")
+            if i_g < 0 or i_m < 0 or i_c < 0 or not (i_g < i_m < i_c):
+                return False
+            if "for update" not in low[i_g:i_m] or "for update" not in low[i_m:i_c]:
+                return False
+            if card_lock_required and "for update" not in low[i_c:]:
+                return False
+            return True
+
+        r.check("R6-Z3 정적 잠금 순서: set_my(gatherings→members→cards FOR UPDATE) · kick · leave(멤버십 먼저) 모두 통일",
+                order_ok(src_my, True) and order_ok(src_kick, False) and order_ok(src_leave, False),
+                {"set_my": order_ok(src_my, True), "kick": order_ok(src_kick, False), "leave": order_ok(src_leave, False)})
 
     finally:
         try:

@@ -21,6 +21,13 @@
 >
 > 아래 본문의 표·수치는 초판 기록으로 남겨 두되, 위 개정과 충돌하는 문구는 위 개정이 우선합니다.
 
+> **개정 3 (2026-12-23 · 짚희 2차 독립 검토 R-01 · R-02 · R-03 반영)** — 아래가 개정 2 정보를 갱신합니다. 전체 요약은 [`migrations/v3.0/stage4b3-impact-analysis.md`](../../migrations/v3.0/stage4b3-impact-analysis.md) · [`STAGE5-PREPARATION.md`](STAGE5-PREPARATION.md).
+>
+> - **R-01 Archive CHECK SQL NULL 처리**: `archive_entries_card_color_valid_check` 에 `card->>'cardColor' IS NOT NULL` 명시 + `jsonb_typeof(card)='object'` + `jsonb_typeof(card->'cardColor')='string'` 검증 추가. 비객체 card 의 preserved 레거시 행은 백필에서 `not_consented` + payload NULL. 직접 INSERT/UPDATE 15종 거부(PGlite M9-1..9).
+> - **R-02 `p_expected_version` 필수화**: 두 RPC 모두 NULL(생략 포함) → `22023 version_required`, 음수 → `22023 invalid_input`. 시그니처 `(text,integer)` / `(uuid,text,integer)` 와 `default null` 유지(PostgREST named-arg 호환)하되 NULL 을 “생략”으로 쓰지 않음. `v3/store-v3.js` · `v3/mock/memory-adapter.js` · `v3/app.js` · `v3/ui/room-view.js` 모두 숫자 expectedVersion 필수 · 누락 시 RPC 전에 `version_required`.
+> - **R-03 모임 상태 경쟁 · 잠금 순서 통일**: `tastecard_v3_set_my_gathering_card_color` 를 `gatherings(FOR UPDATE) → gathering_members(FOR UPDATE) → cards(FOR UPDATE)` 로 바꿔 종료·삭제·강제퇴장·탈퇴·만료와 직렬화. `tastecard_kick_member` · `tastecard_leave_gathering` 도 멤버십 행을 카드보다 먼저 잠금(동작·반환 불변 · 롤백 원복). 로컬 PostgreSQL 경쟁 5모드 × 4회(무작위 3 + blocker 직렬화 1) — 교착 0 · 권한 우회 0 · 4회 반복 통과.
+> - **갱신된 스위트 수(개정 3)**: Stage 4B.3 UI **214/214** · 어댑터 **58/58** · 마이그레이션 PGlite **116/116** · 동시성(초안) **40/40** · v3 SQL 200/200 · stage3 SQL 328/328(기대값 1건 + R-01 픽스처 1건) · 기존 동시성 55/55 · v2.4 e2e 370/370 · v2.4 SQL 296/296 · host bridge 25/25 · storage OTP 20/20.
+
 ## 1. 결과 요약
 
 | 항목 | 상태 |

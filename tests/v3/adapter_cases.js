@@ -589,14 +589,40 @@
 
   t('Stage 4B.3: profile.setCardColor — 프리셋/HEX 를 RPC 인자로 보낸다(기대 버전 포함)', async function (A, S) {
     var x = mk(S, { tastecard_v3_set_card_color: { ok: true, cardColor: 'Burgundy', version: 2, created: false } });
-    var out = await x.a.profile.setCardColor('burgundy');
+    var out = await x.a.profile.setCardColor('burgundy', { expectedVersion: 1 });
     A.eq(x.calls[0][0], 'tastecard_v3_set_card_color');
-    A.deep(x.calls[0][1], { p_card_color: 'Burgundy', p_expected_version: null });
+    A.deep(x.calls[0][1], { p_card_color: 'Burgundy', p_expected_version: 1 });
     A.eq(out.cardColor, 'Burgundy');
     A.eq(out.version, 2);
     var y = mk(S, { tastecard_v3_set_card_color: { ok: true, cardColor: '#1B2430' } });
     await y.a.profile.setCardColor('#1b2430', { expectedVersion: 4 });
     A.deep(y.calls[0][1], { p_card_color: '#1B2430', p_expected_version: 4 });
+  });
+
+  t('Stage 4B.3 (R-02): profile.setCardColor · gatherings.setMyCardColor — expectedVersion 은 필수(없으면 RPC 없이 version_required)', async function (A, S) {
+    var x = mk(S, { tastecard_v3_set_card_color: { ok: true }, tastecard_v3_set_my_gathering_card_color: { ok: true } });
+    var e1 = await A.rejects(x.a.profile.setCardColor('Sage'));
+    A.eq(e1.name, 'Tc3Error');
+    A.eq(e1.code, 'version_required');
+    A.eq(e1.retryable, false);
+    var e2 = await A.rejects(x.a.profile.setCardColor('Sage', {}));
+    A.eq(e2.code, 'version_required');
+    var e3 = await A.rejects(x.a.profile.setCardColor('Sage', { expectedVersion: null }));
+    A.eq(e3.code, 'version_required');
+    var e3b = await A.rejects(x.a.profile.setCardColor('Sage', { expectedVersion: '3' }));
+    A.eq(e3b.code, 'version_required');
+    var e4 = await A.rejects(x.a.profile.setCardColor('Sage', { expectedVersion: -1 }));
+    A.eq(e4.code, 'invalid_input');
+    var e5 = await A.rejects(x.a.gatherings.setMyCardColor('g1', 'Sage'));
+    A.eq(e5.code, 'version_required');
+    var e6 = await A.rejects(x.a.gatherings.setMyCardColor('g1', 'Sage', { expectedVersion: null }));
+    A.eq(e6.code, 'version_required');
+    var e7 = await A.rejects(x.a.gatherings.setMyCardColor('g1', 'Sage', { expectedVersion: -2 }));
+    A.eq(e7.code, 'invalid_input');
+    A.eq(x.calls.length, 0);
+    // 0 은 숫자 기대 버전 — 클라이언트는 막지 않고 서버가 version_conflict 로 판단한다
+    await x.a.profile.setCardColor('Sage', { expectedVersion: 0 });
+    A.deep(x.calls[0][1], { p_card_color: 'Sage', p_expected_version: 0 });
   });
 
   t('Stage 4B.3 (P1-3): profile.setCardColor — 오래된 버전은 version_conflict + serverVersion·serverCard', async function (A, S) {
@@ -651,7 +677,7 @@
     }
     var v = mk(S, { tastecard_v3_save_profile_card: { ok: true, version: 2 }, tastecard_v3_set_card_color: { ok: true } });
     await v.a.profile.save({ nameKo: '가상', cardColor: ' forest_green ' }, { expectedVersion: 1 });
-    await v.a.profile.setCardColor(' forest_green ');
+    await v.a.profile.setCardColor(' forest_green ', { expectedVersion: 1 });
     A.eq(v.calls[0][1].p_card.cardColor, 'Forest Green');
     A.eq(v.calls[1][1].p_card_color, 'Forest Green');
   });
@@ -672,8 +698,8 @@
     A.deep(x.calls[0][1], { p_gathering: 'g1', p_card_color: 'Sage', p_expected_version: 2 });
     A.eq(out.cardColor, 'Sage');
     A.eq(out.version, 3);
-    await x.a.gatherings.setMyCardColor('g1', '#1b2430');
-    A.deep(x.calls[1][1], { p_gathering: 'g1', p_card_color: '#1B2430', p_expected_version: null });
+    await x.a.gatherings.setMyCardColor('g1', '#1b2430', { expectedVersion: 7 });
+    A.deep(x.calls[1][1], { p_gathering: 'g1', p_card_color: '#1B2430', p_expected_version: 7 });
     var e = await A.rejects(x.a.gatherings.setMyCardColor('g1', '#12345'));
     A.eq(e.code, 'invalid_input');
     A.eq(x.calls.length, 2);

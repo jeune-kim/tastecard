@@ -95,8 +95,9 @@
             renderMyColorEditor(root, {
               card: own,
               onSet: async function (norm) {
-                var expected = typeof own.cardColorVersion === 'number' ? own.cardColorVersion : null;
-                await a.demoRoom.setMyCardColor(slug, norm, { expectedVersion: expected });
+                // R-02: expectedVersion 은 항상 숫자여야 합니다.
+                if (typeof own.cardColorVersion !== 'number') { h.toast('명함 정보를 다시 불러와 주세요.', 'error'); return; }
+                await a.demoRoom.setMyCardColor(slug, norm, { expectedVersion: own.cardColorVersion });
                 if (o.host && o.host.flags && o.host.flags.cardColorSource === 'mock-local-cache') {
                   V.Theme.setCachedRoomCardColor(viewerId, room.id || slug, norm);
                 }

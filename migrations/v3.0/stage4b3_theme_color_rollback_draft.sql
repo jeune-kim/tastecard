@@ -3,8 +3,9 @@
 -- ============================================================================
 --  `migrations/v3.0/stage4b3_theme_color_draft.sql` 이 만든 모든 변경을 적용 전 상태로 되돌립니다.
 --  · 대상: v3 전용 프로젝트(tastecard-seoul-v3) · 실제 Supabase DB 에는 아직 실행하지 않습니다.
---  · 새 함수·트리거·제약·컬럼을 지우고, 패치했던 함수 12개와 cards_view 를 v3/schema_v3.sql ·
---    supabase_schema.sql 원래 정의로 복원한 뒤, v2.4 이벤트 트리거가 회수한 실행 권한을 다시 부여합니다.
+--  · 새 함수·트리거·제약·컬럼을 지우고, 패치했던 함수 14개(v3 12개 + v2.4 tastecard_kick_member ·
+--    tastecard_leave_gathering)와 cards_view 를 v3/schema_v3.sql · supabase_schema.sql 원래 정의로 복원한 뒤,
+--    v2.4 이벤트 트리거가 회수한 실행 권한을 다시 부여합니다.
 --  · 컬러 컬럼에 저장했던 값은 컬럼 삭제와 함께 사라집니다(되돌릴 수 없음 — 적용 전 스냅샷 권장).
 -- ============================================================================
 
@@ -38,7 +39,7 @@ alter table public.cards drop column if exists card_color;
 alter table public.cards drop column if exists card_color_version;
 alter table public.profile_cards drop column if exists card_color;
 
--- 4. 패치했던 함수 12개 — v3/schema_v3.sql 원래 정의로 복원
+-- 4. 패치했던 함수(v3 12개 + R-03 v2.4 2개) — 원래 정의로 복원
 -- 원래 정의 복원: public.tastecard_v3_card_json(uuid, boolean)
 create or replace function public.tastecard_v3_card_json(p uuid, p_full boolean default true)
 returns jsonb
@@ -854,6 +855,104 @@ begin
   );
 end;
 $$;
+
+-- 원래 정의 복원: public.tastecard_kick_member(uuid, uuid)   [R-03 잠금 순서 패치 원복]
+create or replace function public.tastecard_kick_member(p_gathering uuid, p_target_user uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  g public.gatherings;
+  v_count int := 0;
+  v_token text;
+begin
+  select * into g from public.gatherings where id = p_gathering for update;
+  if not found then
+    raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
+  end if;
+  if g.owner_id <> v_uid then
+    raise exception '방장만 참석자를 내보낼 수 있습니다.' using errcode = '42501', hint = 'not_host';
+  end if;
+  if p_target_user = v_uid then
+    raise exception '방장은 내보낼 수 없습니다. 모임을 종료하거나 삭제해 주세요.' using errcode = '42501', hint = 'cannot_kick_host';
+  end if;
+  if not exists (
+    select 1 from public.gathering_members m
+     where m.gathering_id = g.id and m.user_id = p_target_user
+  ) then
+    raise exception '모임방에 없는 참석자입니다.' using errcode = 'P0002', hint = 'target_not_member';
+  end if;
+
+  -- 1) 차단 등록
+  insert into public.gathering_bans (gathering_id, user_id, banned_at, banned_by)
+  values (g.id, p_target_user, now(), v_uid)
+  on conflict (gathering_id, user_id) do nothing;
+
+  -- 2) 카드·민감정보 삭제 (멤버 삭제 cascade 와 별개로 명시)
+  delete from public.cards where gathering_id = g.id and owner_id = p_target_user;
+  get diagnostics v_count = row_count;
+  delete from public.card_contact where gathering_id = g.id and owner_id = p_target_user;
+  delete from public.card_allergy where gathering_id = g.id and owner_id = p_target_user;
+
+  -- 3) 멤버 제거
+  delete from public.gathering_members where gathering_id = g.id and user_id = p_target_user;
+
+  -- 4) v2.3: 초대 토큰도 재발급 — 기존 링크 무효화
+  v_token := replace(gen_random_uuid()::text, '-', '');
+  insert into public.gathering_invites (gathering_id, invite_token, created_at, rotated_at)
+  values (g.id, v_token, now(), now())
+  on conflict (gathering_id) do update
+    set invite_token = excluded.invite_token, rotated_at = now();
+
+  update public.gatherings set updated_at = now() where id = g.id;
+
+  return jsonb_build_object(
+    'gathering_id', g.id,
+    'removed_user', p_target_user,
+    'cards_deleted', v_count,
+    'banned', true,
+    'invite_token', v_token,
+    'token_rotated', true
+  );
+end;
+$$;
+
+-- 원래 정의 복원: public.tastecard_leave_gathering(uuid)   [R-03 잠금 순서 패치 원복]
+create or replace function public.tastecard_leave_gathering(p_gathering uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  g public.gatherings;
+  v_count int := 0;
+begin
+  select * into g from public.gatherings where id = p_gathering for update;
+  if not found then
+    raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
+  end if;
+  if g.owner_id = v_uid then
+    raise exception '방장은 모임을 나갈 수 없습니다. 모임을 종료하거나 삭제해 주세요.' using errcode = '42501', hint = 'host_cannot_leave';
+  end if;
+  if not exists (
+    select 1 from public.gathering_members m
+     where m.gathering_id = g.id and m.user_id = v_uid
+  ) then
+    raise exception '모임방에 참여한 사람만 나갈 수 있습니다.' using errcode = '42501', hint = 'not_member';
+  end if;
+
+  delete from public.cards where gathering_id = g.id and owner_id = v_uid;
+  get diagnostics v_count = row_count;
+  delete from public.gathering_members where gathering_id = g.id and user_id = v_uid;
+
+  return jsonb_build_object('gathering_id', g.id, 'left', true, 'cards_deleted', v_count);
+end;
+$$;
 -- 5. cards_view — supabase_schema.sql 원래 정의로 복원 (card_color 컬럼 없음)
 create view public.cards_view
 with (security_invoker = true)
@@ -928,6 +1027,10 @@ revoke all on function public.tastecard_v3_remove_follower(uuid) from public, an
 grant execute on function public.tastecard_v3_remove_follower(uuid) to authenticated;
 revoke all on function public.tastecard_v3_list_gatherings(integer, integer) from public, anon;
 grant execute on function public.tastecard_v3_list_gatherings(integer, integer) to authenticated;
+revoke all on function public.tastecard_kick_member(uuid, uuid) from public, anon;
+grant execute on function public.tastecard_kick_member(uuid, uuid) to authenticated;
+revoke all on function public.tastecard_leave_gathering(uuid) from public, anon;
+grant execute on function public.tastecard_leave_gathering(uuid) to authenticated;
 
 -- 7. 직접 테이블 쓰기 차단 상태 재확인 (원래 상태와 동일: SELECT 만)
 revoke all on public.cards from anon, authenticated;

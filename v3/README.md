@@ -208,6 +208,7 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 12. 짚희: Stage 4A.2 — 모임 내 차단 문구·통계 보호(k-익명성·분모 표기)·`gatheringBlockPolicy='hide_cards'` 반영 → `v3/STAGE4A2-INTEGRATION.md` §7 체크리스트
 13. ~~픽희: **Stage 4B.3 — 4A.7 기능 전수 보존 + 4B.3 디자인(A+D · Deep Teal) 통합**~~ → **완료**(2026-12-23 · `v3/docs/STAGE4B3-INTEGRATION.md` · UI 회귀 188 checks)
 13b. ~~픽희: **Stage 4B.3 짚희 P0·P1 수정**~~ → **완료**(2026-12-23 · 참석자별 모임 명함 색 소유권 · Archive 파기 정합성 · P1-1..9 · `v3/docs/STAGE5-PREPARATION.md` · `v3/docs/V3-CI-PLAN.md` · UI 213 · 어댑터 57 · 마이그레이션 PGlite 91 · 동시성 14)
+13c. ~~픽희: **Stage 4B.3 2차 검토 R-01~R-03 수정**~~ → **완료**(2026-12-23 · R-01 Archive CHECK NULL/타입 강제 · R-02 `p_expected_version` 필수(어댑터·목업·UI 포함) · R-03 잠금 순서 `gatherings→gathering_members→cards` 통일·동시성 5모드 · UI 214 · 어댑터 58 · 마이그레이션 PGlite 116 · 동시성 40×4회)
 14. Stage 5: `migrations/v3.0/stage4b3_theme_color_draft.sql` 검토·적용(별도 테스트 환경) · 실 OTP·멀티유저 동기화·Realtime·실 RLS/서버 권한 검증
 15. iOS/iPadOS Safari 실기기 확인 → `v3/docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md`
 
@@ -226,6 +227,6 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
   - **모임 명함 컬러(개정)**: 참석자 각자의 모임 명함 행(`cards.card_color`)이 자기 색을 소유 — 호스트·참석자 모두 자기 카드 생성 시 개인 컬러 상속 → 이후 개인·다른 모임과 100% 독립 → **각자 자기 것만** 변경(호스트도 남의 색 불가 · 익명 게스트 가능). `myCardColor`/`myCardColorVersion` · `localStorage` `tastecard.v3.roomCardColor.v1` 은 모임×사용자 캐시(목업 전용)
   - **Archive 색 스냅샷(개정)**: `card` jsonb 안 `cardColor` 단일 출처 · preserved 만 보유 · 동의 철회·명함 삭제·차단 시 card 와 색 함께 NULL/행 삭제(DB CHECK 강제)
   - 글자색 자동 대비(상대휘도 0.179 임계값) · 의미 색상 알레르기 `#8C2B1D` / 경고 `#B64A35` 고정
-- 어댑터 추가: `normalizeCardColor`·`CARD_COLOR_PRESETS`, `profile.setCardColor(color,{expectedVersion})`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setMyCardColor`·`myCardColor`/`myCardColorVersion` (서버 RPC 는 초안의 `tastecard_v3_set_card_color`·`tastecard_v3_set_my_gathering_card_color`). localStorage 캐시 복원은 목업 전용, 서버 DTO 우선
-- 테스트(개정 2): `tests/v3/stage4b3_ui_browser.py` **213** · `tests/v3/adapter_browser.py` **57**(45+12) · `tests/sql/run_v3_stage4b3_migration_tests.py` **91**(PGlite 초안 검증) · `tests/concurrency/run_v3_stage4b3_concurrency_tests.py` **14**(초안 동시성) · 기존 스위트 전부 통과 — 결과는 통합 리포트 §7
+- 어댑터 추가: `normalizeCardColor`·`CARD_COLOR_PRESETS`, `profile.setCardColor(color,{expectedVersion})`, `profile.save` cardColor 검증, `profile.get().cardColor`, `gatherings.setMyCardColor`·`myCardColor`/`myCardColorVersion` (서버 RPC 는 초안의 `tastecard_v3_set_card_color`·`tastecard_v3_set_my_gathering_card_color`). **R-02: expectedVersion 은 필수 숫자 — 없으면 `version_required` · 음수 `invalid_input`(어댑터·목업·UI 계약).** localStorage 캐시 복원은 목업 전용, 서버 DTO 우선
+- 테스트(개정 3): `tests/v3/stage4b3_ui_browser.py` **214** · `tests/v3/adapter_browser.py` **58**(45+13) · `tests/sql/run_v3_stage4b3_migration_tests.py` **116**(PGlite 초안 검증) · `tests/concurrency/run_v3_stage4b3_concurrency_tests.py` **40**(초안 동시성 · 4회 반복) · 기존 스위트 전부 통과 — 결과는 통합 리포트 §7 · [`STAGE5-PREPARATION.md`](docs/STAGE5-PREPARATION.md)
 - 정책: 기존 개인정보·접근제어 규칙 변경 없음. `v3/schema_v3.sql`·`supabase_schema.sql`·v2.4 파일·`config.js` 무변경.

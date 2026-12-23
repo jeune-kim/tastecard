@@ -42,6 +42,7 @@
     blocked: { retryable: false },
     not_found: { retryable: false },
     version_conflict: { retryable: true },
+    version_required: { retryable: false },
     invalid_input: { retryable: false },
     rate_limited: { retryable: true, retryAfterMs: 60000 },
     network: { retryable: true },
@@ -141,6 +142,14 @@
 
   function invalidCardColor() {
     return tc3Error('invalid_input', '명함 컬러는 프리셋 9종 또는 6자리 HEX(#RRGGBB)만 허용합니다.');
+  }
+
+  /** [R-02] 기대 버전(expectedVersion)은 필수 — 없으면 RPC 를 호출하지 않고 거절합니다. */
+  function versionRequired() {
+    return tc3Error('version_required', '기대 버전(expectedVersion)이 필요합니다.');
+  }
+  function invalidExpectedVersion() {
+    return tc3Error('invalid_input', '기대 버전이 올바르지 않습니다.');
   }
 
   function emptyProfile(userId) {
@@ -307,15 +316,18 @@
         });
       },
       /** Stage 4B.3 — 개인 명함 컬러. 서버 RPC 는 마이그레이션 초안의 tastecard_v3_set_card_color.
-       *  · opt.expectedVersion(있으면) 로 낙관적 동시성을 확인합니다(성공 시 version +1, save 와 같은 DTO).
+       *  · opt.expectedVersion 은 **필수**(R-02) — 숫자(0 이상)가 아니면 RPC 를 호출하지 않고
+       *    version_required / invalid_input 으로 거절합니다. 서버 RPC 도 NULL/생략/음수를 거절합니다.
        *  · 검증 규칙은 profile.save 의 cardColor 와 같습니다(normalizeCardColor · invalid_input). */
       setCardColor: function (color, opt) {
         var o = opt || {};
         var norm = normalizeCardColor(color);
         if (!norm) return Promise.reject(invalidCardColor());
+        if (typeof o.expectedVersion !== 'number' || !isFinite(o.expectedVersion)) return Promise.reject(versionRequired());
+        if (o.expectedVersion < 0) return Promise.reject(invalidExpectedVersion());
         return call('tastecard_v3_set_card_color', {
           p_card_color: norm,
-          p_expected_version: typeof o.expectedVersion === 'number' ? o.expectedVersion : null
+          p_expected_version: o.expectedVersion
         }).then(function (d) { return unwrap(d, 'set_card_color'); });
       },
       importLocal: function (card, opt) {
@@ -686,15 +698,19 @@
         /** Stage 4B.3 (개정, P0-01) — 내 모임 명함 컬러(이 모임의 '내 카드'만).
          *  · 호스트·참석자 모두 자기 것만 바꿉니다. 다른 참석자의 색을 바꾸는 인자는 없습니다.
          *  · RPC tastecard_v3_set_my_gathering_card_color(p_gathering, p_card_color, p_expected_version).
+         *  · opt.expectedVersion 은 **필수**(R-02) — 숫자(0 이상)가 아니면 RPC 를 호출하지 않고
+         *    version_required / invalid_input 으로 거절합니다.
          *  · 익명 게스트도 자기 카드면 호출할 수 있습니다(서버는 authenticated + require_uid). */
         setMyCardColor: function (gatheringId, color, opt) {
           var o = opt || {};
           var norm = normalizeCardColor(color);
           if (!norm) return Promise.reject(invalidCardColor());
+          if (typeof o.expectedVersion !== 'number' || !isFinite(o.expectedVersion)) return Promise.reject(versionRequired());
+          if (o.expectedVersion < 0) return Promise.reject(invalidExpectedVersion());
           return call('tastecard_v3_set_my_gathering_card_color', {
             p_gathering: gatheringId,
             p_card_color: norm,
-            p_expected_version: typeof o.expectedVersion === 'number' ? o.expectedVersion : null
+            p_expected_version: o.expectedVersion
           }).then(function (d) { return unwrap(d, 'set_my_gathering_card_color'); });
         }
       },

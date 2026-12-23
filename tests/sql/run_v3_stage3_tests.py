@@ -359,9 +359,11 @@ def main():
         req_id = one_row(db.q("select id from public.follow_requests where requester_id=$1 and target_id=$2 and status='pending'", [U2, U1])).get("id")
         db.exec(f"""insert into public.follow_request_intros (request_id, company) values ('{req_id}', 'SDI')""")
         # 양쪽 Archive 에 상대 명함이 있는 상태(받는 쪽 Archive 도 함께 지우는지 확인).
+        #  [R-01 반영 · 픽스처] preserved 행은 card 안에 유효한 cardColor 문자열을 반드시 가져야 한다
+        #  (archive_entries_card_color_valid_check 강화). 카드 스냅샷에 cardColor 를 넣는다.
         db.exec(f"""insert into public.archive_entries (owner_id, subject_id, card, card_status, status)
-                    values ('{U1}', '{U2}', '{{"nameKo":"김소영"}}'::jsonb, 'preserved', 'archived'),
-                           ('{U2}', '{U1}', '{{"nameKo":"김지현"}}'::jsonb, 'preserved', 'archived')
+                    values ('{U1}', '{U2}', '{{"nameKo":"김소영","cardColor":"Rose"}}'::jsonb, 'preserved', 'archived'),
+                           ('{U2}', '{U1}', '{{"nameKo":"김지현","cardColor":"Navy"}}'::jsonb, 'preserved', 'archived')
                     on conflict (owner_id, subject_id) do nothing""")
         r.check("차단 전 조건: 양쪽 Archive 에 서로의 명함",
                 (one_row(db.q("select count(*) as n from public.archive_entries where (owner_id=$1 and subject_id=$2) or (owner_id=$2 and subject_id=$1)", [U1, U2])) or {}).get("n") == 2, None)

@@ -298,14 +298,18 @@
           }),
 
           /** Stage 4B.3 — 개인 명함 컬러. 프리셋 이름 또는 #RRGGBB 만 허용 · 낙관적 동시성(version).
+           *  R-02: expectedVersion 은 필수 — 없으면 version_required, 음수는 invalid_input.
            *  서버 RPC(tastecard_v3_set_card_color)와 같은 규칙: 성공 시 version +1, 같은 DTO. */
           setCardColor: run(function (color, opts) {
             guard();
             var norm = normalizeColor(color);
             if (!norm) throw err('invalid_input');
             var u = users.get(id);
-            var expected = opts && typeof opts.expectedVersion === 'number' ? opts.expectedVersion : null;
-            if (expected !== null && expected !== u.version) {
+            var expected = (opts && typeof opts.expectedVersion === 'number' && isFinite(opts.expectedVersion))
+              ? opts.expectedVersion : null;
+            if (expected === null) throw err('version_required');
+            if (expected < 0) throw err('invalid_input');
+            if (expected !== u.version) {
               throw err('version_conflict', { serverVersion: u.version, serverCardColor: currentColorValue(u.card) });
             }
             u.card = u.card || {};
@@ -723,7 +727,8 @@
           return { slug: slug, myCardColor: g.cards[id].cardColor, version: g.cards[id].version };
         }),
         /** Stage 4B.3 (개정) — '내 모임 명함' 컬러만 변경(호스트·참석자 모두 자기 것만).
-         *  · 다른 참석자(호스트 포함)의 기록은 건드리지 않습니다. */
+         *  · 다른 참석자(호스트 포함)의 기록은 건드리지 않습니다.
+         *  · R-02: expectedVersion 은 필수 — 없으면 version_required, 음수는 invalid_input. */
         setMyCardColor: run(function (slug, color, opts) {
           var norm = normalizeColor(color);
           if (!norm) throw err('invalid_input');
@@ -733,8 +738,11 @@
           if (g.active === false) throw err('gathering_closed');
           var rec = g.cards && g.cards[id];
           if (!rec) throw err('not_found');
-          var expected = opts && typeof opts.expectedVersion === 'number' ? opts.expectedVersion : null;
-          if (expected !== null && expected !== rec.version) {
+          var expected = (opts && typeof opts.expectedVersion === 'number' && isFinite(opts.expectedVersion))
+            ? opts.expectedVersion : null;
+          if (expected === null) throw err('version_required');
+          if (expected < 0) throw err('invalid_input');
+          if (expected !== rec.version) {
             throw err('version_conflict', { serverVersion: rec.version, serverCardColor: rec.cardColor });
           }
           rec.cardColor = norm;

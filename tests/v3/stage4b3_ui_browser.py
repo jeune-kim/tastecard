@@ -1211,6 +1211,29 @@ def sec_j(browser):
     check("J25 오래된 기대 버전 → version_conflict · 색 불변 · 올바른 버전 → version +1",
           vc["stale"] == "version_conflict" and vc["colorAfterStale"] == "Sand" and vc["okVersion"] == vc["before"] + 1
           and vc["color"] == "Lavender" and vc["afterVersion"] == vc["before"] + 1, vc)
+    # R-02 (목업 계약): expectedVersion 이 없거나 null·음수이면 version_required / invalid_input · 색 불변
+    mv = pg.evaluate("""async () => {
+      const a = window.__tc3App.getAdapter('a');
+      const s0 = await a.gatherings.list({ limit: 50 });
+      const g0 = s0.items.find(x => x.slug === 'demo-room-2');
+      const r1 = await a.demoRoom.setMyCardColor('demo-room-2', 'Ivory').then(() => null).catch(e => e);
+      const r2 = await a.demoRoom.setMyCardColor('demo-room-2', 'Ivory', { expectedVersion: null }).then(() => null).catch(e => e);
+      const r3 = await a.demoRoom.setMyCardColor('demo-room-2', 'Ivory', { expectedVersion: -1 }).then(() => null).catch(e => e);
+      const r4 = await a.profile.setCardColor('Rose').then(() => null).catch(e => e);
+      const r5 = await a.profile.setCardColor('Rose', { expectedVersion: null }).then(() => null).catch(e => e);
+      const r6 = await a.profile.setCardColor('Rose', { expectedVersion: -1 }).then(() => null).catch(e => e);
+      const s1 = await a.gatherings.list({ limit: 50 });
+      const g1 = s1.items.find(x => x.slug === 'demo-room-2');
+      const p1 = await a.profile.get();
+      return { roomCodes: [r1 && r1.code, r2 && r2.code, r3 && r3.code], profCodes: [r4 && r4.code, r5 && r5.code, r6 && r6.code],
+               roomColor: g1.myCardColor, roomVersion: g1.myCardColorVersion, g0Color: g0.myCardColor, g0Version: g0.myCardColorVersion,
+               profColor: p1.cardColor, profVersion: p1.version };
+    }""")
+    check("J26 (R-02 목업) setMyCardColor·setCardColor expectedVersion 누락/null → version_required · 음수 → invalid_input · 색·버전 불변",
+          mv["roomCodes"] == ["version_required", "version_required", "invalid_input"]
+          and mv["profCodes"] == ["version_required", "version_required", "invalid_input"]
+          and mv["roomColor"] == mv["g0Color"] and mv["roomVersion"] == mv["g0Version"]
+          and mv["profColor"] != "Rose", mv)
     c.close()
 
 

@@ -1,5 +1,5 @@
 -- ============================================================================
--- TasteCard v3 — Stage 4B.3 "명함 컬러 · 모임 명함 컬러" 마이그레이션 (초안 · 짚희 P0/P1 반영 개정)
+-- TasteCard v3 — Stage 4B.3 "명함 컬러 · 모임 명함 컬러" 마이그레이션 (초안 · 짚희 P0/P1 + 2차 검토 R-01~R-03 반영 개정 3)
 -- ============================================================================
 --  !! 초안(DRAFT)입니다. 운영·테스트 어느 Supabase DB 에도 실행하지 않았습니다. !!
 --  · 대상: `v3/schema_v3.sql` 이 적용된 v3 전용 프로젝트(tastecard-seoul-v3)
@@ -10,7 +10,30 @@
 --    ② 참석자 각자의 모임 명함 컬러(public.cards.card_color — 참석자별 1행),
 --    ③ Archive 스냅샷 안의 cardColor(card jsonb 안, 단일 출처)뿐입니다.
 --
---  ── 개정(2026-12-23, 짚희 독립 리뷰 P0-01 · P0-02 · P1-1..9 반영) ──────────
+--  ── 개정 3 (2026-12-23, 짚희 2차 독립 검토 R-01 · R-02 · R-03 반영) ─────────
+--  R-01 Archive CHECK 의 SQL NULL 처리
+--   · archive_entries_card_color_valid_check 에 card->>'cardColor' IS NOT NULL 를 명시하고,
+--     jsonb_typeof(card) = 'object' · jsonb_typeof(card->'cardColor') = 'string' 검증을 추가했습니다.
+--     (CHECK 는 FALSE 일 때만 거부하고 NULL 은 통과시키므로, 키 누락·JSON null·비객체 card 가
+--      기존 식에서 NULL 로 흘러 통과하던 구멍을 막습니다.)
+--   · 비객체 card 를 가진 preserved 레거시 행은 백필에서 not_consented 로 내리고 payload 를 NULL 로 정리합니다.
+--  R-02 버전 충돌 검증 — p_expected_version 필수화
+--   · tastecard_v3_set_card_color · tastecard_v3_set_my_gathering_card_color 둘 다
+--     p_expected_version 이 NULL(생략 포함)이면 22023 / version_required,
+--     음수면 22023 / invalid_input 로 거절합니다. (기본값 NULL 은 PostgREST 의 named-arg 해석과
+--     함수 시그니처(text, integer)/(uuid, text, integer)를 그대로 두기 위해 유지하되, NULL 을
+--     "검사 생략"으로 쓰지 않고 명시적 오류로 바꿨습니다.)
+--   · 어댑터(v3/store-v3.js) · 목업(v3/mock/memory-adapter.js) · UI 는 numeric expectedVersion 을
+--     항상 전달하며, 없으면 RPC 호출 전에 version_required 로 거절합니다.
+--  R-03 모임 상태 경쟁 조건 — 잠금 순서 통일
+--   · tastecard_v3_set_my_gathering_card_color 의 잠금 순서를 v2.4 모임 관리 RPC 와 같은
+--       gatherings(FOR UPDATE) → gathering_members(FOR UPDATE) → cards(FOR UPDATE)
+--     로 통일했습니다. 상태·만료·멤버십·카드 검사는 모두 잠금 뒤에 합니다.
+--   · tastecard_kick_member · tastecard_leave_gathering 도 같은 순서(멤버십 행을 카드보다 먼저 잠금)로
+--     패치해 종료·삭제·강제퇴장·탈퇴·만료·명함 컬러 변경이 모두 gatherings 행에서 직렬화됩니다.
+--     (권한 상실이 먼저 커밋되면 명함 컬러 변경은 절대 성공하지 않습니다 — 교착 0 · 권한 우회 0)
+--
+--  ── 개정 2 (2026-12-23, 짚희 독립 리뷰 P0-01 · P0-02 · P1-1..9 반영) ──────────
 --  P0-01 모임 명함 컬러 소유권
 --   · gatherings.room_card_color 컬럼과 모임 생성 상속 트리거를 없앴습니다.
 --     (이전 초안이 만든 적이 없는 객체지만, 다른 draft 실행본이 남아 있을 수 있어 정리 구문을 둡니다)
@@ -200,37 +223,59 @@ create trigger tastecard_v3_cards_card_color_trg
 
 -- 2-3) Archive 스냅샷 색 — 별도 컬럼 없이 card jsonb 안의 cardColor 만 씁니다(단일 출처).
 --      · 레거시 preserved 행: cardColor 가 없거나 잘못되면 card.theme 에서 유도해 넣습니다.
+--      · [R-01] preserved 인데 card 가 JSON 객체가 아니면(배열·문자열·숫자·불리언·JSON null)
+--        옮길 cardColor 가 없으므로 비정상 레거시 행으로 보고 not_consented 로 내리며 payload 를 NULL 로 정리합니다.
 --      · preserved 가 아닌 행은 payload·이름·핸들·시각을 모두 NULL 로 정규화합니다(파기 강제).
 --      · preserved 인데 card 가 없는 비정상 레거시 행은 not_consented 로 내립니다.
 update public.archive_entries a
    set card = jsonb_set(
          a.card, '{cardColor}',
          to_jsonb(case
-           when (a.card ->> 'cardColor') ~ '^#[0-9A-Fa-f]{6}$' then upper(a.card ->> 'cardColor')
-           when (a.card ->> 'cardColor') = any (array['Ivory','Obsidian','Burgundy','Sage','Navy','Rose','Sand','Lavender','Forest Green'])
+           when jsonb_typeof(a.card -> 'cardColor') = 'string'
+                and (a.card ->> 'cardColor') ~ '^#[0-9A-Fa-f]{6}$' then upper(a.card ->> 'cardColor')
+           when jsonb_typeof(a.card -> 'cardColor') = 'string'
+                and (a.card ->> 'cardColor') = any (array['Ivory','Obsidian','Burgundy','Sage','Navy','Rose','Sand','Lavender','Forest Green'])
              then a.card ->> 'cardColor'
            when (a.card ->> 'theme') = 'obsidian' then 'Obsidian'
            else 'Ivory'
          end))
- where a.card_status = 'preserved' and a.card is not null;
+ where a.card_status = 'preserved' and a.card is not null
+   and jsonb_typeof(a.card) = 'object';
 update public.archive_entries
    set card_status = 'not_consented'
- where card_status = 'preserved' and card is null;
+ where card_status = 'preserved'
+   and (card is null or jsonb_typeof(card) <> 'object');
 update public.archive_entries
    set card = null, handle = null, name_ko = null, name_en = null, card_updated_at = null
  where card_status <> 'preserved'
    and (card is not null or handle is not null or name_ko is not null
         or name_en is not null or card_updated_at is not null);
 
--- 보존(preserved)만 명함 payload 를 가질 수 있고, 그 색은 유효한 컬러여야 합니다.
+-- 보존(preserved)만 명함 payload 를 가질 수 있고, 그 안의 cardColor 는 반드시 존재하는 문자열이어야 하며
+-- 프리셋 9종 또는 ^#[0-9A-Fa-f]{6}$ 여야 합니다.
+-- [R-01] SQL 3값 논리(NULL) 함정 수정:
+--   CHECK 는 FALSE 일 때만 거부하고 NULL(UNKNOWN)은 통과시킵니다.
+--   기존 식은 card->>'cardColor' 가 SQL NULL 인 경우(키 누락·JSON null·card 가 비객체)
+--   `NULL = any(...)` / `NULL ~ ...` 가 NULL 이 되어 CHECK 를 그대로 통과했습니다.
+--   이제 card->>'cardColor' IS NOT NULL · jsonb_typeof(card) = 'object' ·
+--   jsonb_typeof(card->'cardColor') = 'string' 을 명시해 NULL 이 FALSE 로 떨어지게 하고,
+--   그 뒤에 값 검사(프리셋 9종 / 6자리 HEX)를 겁니다.
 alter table public.archive_entries drop constraint if exists archive_entries_card_color_valid_check;
 alter table public.archive_entries
   add constraint archive_entries_card_color_valid_check
   check (
     card_status <> 'preserved'
-    or (card is not null
-        and ((card ->> 'cardColor') = any (array['Ivory','Obsidian','Burgundy','Sage','Navy','Rose','Sand','Lavender','Forest Green'])
-             or (card ->> 'cardColor') ~ '^#[0-9A-Fa-f]{6}$'))
+    or (
+      card is not null
+      and jsonb_typeof(card) = 'object'
+      and (card -> 'cardColor') is not null              -- 키 존재(JSON null 은 아래 타입 검사에서 거른다)
+      and jsonb_typeof(card -> 'cardColor') = 'string'   -- cardColor 는 문자열 타입만
+      and (card ->> 'cardColor') is not null             -- SQL NULL 명시 차단
+      and (
+        (card ->> 'cardColor') = any (array['Ivory','Obsidian','Burgundy','Sage','Navy','Rose','Sand','Lavender','Forest Green'])
+        or (card ->> 'cardColor') ~ '^#[0-9A-Fa-f]{6}$'
+      )
+    )
   );
 -- not_consented · revoked · purged 는 명함 payload·색·이름·핸들·시각을 보존할 수 없습니다.
 alter table public.archive_entries drop constraint if exists archive_entries_purged_payload_check;
@@ -476,8 +521,10 @@ grant execute on function public.tastecard_v3_get_my_profile() to authenticated;
 -- 4. 개인 명함 컬러 RPC (P1-2 · P1-3) — save_profile_card 와 같은 검증·같은 DTO
 -- ============================================================================
 /** 개인 명함 컬러 설정. 프리셋 9종 또는 #RRGGBB(대문자 정규화). 정식 계정만.
- *  · p_expected_version 을 주면 낙관적 동시성 검사(현재 version 과 다르면 version_conflict).
- *  · 성공 시 version +1, save_profile_card 와 **같은 DTO**(card_json || {ok, created}). */
+ *  · R-02: p_expected_version 은 필수입니다. NULL(생략 포함) → 22023 / version_required ·
+ *          음수 → 22023 / invalid_input. "검사 생략" 경로는 없습니다.
+ *  · 현재 version 과 다르면 version_conflict(DB 불변). 성공 시 version +1,
+ *    save_profile_card 와 **같은 DTO**(card_json || {ok, created}). */
 create or replace function public.tastecard_v3_set_card_color(
   p_card_color text,
   p_expected_version int default null
@@ -489,9 +536,18 @@ set search_path = public, pg_temp
 as $$
 declare
   v_uid uuid := public.tastecard_v3_require_permanent();
-  v_color text := public.tastecard_v3_normalize_card_color(p_card_color);
+  v_color text;
   v_row public.profile_cards;
 begin
+  -- R-02: 기대 버전 필수(생략 = NULL · 음수 거절). 시그니처는 그대로 두고 NULL 을 명시적 오류로 바꿉니다.
+  if p_expected_version is null then
+    raise exception '기대 버전(p_expected_version)은 필수입니다.' using errcode = '22023', hint = 'version_required';
+  end if;
+  if p_expected_version < 0 then
+    raise exception '기대 버전이 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+
+  v_color := public.tastecard_v3_normalize_card_color(p_card_color);
   if v_color is null then
     raise exception '명함 컬러는 프리셋 9종 또는 6자리 HEX(#RRGGBB)만 허용합니다.'
       using errcode = '22023', hint = 'invalid_input';
@@ -502,7 +558,7 @@ begin
   if v_row.user_id is null then
     raise exception '먼저 내 명함을 만들어 주세요.' using errcode = 'P0001', hint = 'profile_required';
   end if;
-  if p_expected_version is not null and p_expected_version <> v_row.version then
+  if p_expected_version <> v_row.version then
     return jsonb_build_object('ok', false, 'hint', 'version_conflict',
                               'serverVersion', v_row.version,
                               'serverCard', public.tastecard_v3_card_json(v_uid, true));
@@ -526,9 +582,14 @@ grant execute on function public.tastecard_v3_set_card_color(text, integer) to a
 -- ============================================================================
 /** 내 모임 명함(이 모임의 '내 카드' 행) 색만 바꿉니다.
  *  · 정식 계정 전용이 아닙니다 — require_uid(익명 게스트 허용). 익명 참여 정책 유지.
- *  · 서버 확인: auth.uid() → 활성 gathering_members 행 → cards.owner_id = auth.uid() 인
- *    이 모임의 내 행만. 다른 참석자(호스트 포함)의 카드 색은 바꿀 수 있는 인자·경로가 없습니다.
- *  · 낙관적 동시성: cards.card_color_version 확인·+1, 오래된 버전은 version_conflict. */
+ *  · R-02: p_expected_version 은 필수입니다. NULL(생략 포함) → 22023 / version_required ·
+ *          음수 → 22023 / invalid_input. 현재 card_color_version 과 다르면 version_conflict.
+ *  · R-03: 잠금 순서를 v2.4 모임 관리 RPC 와 통일합니다 —
+ *      gatherings(FOR UPDATE) → gathering_members(FOR UPDATE) → cards(FOR UPDATE).
+ *    종료(tastecard_close_gathering) · 삭제(tastecard_delete_gathering) · 강제퇴장
+ *    (tastecard_kick_member) · 자발적 탈퇴(tastecard_leave_gathering) · 만료(expires_at) 와
+ *    같은 gatherings 행에서 직렬화되므로, 권한 상실이 먼저 커밋되면 이 함수는 절대 성공하지 않습니다.
+ *    상태·만료·멤버십·카드 검사는 모두 잠금을 잡은 뒤에 합니다. */
 create or replace function public.tastecard_v3_set_my_gathering_card_color(
   p_gathering uuid,
   p_card_color text,
@@ -541,26 +602,40 @@ set search_path = public, pg_temp
 as $$
 declare
   v_uid uuid := public.tastecard_v3_require_uid();
-  v_color text := public.tastecard_v3_normalize_card_color(p_card_color);
+  v_color text;
   v_g public.gatherings;
+  v_m public.gathering_members;
   v_card public.cards;
 begin
+  -- R-02: 기대 버전 필수(생략 = NULL · 음수 거절)
+  if p_expected_version is null then
+    raise exception '기대 버전(p_expected_version)은 필수입니다.' using errcode = '22023', hint = 'version_required';
+  end if;
+  if p_expected_version < 0 then
+    raise exception '기대 버전이 올바르지 않습니다.' using errcode = '22023', hint = 'invalid_input';
+  end if;
+
+  v_color := public.tastecard_v3_normalize_card_color(p_card_color);
   if v_color is null then
     raise exception '모임 명함 컬러는 프리셋 9종 또는 6자리 HEX(#RRGGBB)만 허용합니다.'
       using errcode = '22023', hint = 'invalid_input';
   end if;
 
-  select * into v_g from public.gatherings g where g.id = p_gathering;
+  -- R-03 잠금 순서 1: 모임방 (v2.4 모임 관리 RPC 와 같은 행 잠금 — 종료·삭제·강제퇴장·탈퇴·만료와 직렬화)
+  select * into v_g from public.gatherings g where g.id = p_gathering for update;
   if v_g.id is null then
     raise exception '모임을 찾을 수 없습니다.' using errcode = 'P0001', hint = 'not_found';
   end if;
 
-  -- 활성 멤버십 확인
-  if not exists (select 1 from public.gathering_members m
-                  where m.gathering_id = p_gathering and m.user_id = v_uid) then
+  -- R-03 잠금 순서 2: 멤버십 (tastecard_save_card · tastecard_set_consent 와 같은 순서)
+  select * into v_m from public.gathering_members m
+    where m.gathering_id = p_gathering and m.user_id = v_uid
+      for update;
+  if v_m.user_id is null then
     raise exception '모임방에 참여한 사람만 모임 명함을 바꿀 수 있습니다.'
       using errcode = '42501', hint = 'not_member';
   end if;
+
   if v_g.status <> 'active' then
     raise exception '종료된 모임방에서는 모임 명함을 바꿀 수 없습니다.'
       using errcode = 'P0001', hint = 'gathering_closed';
@@ -570,7 +645,7 @@ begin
       using errcode = 'P0001', hint = 'gathering_expired';
   end if;
 
-  -- 실제 소유 행만(owner_id = auth.uid()) — 다른 참석자 행은 조회조차 하지 않습니다.
+  -- R-03 잠금 순서 3: 실제 소유 행만(owner_id = auth.uid()) — 다른 참석자 행은 조회조차 하지 않습니다.
   select * into v_card from public.cards c
     where c.gathering_id = p_gathering and c.owner_id = v_uid
       for update;
@@ -578,7 +653,7 @@ begin
     raise exception '이 모임에 저장된 내 명함이 없습니다.' using errcode = 'P0001', hint = 'not_found';
   end if;
 
-  if p_expected_version is not null and p_expected_version <> v_card.card_color_version then
+  if p_expected_version <> v_card.card_color_version then
     return jsonb_build_object('ok', false, 'hint', 'version_conflict',
                               'serverVersion', v_card.card_color_version,
                               'serverCardColor', v_card.card_color);
@@ -1282,6 +1357,131 @@ grant execute on function public.tastecard_v3_remove_follower(uuid) to authentic
 
 
 -- ============================================================================
+-- 7b. [R-03] 모임 관리 RPC 잠금 순서 통일 — 강제퇴장 · 자발적 탈퇴
+--    · v2.4 모임 관리 RPC 의 잠금 순서(gatherings 행 → gathering_members 행 → cards/민감정보 행)에
+--      맞춰, 멤버십 행을 카드/민감정보보다 먼저 FOR UPDATE 로 잠급니다.
+--      (기존 tastecard_save_card · tastecard_set_consent 는 이미 이 순서입니다.)
+--    · 종료(tastecard_close_gathering) · 삭제(tastecard_delete_gathering) · 만료(expires_at) 는
+--      gatherings 행을 먼저 잠그고, 명함 컬러 변경(tastecard_v3_set_my_gathering_card_color) 도
+--      이제 gatherings → gathering_members → cards 순서로 잠급니다 → 모두 같은 줄에서 직렬화됩니다.
+--    · 동작·반환 값은 기존과 같습니다(잠금 순서만 보강).
+-- ============================================================================
+
+/** [PATCH R-03] tastecard_kick_member — 잠금 순서: gatherings → gathering_members → cards/민감정보. */
+create or replace function public.tastecard_kick_member(p_gathering uuid, p_target_user uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  g public.gatherings;
+  m public.gathering_members;
+  v_count int := 0;
+  v_token text;
+begin
+  -- 잠금 순서 1: 모임방
+  select * into g from public.gatherings where id = p_gathering for update;
+  if not found then
+    raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
+  end if;
+  if g.owner_id <> v_uid then
+    raise exception '방장만 참석자를 내보낼 수 있습니다.' using errcode = '42501', hint = 'not_host';
+  end if;
+  if p_target_user = v_uid then
+    raise exception '방장은 내보낼 수 없습니다. 모임을 종료하거나 삭제해 주세요.' using errcode = '42501', hint = 'cannot_kick_host';
+  end if;
+
+  -- 잠금 순서 2: 멤버십(대상) — 카드·민감정보를 지우기 전에 멤버십 행을 먼저 잠급니다.
+  select * into m
+    from public.gathering_members
+   where gathering_id = g.id and user_id = p_target_user
+     for update;
+  if not found then
+    raise exception '모임방에 없는 참석자입니다.' using errcode = 'P0002', hint = 'target_not_member';
+  end if;
+
+  -- 1) 차단 등록
+  insert into public.gathering_bans (gathering_id, user_id, banned_at, banned_by)
+  values (g.id, p_target_user, now(), v_uid)
+  on conflict (gathering_id, user_id) do nothing;
+
+  -- 2) 잠금 순서 3: 카드·민감정보 삭제 (멤버 삭제 cascade 와 별개로 명시)
+  delete from public.cards where gathering_id = g.id and owner_id = p_target_user;
+  get diagnostics v_count = row_count;
+  delete from public.card_contact where gathering_id = g.id and owner_id = p_target_user;
+  delete from public.card_allergy where gathering_id = g.id and owner_id = p_target_user;
+
+  -- 3) 멤버 제거
+  delete from public.gathering_members where gathering_id = g.id and user_id = p_target_user;
+
+  -- 4) v2.3: 초대 토큰도 재발급 — 기존 링크 무효화
+  v_token := replace(gen_random_uuid()::text, '-', '');
+  insert into public.gathering_invites (gathering_id, invite_token, created_at, rotated_at)
+  values (g.id, v_token, now(), now())
+  on conflict (gathering_id) do update
+    set invite_token = excluded.invite_token, rotated_at = now();
+
+  update public.gatherings set updated_at = now() where id = g.id;
+
+  return jsonb_build_object(
+    'gathering_id', g.id,
+    'removed_user', p_target_user,
+    'cards_deleted', v_count,
+    'banned', true,
+    'invite_token', v_token,
+    'token_rotated', true
+  );
+end;
+$$;
+revoke all on function public.tastecard_kick_member(uuid, uuid) from public, anon;
+grant execute on function public.tastecard_kick_member(uuid, uuid) to authenticated;
+
+/** [PATCH R-03] tastecard_leave_gathering — 잠금 순서: gatherings → gathering_members → cards. */
+create or replace function public.tastecard_leave_gathering(p_gathering uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_uid uuid := public.tastecard_require_uid();
+  g public.gatherings;
+  m public.gathering_members;
+  v_count int := 0;
+begin
+  -- 잠금 순서 1: 모임방
+  select * into g from public.gatherings where id = p_gathering for update;
+  if not found then
+    raise exception '모임방을 찾을 수 없습니다.' using errcode = 'P0002', hint = 'not_found';
+  end if;
+  if g.owner_id = v_uid then
+    raise exception '방장은 모임을 나갈 수 없습니다. 모임을 종료하거나 삭제해 주세요.' using errcode = '42501', hint = 'host_cannot_leave';
+  end if;
+
+  -- 잠금 순서 2: 멤버십(본인) — 카드를 지우기 전에 멤버십 행을 먼저 잠급니다.
+  select * into m
+    from public.gathering_members
+   where gathering_id = g.id and user_id = v_uid
+     for update;
+  if not found then
+    raise exception '모임방에 참여한 사람만 나갈 수 있습니다.' using errcode = '42501', hint = 'not_member';
+  end if;
+
+  -- 잠금 순서 3: 카드
+  delete from public.cards where gathering_id = g.id and owner_id = v_uid;
+  get diagnostics v_count = row_count;
+  delete from public.gathering_members where gathering_id = g.id and user_id = v_uid;
+
+  return jsonb_build_object('gathering_id', g.id, 'left', true, 'cards_deleted', v_count);
+end;
+$$;
+revoke all on function public.tastecard_leave_gathering(uuid) from public, anon;
+grant execute on function public.tastecard_leave_gathering(uuid) to authenticated;
+
+
+-- ============================================================================
 -- 8. cards_view — 참석자별 모임 명함 색(card_color)을 회원 열람 뷰에 추가
 --    · security_invoker 유지 → 기존 RLS(모임원·차단 강제)가 그대로 적용됩니다.
 -- ============================================================================
@@ -1385,9 +1585,13 @@ grant select on public.archive_entries to authenticated;
 --
 -- -- 개인/모임 컬러 검증(정식·익명 세션 각각)
 -- --   select public.tastecard_v3_set_card_color('#1b2430', 1);    → {ok:true, version:2, cardColor:'#1B2430', created:false}
--- --   select public.tastecard_v3_set_card_color('red');           → 22023 / invalid_input
--- --   select public.tastecard_v3_set_my_gathering_card_color('<gid>', 'Sage', null);  → {ok:true, cardColor:'Sage', version:N}
+-- --   select public.tastecard_v3_set_card_color('red', 1);           → 22023 / invalid_input
+-- --   select public.tastecard_v3_set_card_color('Sage');            → 22023 / version_required  [R-02]
+-- --   select public.tastecard_v3_set_my_gathering_card_color('<gid>', 'Sage', 1);  → {ok:true, cardColor:'Sage', version:N}
+-- --   select public.tastecard_v3_set_my_gathering_card_color('<gid>', 'Sage', null); → 22023 / version_required [R-02]
 -- --   다른 참석자/비멤버 세션 → 42501 / not_member · 오래된 expected_version → {ok:false, hint:'version_conflict'}
+-- --   R-01: preserved 행에 cardColor 키 누락·JSON null·잘못된 타입·비객체 card 로 직접 INSERT/UPDATE → 23514 check_violation
+-- --   R-03: 권한 상실(종료·삭제·강제퇴장·탈퇴·만료) 뒤 set_my → gathering_closed / not_found / not_member / gathering_expired
 -- -- Archive: 언팔로우 뒤 archive_entries.card->>'cardColor' 가 시점 색인지,
 -- --   동의 철회·명함 삭제 뒤 card 가 null(cardColor 없음) 인지 확인.
 -- ============================================================================

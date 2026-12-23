@@ -53,6 +53,12 @@ GID2 = "d5000000-0000-4000-8000-000000000002"
 GID3 = "d5000000-0000-4000-8000-000000000003"
 GID_LEG1 = "d6000000-0000-4000-8000-000000000001"
 GID_LEG2 = "d6000000-0000-4000-8000-000000000002"
+# R-01 레거시 호환 픽스처(비객체 card · JSON null/숫자/객체 cardColor)
+W = {i: "d7000000-0000-4000-8000-%012d" % i for i in range(1, 7)}
+# R-01 직접 INSERT/UPDATE CHECK 테스트용
+RA = "d8000000-0000-4000-8000-000000000001"   # owner
+RB = "d8000000-0000-4000-8000-000000000002"   # subject (preserved 행)
+SUBS = ["d9000000-0000-4000-8000-%012d" % i for i in range(1, 21)]   # INSERT 시도용 subject
 
 
 def jget(res, key="result"):
@@ -235,8 +241,26 @@ def main():
             ('{o}','{u7}',null,null,null,null,null,'preserved','2026-12-v3.0'),
             ('{o}','{u8}','{{"nameKo":"A8","theme":"obsidian","cardColor":"Forest Green"}}'::jsonb,'h8','A8','A8',now(),'preserved','2026-12-v3.0');
         """.format(o=U[9], u1=U[1], u2=U[2], u3=U[3], u4=U[4], u5=U[5], u6=U[6], u7=U[7], u8=U[8]))
+        # [R-01] 레거시 preserved 변형: cardColor JSON null/숫자/객체, card 가 배열/문자열/숫자
+        ctx.exec("""
+          insert into auth.users (id, email, is_anonymous) values
+            ('%s','w1@example.com',false), ('%s','w2@example.com',false), ('%s','w3@example.com',false),
+            ('%s','w4@example.com',false), ('%s','w5@example.com',false), ('%s','w6@example.com',false)
+          on conflict (id) do nothing;
+        """ % (W[1], W[2], W[3], W[4], W[5], W[6]))
+        ctx.exec("""
+          insert into public.archive_entries
+            (owner_id, subject_id, card, handle, name_ko, name_en, card_updated_at, card_status, consent_version)
+          values
+            ('{o}','{w1}','{{"nameKo":"A10","theme":"obsidian","cardColor":null}}'::jsonb,'h10','A10','A10',now(),'preserved','2026-12-v3.0'),
+            ('{o}','{w2}','{{"nameKo":"A11","theme":"ivory","cardColor":123}}'::jsonb,'h11','A11','A11',now(),'preserved','2026-12-v3.0'),
+            ('{o}','{w3}','{{"nameKo":"A12","theme":"ivory","cardColor":{{"x":1}}}}'::jsonb,'h12','A12','A12',now(),'preserved','2026-12-v3.0'),
+            ('{o}','{w4}','["nameKo"]'::jsonb,'h13','A13','A13',now(),'preserved','2026-12-v3.0'),
+            ('{o}','{w5}','"텍스트"'::jsonb,'h14','A14','A14',now(),'preserved','2026-12-v3.0'),
+            ('{o}','{w6}','42'::jsonb,'h15','A15','A15',now(),'preserved','2026-12-v3.0');
+        """.format(o=U[9], w1=W[1], w2=W[2], w3=W[3], w4=W[4], w5=W[5], w6=W[6]))
         pre = one(db, "select count(*)::int as n from public.profile_cards")
-        r.check("M2-1 레거시 데이터 준비(프로필 4 · 카드 5 · Archive 8)", (pre or {}).get("n") == 4, pre)
+        r.check("M2-1 레거시 데이터 준비(프로필 4 · 카드 5 · Archive 14)", (pre or {}).get("n") == 4, pre)
 
         applied = ctx.exec(ctx.draft)
         r.check("M2-2 초안 SQL 이 PGlite 에서 구문·실행 오류 없이 적용된다", ok(applied),
@@ -293,6 +317,19 @@ def main():
         r.check("M2-12 새 카드 INSERT 시 주인 개인 컬러 상속(트리거) · 프로필 없는 익명은 Ivory",
                 nc.get("새카드상속테스트") == "Obsidian" and nc.get("새카드익명테스트") == "Ivory", nc)
 
+        # [R-01] 기존 preserved 행 호환 — 비정한 cardColor 타입은 theme 로 유도, 비객체 card 는 not_consented 로 강등
+        r.check("M2-13 [R-01] Archive preserved 백필: cardColor JSON null·숫자·객체 → theme 에서 유도(Obsidian/Ivory/Ivory)",
+                acolor(W[1]) == "Obsidian" and acolor(W[2]) == "Ivory" and acolor(W[3]) == "Ivory",
+                (acolor(W[1]), acolor(W[2]), acolor(W[3])))
+        nonobj = [arch.get(W[i], {}) for i in (4, 5, 6)]
+        r.check("M2-14 [R-01] preserved 인데 card 가 배열·문자열·숫자인 레거시 행은 not_consented 로 내리고 payload 를 NULL 로 정리",
+                all(x.get("card_status") == "not_consented" and x.get("card") is None and x.get("handle") is None
+                    and x.get("name_ko") is None and x.get("card_updated_at") is None for x in nonobj), nonobj)
+        cdef = (one(db, """select pg_get_constraintdef(oid) as def from pg_constraint
+                          where conname = 'archive_entries_card_color_valid_check'""") or {}).get("def", "") or ""
+        r.check("M2-15 [R-01] CHECK 정의에 SQL NULL 차단 구문(IS NOT NULL)과 jsonb_typeof object/string 검증이 있다",
+                "IS NOT NULL" in cdef and "jsonb_typeof(card) = 'object'" in cdef and "'string'" in cdef, cdef[:400])
+
         # ============================================================
         r.section("3. 컬러 정규화 · profile.save ↔ set_card_color 계약 · 낙관적 동시성 (P1-2 · P1-3)")
         db.as_perm(V1, "v1@example.com")
@@ -323,10 +360,10 @@ def main():
                 and set_out.get("version") == 3 and save_out.get("created") is False and set_out.get("created") is False,
                 (sorted(save_out.keys()), sorted(set_out.keys())))
 
-        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "navy"})
+        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "navy", "p_expected_version": 3})
         o = jget(res)
         r.check("M3-5 프리셋 소문자('navy')는 정규 이름 'Navy' 로 정규화", o.get("ok") is True and o.get("cardColor") == "Navy", o)
-        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "forest_green"})
+        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "forest_green", "p_expected_version": o.get("version")})
         o = jget(res)
         r.check("M3-6 프리셋 '_' 표기('forest_green')는 'Forest Green' 로 정규화", o.get("cardColor") == "Forest Green", o)
 
@@ -335,7 +372,7 @@ def main():
         bad_ok = True
         bad_seen = []
         for b in bads:
-            res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": b})
+            res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": b, "p_expected_version": cur_v})
             if err_hint(res) != "invalid_input" or err_code(res) != "22023":
                 bad_ok = False
                 bad_seen.append((b, err_hint(res), err_code(res)))
@@ -499,7 +536,7 @@ def main():
 
         # 개인 컬러 변경 → 모임 명함 컬러 불변
         db.as_perm(H, "host@example.com")
-        db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Navy"})
+        db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Navy", "p_expected_version": 1})
         ownH = one(db, "select card_color from public.cards where gathering_id=$1 and owner_id=$2", [gid1, H])
         r.check("M5-4 개인 컬러를 Navy 로 바꿔도 모임 명함 컬러는 Burgundy 유지(독립)",
                 ownH.get("card_color") == "Burgundy", ownH)
@@ -516,7 +553,7 @@ def main():
 
         # 익명 A 가 자기 모임 명함 색 변경 — 정식 계정 요구 없음
         db.as_anon_user(A)
-        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "rose"})
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "rose", "p_expected_version": 1})
         o = jget(res)
         r.check("M5-6 익명 게스트 A 도 자기 모임 명함 색을 바꿀 수 있다(rose→Rose, version 2)",
                 o.get("ok") is True and o.get("cardColor") == "Rose" and o.get("version") == 2, o)
@@ -543,7 +580,7 @@ def main():
 
         # 호스트도 '남의 카드 색'은 바꿀 수 없다 — 인자에 대상이 없고, 직접 UPDATE 도 권한 거부
         db.as_perm(H, "host@example.com")
-        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Forest Green"})
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Forest Green", "p_expected_version": 1})
         r.check("M5-12 호스트가 RPC 를 불러도 자기 카드만 바뀐다(H Forest Green · G Lavender · A Rose)",
                 jget(res).get("ok") is True
                 and {x["owner_id"]: x["card_color"] for x in rows_of(db.q(
@@ -558,24 +595,24 @@ def main():
 
         # 비멤버 · 카드 없는 멤버 · 잘못된 값 · 닫힌 모임
         db.as_perm(N, "non@example.com")
-        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Sage"})
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Sage", "p_expected_version": 1})
         r.check("M5-15 비멤버는 42501 not_member", err_code(res) == "42501" and err_hint(res) == "not_member", (err_code(res), err_hint(res)))
 
         join_as(G, slug2, tok2, "guest@example.com")  # G 가 모임2 참여하지만 카드 저장 전
         db.as_perm(G, "guest@example.com")
-        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid2, "p_card_color": "Sage"})
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid2, "p_card_color": "Sage", "p_expected_version": 1})
         r.check("M5-16 모임원이지만 카드 행이 없으면 not_found(먼저 카드 저장 필요)",
                 err_hint(res) == "not_found", (err_hint(res), err_msg(res)[:100]))
 
         db.as_perm(G, "guest@example.com")
-        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "red"})
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "red", "p_expected_version": 3})
         r.check("M5-17 잘못된 컬러 값 → 22023 invalid_input", err_code(res) == "22023" and err_hint(res) == "invalid_input",
                 (err_code(res), err_hint(res)))
 
         db.as_owner()
         ctx.exec("update public.gatherings set status='closed' where id='%s'" % gid2)
         db.as_perm(G, "guest@example.com")
-        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid2, "p_card_color": "Sage"})
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid2, "p_card_color": "Sage", "p_expected_version": 1})
         r.check("M5-18 닫힌 모임은 gathering_closed(또는 카드 없음 not_found 전에 상태 거부)",
                 err_hint(res) in ("gathering_closed",), (err_hint(res), err_msg(res)[:100]))
         db.as_owner()
@@ -649,7 +686,7 @@ def main():
 
         # 원 주인 개인 색 변경 → 스냅샷 불변
         db.as_perm(S1, "s1@example.com")
-        db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Sand"})
+        db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Sand", "p_expected_version": 1})
         db.as_owner()
         ar1b = one(db, "select card from public.archive_entries where owner_id=$1 and subject_id=$2", [D1, S1])
         r.check("M6-2 원 주인이 개인 색을 Sand 로 바꿔도 Archive 스냅샷 색은 Rose 유지",
@@ -755,6 +792,189 @@ def main():
         col_ok = one(db, """select count(*)::int as n from information_schema.columns
                              where table_schema='public' and table_name='cards' and column_name='card_color'""")
         r.check("M8-8 재적용 뒤 카드 컬러 컬럼·제약이 다시 생긴다", col_ok.get("n") == 1, col_ok)
+
+        # ============================================================
+        r.section("9. [R-01] Archive CHECK — preserved 의 NULL·잘못된 타입·비객체 card 직접 INSERT/UPDATE 거부")
+        db.as_owner()
+        ctx.exec("""
+          insert into auth.users (id, email, is_anonymous) values
+            ('%s','r1@example.com',false), ('%s','r2@example.com',false)
+          on conflict (id) do nothing;
+        """ % (RA, RB))
+        ctx.exec("""
+          insert into auth.users (id, email, is_anonymous)
+          select u, 'sub' || row_number() over (order by u) || '@example.com', false
+            from unnest(array[%s]) as u
+          on conflict (id) do nothing;
+        """ % ",".join("'%s'" % s for s in SUBS))
+        ins_ok = ctx.exec("""
+          insert into public.archive_entries
+            (owner_id, subject_id, card, handle, name_ko, name_en, card_updated_at, card_status, consent_version)
+          values ('%s','%s',$j${"nameKo":"유효","theme":"ivory","cardColor":"Rose"}$j$::jsonb,'rose_h','유효','Y',now(),'preserved','2026-12-v3.0')
+        """ % (RA, RB))
+        r.check("M9-1 [R-01] 유효한 프리셋 cardColor 로 preserved 직접 INSERT 는 허용된다", ok(ins_ok),
+                json.dumps(ins_ok.get("error"), ensure_ascii=False)[:200])
+        hex_low = ctx.exec("""
+          update public.archive_entries set card = $j${"nameKo":"유효","cardColor":"#a1b2c3"}$j$::jsonb
+           where owner_id='%s' and subject_id='%s'
+        """ % (RA, RB))
+        r.check("M9-2 [R-01] 유효한 6자리 HEX(소문자)도 통과한다", ok(hex_low),
+                json.dumps(hex_low.get("error"), ensure_ascii=False)[:200])
+        ctx.exec("""
+          update public.archive_entries set card = $j${"nameKo":"유효","theme":"ivory","cardColor":"Rose"}$j$::jsonb
+           where owner_id='%s' and subject_id='%s'
+        """ % (RA, RB))
+
+        bad_cards = [
+            ("cardColor 키 누락", '{"nameKo":"위조","theme":"ivory"}'),
+            ("cardColor JSON null", '{"nameKo":"위조","cardColor":null}'),
+            ("cardColor 숫자", '{"nameKo":"위조","cardColor":123}'),
+            ("cardColor 불리언", '{"nameKo":"위조","cardColor":true}'),
+            ("cardColor 배열", '{"nameKo":"위조","cardColor":["Rose"]}'),
+            ("cardColor 객체", '{"nameKo":"위조","cardColor":{"x":"Rose"}}'),
+            ("잘못된 HEX #12345", '{"nameKo":"위조","cardColor":"#12345"}'),
+            ("잘못된 HEX #GGGGGG", '{"nameKo":"위조","cardColor":"#GGGGGG"}'),
+            ("잘못된 값 red", '{"nameKo":"위조","cardColor":"red"}'),
+            ("빈 문자열", '{"nameKo":"위조","cardColor":""}'),
+            ("card 배열", '["nameKo"]'),
+            ("card 문자열", '"텍스트"'),
+            ("card 숫자", '42'),
+            ("card 불리언", 'true'),
+            ("card JSON null", 'null'),
+        ]
+        def is_23514(res):
+            return (res or {}).get("ok") is False and str(((res or {}).get("error") or {}).get("code")) == "23514"
+
+        upd_fail = []
+        for label, js in bad_cards:
+            res = ctx.exec("""
+              update public.archive_entries set card = $j$%s$j$::jsonb
+               where owner_id='%s' and subject_id='%s'
+            """ % (js, RA, RB))
+            if not is_23514(res):
+                upd_fail.append((label, (res or {}).get("ok"), ((res or {}).get("error") or {}).get("code")))
+        r.check("M9-3 [R-01] preserved 상태 직접 UPDATE: 카드Color 누락·JSON null·잘못된 타입 6종·잘못된 HEX 4종·card 비객체 5종 전부 23514 로 거부",
+                not upd_fail, upd_fail[:5])
+
+        ins_fail = []
+        for i, (label, js) in enumerate(bad_cards):
+            res = ctx.exec("""
+              insert into public.archive_entries
+                (owner_id, subject_id, card, handle, name_ko, name_en, card_updated_at, card_status, consent_version)
+              values ('%s','%s',$j$%s$j$::jsonb,'h','위조','W',now(),'preserved','2026-12-v3.0')
+            """ % (RA, SUBS[i], js))
+            if not is_23514(res):
+                ins_fail.append((label, (res or {}).get("ok"), ((res or {}).get("error") or {}).get("code")))
+        r.check("M9-4 [R-01] preserved 상태 직접 INSERT 도 같은 15종을 전부 23514 로 거부",
+                not ins_fail, ins_fail[:5])
+
+        still = one(db, """select card->>'cardColor' as c, handle from public.archive_entries
+                           where owner_id=$1 and subject_id=$2""", [RA, RB])
+        r.check("M9-5 [R-01] 거부된 UPDATE 뒤에도 원래 유효 행(cardColor Rose · handle rose_h)이 그대로다",
+                (still or {}).get("c") == "Rose" and (still or {}).get("handle") == "rose_h", still)
+        leaked = one(db, """select count(*)::int as n from public.archive_entries
+                           where subject_id = any($1::uuid[])""", [SUBS]) or {}
+        r.check("M9-6 [R-01] 거부된 INSERT 로 행이 생기지 않았다", leaked.get("n") == 0, leaked)
+
+        # 기존 not_consented / revoked / purged 의 NULL 강제 체크 (함께 유지 확인)
+        fields = {"card": "'{}'::jsonb", "handle": "'h'", "name_ko": "'n'", "name_en": "'e'", "card_updated_at": "now()"}
+        for si, st in enumerate(("not_consented", "revoked", "purged")):
+            to_null = ctx.exec("""
+              update public.archive_entries
+                 set card_status='%s', card=null, handle=null, name_ko=null, name_en=null, card_updated_at=null
+               where owner_id='%s' and subject_id='%s'
+            """ % (st, RA, RB))
+            accepted = []
+            if not ok(to_null):
+                accepted.append(("전이", ((to_null or {}).get("error") or {}).get("code")))
+            for field, val in fields.items():
+                res = ctx.exec("""
+                  update public.archive_entries set %s = %s where owner_id='%s' and subject_id='%s'
+                """ % (field, val, RA, RB))
+                if not is_23514(res):
+                    accepted.append((field, ((res or {}).get("error") or {}).get("code")))
+                ctx.exec("""
+                  update public.archive_entries set %s = null where owner_id='%s' and subject_id='%s'
+                """ % (field, RA, RB))
+            r.check("M9-%d [R-01] %s 상태: card·handle·name_ko·name_en·card_updated_at 중 하나라도 남기면 23514 (NULL 강제 유지)"
+                    % (7 + si, st), not accepted, accepted)
+        # 유효 preserved 행 복구
+        ctx.exec("""
+          update public.archive_entries
+             set card_status='preserved', card=$j${"nameKo":"유효","theme":"ivory","cardColor":"Rose"}$j$::jsonb,
+                 handle='rose_h', name_ko='유효', name_en='Y', card_updated_at=now()
+           where owner_id='%s' and subject_id='%s'
+        """ % (RA, RB))
+
+        # ============================================================
+        r.section("10. [R-02] p_expected_version 필수화 — NULL·생략·음수·오래된 버전 (DB 불변)")
+        db.as_perm(V1, "v1@example.com")
+        p_before = one(db, "select card_color, version from public.profile_cards where user_id = $1", [V1])
+        vcur = p_before.get("version")
+
+        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Sage", "p_expected_version": None})
+        r.check("M10-1 [R-02] set_card_color p_expected_version=NULL → 22023 version_required",
+                err_code(res) == "22023" and err_hint(res) == "version_required", (err_code(res), err_hint(res)))
+        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Sage"})
+        r.check("M10-2 [R-02] set_card_color p_expected_version 생략 → 22023 version_required (함수 미존재 오류 아님)",
+                err_code(res) == "22023" and err_hint(res) == "version_required", (err_code(res), err_hint(res), err_msg(res)[:100]))
+        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Sage", "p_expected_version": -1})
+        r.check("M10-3 [R-02] set_card_color p_expected_version 음수 → 22023 invalid_input",
+                err_code(res) == "22023" and err_hint(res) == "invalid_input", (err_code(res), err_hint(res)))
+        res = db.rpc("tastecard_v3_set_card_color", {"p_card_color": "Sage", "p_expected_version": vcur + 1})
+        conf = jget(res)
+        r.check("M10-4 [R-02] set_card_color 오래된/불일치 버전 → ok:false version_conflict (serverVersion)",
+                conf.get("ok") is False and conf.get("hint") == "version_conflict" and conf.get("serverVersion") == vcur, conf)
+        p_after = one(db, "select card_color, version from public.profile_cards where user_id = $1", [V1])
+        r.check("M10-5 [R-02] NULL·생략·음수·불일치 모두 개인 명함 색·version 불변", p_after == p_before, (p_before, p_after))
+
+        db.as_perm(G, "guest@example.com")
+        g_before = one(db, "select card_color, card_color_version from public.cards where gathering_id=$1 and owner_id=$2", [gid1, G])
+        gv = g_before.get("card_color_version")
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Navy", "p_expected_version": None})
+        r.check("M10-6 [R-02] set_my_gathering_card_color NULL → 22023 version_required",
+                err_code(res) == "22023" and err_hint(res) == "version_required", (err_code(res), err_hint(res)))
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Navy"})
+        r.check("M10-7 [R-02] set_my_gathering_card_color 생략 → 22023 version_required",
+                err_code(res) == "22023" and err_hint(res) == "version_required", (err_code(res), err_hint(res)))
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Navy", "p_expected_version": -5})
+        r.check("M10-8 [R-02] set_my_gathering_card_color 음수 → 22023 invalid_input",
+                err_code(res) == "22023" and err_hint(res) == "invalid_input", (err_code(res), err_hint(res)))
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Navy", "p_expected_version": gv + 1})
+        gconf = jget(res)
+        r.check("M10-9 [R-02] set_my_gathering_card_color 불일치 버전 → version_conflict + serverVersion·serverCardColor",
+                gconf.get("ok") is False and gconf.get("hint") == "version_conflict"
+                and gconf.get("serverVersion") == gv and gconf.get("serverCardColor") == g_before.get("card_color"), gconf)
+        g_after = one(db, "select card_color, card_color_version from public.cards where gathering_id=$1 and owner_id=$2", [gid1, G])
+        r.check("M10-10 [R-02] NULL·생략·음수·불일치 모두 모임 명함 색·card_color_version 불변", g_after == g_before, (g_before, g_after))
+
+        # 익명 게스트도 같은 규칙
+        db.as_anon_user(A)
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Navy"})
+        r.check("M10-11 [R-02] 익명 게스트가 버전을 생략해도 22023 version_required",
+                err_code(res) == "22023" and err_hint(res) == "version_required", (err_code(res), err_hint(res)))
+
+        # 올바른 버전이면 성공(회귀 확인)
+        db.as_perm(G, "guest@example.com")
+        res = db.rpc("tastecard_v3_set_my_gathering_card_color", {"p_gathering": gid1, "p_card_color": "Sage", "p_expected_version": gv})
+        o = jget(res)
+        r.check("M10-12 [R-02] 올바른 p_expected_version 이면 성공 · version +1",
+                o.get("ok") is True and o.get("version") == gv + 1 and o.get("cardColor") == "Sage", o)
+
+        sigs2 = rows_of(db.q("""
+          select p.proname, pg_get_function_identity_arguments(p.oid) as args,
+                 pg_get_function_arguments(p.oid) as full_args
+            from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname='public' and p.proname in ('tastecard_v3_set_card_color', 'tastecard_v3_set_my_gathering_card_color')
+           order by 1
+        """))
+        sm = {x["proname"]: x for x in sigs2}
+        r.check("M10-13 [R-02] 함수 시그니처(정체성 인자) 불변 · 기본값 NULL 유지로 PostgREST 명명 인자 호환",
+                sm.get("tastecard_v3_set_card_color", {}).get("args") == "p_card_color text, p_expected_version integer"
+                and sm.get("tastecard_v3_set_card_color", {}).get("full_args") == "p_card_color text, p_expected_version integer DEFAULT NULL::integer"
+                and sm.get("tastecard_v3_set_my_gathering_card_color", {}).get("args") == "p_gathering uuid, p_card_color text, p_expected_version integer"
+                and sm.get("tastecard_v3_set_my_gathering_card_color", {}).get("full_args") == "p_gathering uuid, p_card_color text, p_expected_version integer DEFAULT NULL::integer",
+                sigs2)
 
         browser.close()
 
