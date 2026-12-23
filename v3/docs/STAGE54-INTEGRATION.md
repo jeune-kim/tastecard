@@ -111,3 +111,24 @@ python3 tests/e2e.py                             # 370/0
 # → migrations/v3.0/verify.sql §16: v3_tables=1 · excluded_risk_tables=0
 # → Dashboard → Database → Publications → supabase_realtime == [cards, follow_requests]
 ```
+
+## 8. 장기 대안 비교 — 원본 테이블 구독 대신 '최소 갱신 신호'(Private Broadcast)
+
+현재(조치 후)는 `follow_requests` 하나만 `postgres_changes` 로 구독하고(INSERT/UPDATE RLS 통과 · DELETE 는 id 뿐),
+나머지는 재조회(화면 이동·리로드·가시성 복귀)로 갱신합니다. 장기적으로 **원본 테이블 직접 구독을 없애고
+권한이 검증된 신호만 받는 구조**와 비교하면:
+
+| 구조 | 무엇을 구독하나 | 신호에 실리는 것 | 비용 | 장점 | 단점 / 남는 위험 |
+|---|---|---|---|---|---|
+| **A. 현재(Stage 5.4 조치)** — `follow_requests` postgres_changes + 재조회 | 테이블 변경 이벤트(INSERT/UPDATE) | `follow_requests` row(RLS: 당사자만) · DELETE 는 `id` 뿐 전 구독자 | ₩0 | 추가 DB 객체 0 · 변경 최소 · INSERT/UPDATE RLS 검증됨 | 테이블이 publication 에 남음 · DELETE 는 RLS 미적용(현재 id 뿐이라 경미) · 발행 안 된 테이블을 채널에 섞으면 무음 실패 |
+| **B. Private Broadcast 신호(권장 장기안)** — DB 트리거가 `realtime.send(...)` 로 **"바뀜" 신호만** 발행 · 채널 `user:<uid>` 비공개(RLS on `realtime.messages` 로 본인만 수신) | 테이블 이벤트가 아닌 **신호 메시지** | `{kind:'follow_request_changed'}` 만 — id·관계·카드 데이터 **0** (topic 의 수신자 id 는 본인 것) | ₩0 (Realtime Broadcast 무료 한도 내 · 메시지 적음) | DELETE 개념 없음 · **테이블을 publication 에 넣지 않음** · 수신자별 채널로 당사자만 수신 · 신호에 개인정보 없음 | 트리거 함수 + `realtime.messages` RLS 정책 → 스키마 마이그레이션·테스트 추가 · Supabase 기능·한도 실측 필요 · 그래도 수신 후 재조회는 필요 |
+| **C. Realtime 없이 재조회만**(polling 포함) | 없음 | — | ₩0 | 노출 0 · 가장 단순 | 폴링은 DB 부하·배터리(모바일) · 최대 stale(30~60초) · 탭 복귀(visibilitychange) 266ms · 화면 이동 743ms 로 이미 보완됨 |
+| **D. `follow_requests` 도 publication 제외**(A 의 변형) | 없음(v3 테이블 0) | — | ₩0 | v3 는 publication 완전 제거 | 요청 배지가 실시간으로 안 바뀜(재조회만) — 현재 위험 대비 이득 작음 |
+
+- **단기 선택: A** — `follow_requests` DELETE `old_record` 가 `id`(관계·식별자 없음)라 잔여 위험 낮고, INSERT/UPDATE 는 RLS 로 당사자만 받습니다.
+- **장기 선택: B** — 원본 테이블 구독을 완전히 없애고 "누가 언제 바뀌었다" 조차 싣지 않는 **신호 전용** 채널로 이전.
+  - 설계: `after insert or update on follow_requests` 트리거 → `realtime.send('{"kind":"follow_request_changed"}'::jsonb, 'signal', 'user:'||target_id, true)` (private=true)
+  - 권한: `realtime.messages` RLS `select` 정책 — `topic = 'user:'||auth.uid()` 인 세션만 수신(서버 강제). 익명·타인은 신호 자체를 못 받음.
+  - 앱: 채널 `user:<uid>` 구독 → 신호 수신 시 `invalidate()` → `requests.list` 재조회 (현재 `ServerAdapter.createRealtime` 와 같은 소비 경로 — 교체만 하면 됨).
+  - 규모: 마이그레이션 1개(트리거+함수+RLS 정책) + PGlite 테스트 + 실서버 구독 테스트 1회 · 비용 ₩0.
+- **하지 않는 것**: 개인정보가 실린 브로드캐스트(어떤 구조에서도 신호에 id·관계·민감필드 없음) · 유료 Realtime 플랜 전제 기능.
