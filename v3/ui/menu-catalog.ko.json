@@ -1,0 +1,1599 @@
+{
+  "schemaVersion": 3,
+  "docVersion": "v2.1",
+  "retrievedAt": "2026-12-24",
+  "dataNote": "카탈로그는 참고용 정적 데이터다 — 실제 식당 레시피·조리 환경을 보증하지 않는다.",
+  "styles": [
+    {
+      "id": "french",
+      "labelKo": "프렌치",
+      "aliases": [
+        "프렌치",
+        "프랑스 요리",
+        "french"
+      ]
+    },
+    {
+      "id": "japanese",
+      "labelKo": "일식",
+      "aliases": [
+        "일식",
+        "일본 요리",
+        "japanese"
+      ]
+    },
+    {
+      "id": "italian",
+      "labelKo": "이탈리안",
+      "aliases": [
+        "이탈리안",
+        "이태리 요리",
+        "italian"
+      ]
+    },
+    {
+      "id": "korean",
+      "labelKo": "한식",
+      "aliases": [
+        "한식",
+        "한국 요리",
+        "korean"
+      ]
+    },
+    {
+      "id": "spanish",
+      "labelKo": "스페인",
+      "aliases": [
+        "스페인",
+        "스페인 요리",
+        "spanish"
+      ]
+    },
+    {
+      "id": "chinese",
+      "labelKo": "중식",
+      "aliases": [
+        "중식",
+        "중국 요리",
+        "chinese"
+      ]
+    }
+  ],
+  "cookingRisk": {
+    "fry": {
+      "labelKo": "튀김",
+      "possible": [
+        {
+          "group": "wheat",
+          "reason": "possible_batter"
+        },
+        {
+          "group": "egg",
+          "reason": "possible_batter"
+        },
+        {
+          "group": "crustacean",
+          "reason": "shared_fryer"
+        }
+      ]
+    },
+    "grill": {
+      "labelKo": "구이",
+      "possible": [
+        {
+          "group": "crustacean",
+          "reason": "shared_prep"
+        },
+        {
+          "group": "fish",
+          "reason": "shared_prep"
+        }
+      ]
+    },
+    "steam": {
+      "labelKo": "찜",
+      "possible": [
+        {
+          "group": "crustacean",
+          "reason": "shared_prep"
+        }
+      ]
+    },
+    "raw": {
+      "labelKo": "생",
+      "possible": [
+        {
+          "group": "mollusk",
+          "reason": "shared_prep"
+        }
+      ]
+    },
+    "stirfry": {
+      "labelKo": "볶음",
+      "possible": [
+        {
+          "group": "soy",
+          "reason": "possible_seasoning"
+        },
+        {
+          "group": "wheat",
+          "reason": "possible_seasoning"
+        },
+        {
+          "group": "mollusk",
+          "reason": "possible_oyster_sauce"
+        }
+      ]
+    },
+    "marinate": {
+      "labelKo": "절임·무침",
+      "possible": [
+        {
+          "group": "fish",
+          "reason": "possible_jeotgal"
+        },
+        {
+          "group": "crustacean",
+          "reason": "possible_jeotgal"
+        },
+        {
+          "group": "sesame",
+          "reason": "possible_garnish"
+        }
+      ]
+    }
+  },
+  "menus": [
+    {
+      "id": "menu-french-course",
+      "name": "프렌치 코스",
+      "aliases": [
+        "프렌치 코스",
+        "french course"
+      ],
+      "styleIds": [
+        "french"
+      ],
+      "categoryIds": [
+        "meat",
+        "dairy_food"
+      ],
+      "cookingMethods": [
+        "grill",
+        "stirfry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "butter"
+        },
+        {
+          "termKey": "cream"
+        },
+        {
+          "termKey": "beef"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_seasoning"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-red",
+        "wine-white",
+        "champagne"
+      ]
+    },
+    {
+      "id": "menu-sashimi",
+      "name": "사시미",
+      "aliases": [
+        "회",
+        "사시미",
+        "sashimi"
+      ],
+      "styleIds": [
+        "japanese"
+      ],
+      "categoryIds": [
+        "seafood",
+        "fish_food"
+      ],
+      "cookingMethods": [
+        "raw"
+      ],
+      "tasteAttributes": [
+        "light",
+        "fresh"
+      ],
+      "contains": [
+        {
+          "termKey": "salmon"
+        },
+        {
+          "termKey": "tuna"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "crustacean",
+          "reason": "shared_prep"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "sake",
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-vongole",
+      "name": "봉골레",
+      "aliases": [
+        "봉골레 파스타",
+        "vongole"
+      ],
+      "styleIds": [
+        "italian"
+      ],
+      "categoryIds": [
+        "seafood",
+        "mollusk_food",
+        "grain"
+      ],
+      "cookingMethods": [
+        "stirfry",
+        "steam"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "clam"
+        },
+        {
+          "termKey": "noodle_wheat"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "fish",
+          "reason": "possible_anchovy"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-steak",
+      "name": "스테이크",
+      "aliases": [
+        "스테이크",
+        "steak"
+      ],
+      "styleIds": [
+        "french"
+      ],
+      "categoryIds": [
+        "meat"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "beef"
+        },
+        {
+          "termKey": "butter"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-red"
+      ]
+    },
+    {
+      "id": "menu-grilled-salmon",
+      "name": "연어구이",
+      "aliases": [
+        "연어구이",
+        "연어 구이",
+        "grilled salmon"
+      ],
+      "styleIds": [
+        "french",
+        "korean"
+      ],
+      "categoryIds": [
+        "seafood",
+        "fish_food"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "salmon"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "crustacean",
+          "reason": "shared_prep"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-chicken-salad",
+      "name": "치킨 샐러드",
+      "aliases": [
+        "치킨 샐러드",
+        "chicken salad"
+      ],
+      "styleIds": [
+        "italian"
+      ],
+      "categoryIds": [
+        "meat",
+        "vegetable"
+      ],
+      "cookingMethods": [
+        "raw"
+      ],
+      "tasteAttributes": [
+        "fresh",
+        "light"
+      ],
+      "contains": [
+        {
+          "termKey": "chicken"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "egg",
+          "reason": "possible_seasoning"
+        },
+        {
+          "group": "milk",
+          "reason": "possible_seasoning"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "wheat"
+        },
+        {
+          "group": "soy"
+        },
+        {
+          "group": "fish"
+        },
+        {
+          "group": "crustacean"
+        },
+        {
+          "group": "mollusk"
+        },
+        {
+          "group": "buckwheat"
+        },
+        {
+          "group": "sesame"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-rice-noodle",
+      "name": "쌀국수",
+      "aliases": [
+        "쌀국수",
+        "쌀 국수",
+        "rice noodle"
+      ],
+      "styleIds": [
+        "chinese"
+      ],
+      "categoryIds": [
+        "grain",
+        "meat"
+      ],
+      "cookingMethods": [
+        "steam"
+      ],
+      "tasteAttributes": [
+        "light"
+      ],
+      "contains": [
+        {
+          "termKey": "noodle_rice"
+        },
+        {
+          "termKey": "beef"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "fish",
+          "reason": "possible_anchovy"
+        },
+        {
+          "group": "soy",
+          "reason": "possible_seasoning"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "wheat"
+        },
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "milk"
+        },
+        {
+          "group": "egg"
+        },
+        {
+          "group": "crustacean"
+        },
+        {
+          "group": "mollusk"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "beer",
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-tempura",
+      "name": "튀김",
+      "aliases": [
+        "튀김",
+        "덴푸라",
+        "tempura"
+      ],
+      "styleIds": [
+        "japanese"
+      ],
+      "categoryIds": [
+        "seafood"
+      ],
+      "cookingMethods": [
+        "fry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "milk"
+        },
+        {
+          "group": "soy"
+        },
+        {
+          "group": "buckwheat"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "beer",
+        "sake"
+      ]
+    },
+    {
+      "id": "menu-unknown-noodle",
+      "name": "면 요리",
+      "aliases": [
+        "면 요리",
+        "noodle dish"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "grain"
+      ],
+      "cookingMethods": [],
+      "tasteAttributes": [],
+      "contains": [
+        {
+          "termKey": "noodle_unknown"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": []
+    },
+    {
+      "id": "menu-chef-special",
+      "name": "셰프 특선",
+      "aliases": [
+        "오늘의 요리",
+        "chef special"
+      ],
+      "styleIds": [],
+      "categoryIds": [],
+      "cookingMethods": [],
+      "tasteAttributes": [],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "insufficient",
+      "dataNote": "메뉴 구성이 수시로 바뀌어 대표 재료를 등재할 수 없음",
+      "drinkPairing": []
+    },
+    {
+      "id": "menu-pancake",
+      "name": "부침개",
+      "aliases": [
+        "부침개",
+        "전",
+        "pancake"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "grain"
+      ],
+      "cookingMethods": [
+        "fry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "pancake_mix"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-peanut-chicken",
+      "name": "땅콩 닭강정",
+      "aliases": [
+        "닭강정",
+        "땅콩 닭강정"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "meat"
+      ],
+      "cookingMethods": [
+        "fry"
+      ],
+      "tasteAttributes": [
+        "sweet",
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "peanut"
+        },
+        {
+          "termKey": "chicken"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "beer"
+      ]
+    },
+    {
+      "id": "menu-shrimp-tempura",
+      "name": "새우튀김",
+      "aliases": [
+        "새우튀김",
+        "새우 튀김"
+      ],
+      "styleIds": [
+        "japanese"
+      ],
+      "categoryIds": [
+        "seafood",
+        "crustacean_food"
+      ],
+      "cookingMethods": [
+        "fry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "shrimp"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "beer"
+      ]
+    },
+    {
+      "id": "menu-tofu-salad",
+      "name": "두부 샐러드",
+      "aliases": [
+        "두부 샐러드",
+        "tofu salad"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "legume_food",
+        "vegetable"
+      ],
+      "cookingMethods": [
+        "raw"
+      ],
+      "tasteAttributes": [
+        "light"
+      ],
+      "contains": [
+        {
+          "termKey": "tofu"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "sesame",
+          "reason": "possible_garnish"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "wheat"
+        },
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "milk"
+        },
+        {
+          "group": "egg"
+        },
+        {
+          "group": "fish"
+        },
+        {
+          "group": "crustacean"
+        },
+        {
+          "group": "mollusk"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-butter-pasta",
+      "name": "버터 파스타",
+      "aliases": [
+        "버터 파스타",
+        "butter pasta"
+      ],
+      "styleIds": [
+        "italian"
+      ],
+      "categoryIds": [
+        "grain",
+        "dairy_food"
+      ],
+      "cookingMethods": [
+        "stirfry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "noodle_wheat"
+        },
+        {
+          "termKey": "butter"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-mushroom-risotto",
+      "name": "버섯 리조또",
+      "aliases": [
+        "리조또",
+        "risotto"
+      ],
+      "styleIds": [
+        "italian"
+      ],
+      "categoryIds": [
+        "grain",
+        "dairy_food"
+      ],
+      "cookingMethods": [
+        "stirfry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "rice"
+        },
+        {
+          "termKey": "butter"
+        },
+        {
+          "termKey": "hard_cheese"
+        },
+        {
+          "termKey": "broth_unknown"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-grilled-mackerel",
+      "name": "고등어 구이",
+      "aliases": [
+        "고등어구이",
+        "고등어 구이"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "seafood",
+        "fish_food"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "mackerel"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "wheat"
+        },
+        {
+          "group": "milk"
+        },
+        {
+          "group": "egg"
+        },
+        {
+          "group": "soy"
+        },
+        {
+          "group": "crustacean"
+        },
+        {
+          "group": "mollusk"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-oyster-plate",
+      "name": "생굴",
+      "aliases": [
+        "생굴",
+        "굴 요리"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "seafood",
+        "mollusk_food"
+      ],
+      "cookingMethods": [
+        "raw"
+      ],
+      "tasteAttributes": [
+        "fresh"
+      ],
+      "contains": [
+        {
+          "termKey": "oyster"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-abalone-butter",
+      "name": "전복 버터구이",
+      "aliases": [
+        "전복 버터구이",
+        "전복구이"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "seafood",
+        "mollusk_food"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "abalone"
+        },
+        {
+          "termKey": "butter"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "sake"
+      ]
+    },
+    {
+      "id": "menu-veggie-stirfry",
+      "name": "채소 볶음",
+      "aliases": [
+        "채소 볶음",
+        "야채 볶음"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "vegetable"
+      ],
+      "cookingMethods": [
+        "stirfry"
+      ],
+      "tasteAttributes": [
+        "light"
+      ],
+      "contains": [
+        {
+          "termKey": "onion"
+        },
+        {
+          "termKey": "garlic"
+        },
+        {
+          "termKey": "mushroom"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-corn-cheese",
+      "name": "콘 치즈",
+      "aliases": [
+        "콘 치즈",
+        "corn cheese"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "dairy_food",
+        "snack"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "sweet"
+      ],
+      "contains": [
+        {
+          "termKey": "cheese"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "beer"
+      ]
+    },
+    {
+      "id": "menu-gelatin-dessert",
+      "name": "젤리 디저트",
+      "aliases": [
+        "젤리 디저트",
+        "젤리"
+      ],
+      "styleIds": [
+        "french"
+      ],
+      "categoryIds": [
+        "snack"
+      ],
+      "cookingMethods": [
+        "raw"
+      ],
+      "tasteAttributes": [
+        "sweet"
+      ],
+      "contains": [
+        {
+          "termKey": "gelatin"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "champagne"
+      ]
+    },
+    {
+      "id": "menu-honey-yogurt",
+      "name": "꿀 요거트",
+      "aliases": [
+        "꿀 요거트",
+        "허니 요거트"
+      ],
+      "styleIds": [
+        "french"
+      ],
+      "categoryIds": [
+        "dairy_food",
+        "snack"
+      ],
+      "cookingMethods": [
+        "raw"
+      ],
+      "tasteAttributes": [
+        "sweet"
+      ],
+      "contains": [
+        {
+          "termKey": "honey"
+        },
+        {
+          "termKey": "yogurt"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": []
+    },
+    {
+      "id": "menu-grilled-veg",
+      "name": "구운 채소",
+      "aliases": [
+        "구운 채소",
+        "그릴드 비건",
+        "구운 야채"
+      ],
+      "styleIds": [
+        "italian"
+      ],
+      "categoryIds": [
+        "vegetable"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "light"
+      ],
+      "contains": [
+        {
+          "termKey": "onion"
+        },
+        {
+          "termKey": "cucumber"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-white"
+      ]
+    },
+    {
+      "id": "menu-chicken-broth",
+      "name": "닭곰탕",
+      "aliases": [
+        "닭곰탕",
+        "닭곰탕"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "meat",
+        "soup"
+      ],
+      "cookingMethods": [
+        "steam"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "chicken"
+        },
+        {
+          "termKey": "broth_unknown"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju"
+      ]
+    },
+    {
+      "id": "menu-fried-rice",
+      "name": "볶음밥",
+      "aliases": [
+        "볶음밥",
+        "fried rice"
+      ],
+      "styleIds": [
+        "chinese",
+        "korean"
+      ],
+      "categoryIds": [
+        "grain"
+      ],
+      "cookingMethods": [
+        "stirfry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "rice"
+        },
+        {
+          "termKey": "egg"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "beer"
+      ]
+    },
+    {
+      "id": "menu-pork-belly",
+      "name": "삼겹살",
+      "aliases": [
+        "삼겹살",
+        "pork belly"
+      ],
+      "styleIds": [
+        "korean"
+      ],
+      "categoryIds": [
+        "meat"
+      ],
+      "cookingMethods": [
+        "grill"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "pork"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "soju",
+        "beer"
+      ]
+    },
+    {
+      "id": "menu-tomato-pasta",
+      "name": "토마토 파스타",
+      "aliases": [
+        "토마토 파스타",
+        "tomato pasta"
+      ],
+      "styleIds": [
+        "italian"
+      ],
+      "categoryIds": [
+        "grain",
+        "vegetable"
+      ],
+      "cookingMethods": [
+        "stirfry"
+      ],
+      "tasteAttributes": [
+        "savory"
+      ],
+      "contains": [
+        {
+          "termKey": "tomato"
+        },
+        {
+          "termKey": "noodle_wheat"
+        }
+      ],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
+      "drinkPairing": [
+        "wine-red"
+      ]
+    }
+  ],
+  "drinks": [
+    {
+      "id": "wine-red",
+      "name": "레드 와인",
+      "kind": "alcohol",
+      "styleIds": [
+        "french",
+        "italian",
+        "spanish"
+      ],
+      "contains": [],
+      "mayContain": [
+        {
+          "group": "sulfite",
+          "reason": "possible_preservative"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "wine-white",
+      "name": "화이트 와인",
+      "kind": "alcohol",
+      "styleIds": [
+        "french",
+        "italian",
+        "japanese"
+      ],
+      "contains": [],
+      "mayContain": [
+        {
+          "group": "sulfite",
+          "reason": "possible_preservative"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "champagne",
+      "name": "샴페인",
+      "kind": "alcohol",
+      "styleIds": [
+        "french"
+      ],
+      "contains": [],
+      "mayContain": [
+        {
+          "group": "sulfite",
+          "reason": "possible_preservative"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "beer",
+      "name": "맥주",
+      "kind": "alcohol",
+      "styleIds": [
+        "korean",
+        "italian",
+        "spanish"
+      ],
+      "contains": [
+        {
+          "group": "gluten"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_grain"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "zero-beer",
+      "name": "무알코올 맥주",
+      "kind": "no_alcohol",
+      "styleIds": [
+        "korean"
+      ],
+      "contains": [
+        {
+          "group": "gluten"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_grain"
+        }
+      ],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "sake",
+      "name": "사케",
+      "kind": "alcohol",
+      "styleIds": [
+        "japanese"
+      ],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "soju",
+      "name": "소주",
+      "kind": "alcohol",
+      "styleIds": [
+        "korean"
+      ],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "highball",
+      "name": "하이볼",
+      "kind": "alcohol",
+      "styleIds": [
+        "japanese"
+      ],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial"
+    },
+    {
+      "id": "cocktail",
+      "name": "칵테일",
+      "kind": "alcohol",
+      "styleIds": [],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "insufficient"
+    },
+    {
+      "id": "sparkling-water",
+      "name": "탄산수",
+      "kind": "no_alcohol",
+      "styleIds": [],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "crustacean"
+        },
+        {
+          "group": "mollusk"
+        },
+        {
+          "group": "fish"
+        },
+        {
+          "group": "wheat"
+        },
+        {
+          "group": "milk"
+        },
+        {
+          "group": "egg"
+        },
+        {
+          "group": "soy"
+        },
+        {
+          "group": "buckwheat"
+        },
+        {
+          "group": "peach"
+        },
+        {
+          "group": "tomato"
+        },
+        {
+          "group": "pork"
+        },
+        {
+          "group": "chicken"
+        },
+        {
+          "group": "beef"
+        },
+        {
+          "group": "sesame"
+        },
+        {
+          "group": "sulfite"
+        },
+        {
+          "group": "celery"
+        },
+        {
+          "group": "mustard"
+        },
+        {
+          "group": "lupin"
+        }
+      ],
+      "dataCompleteness": "verified"
+    },
+    {
+      "id": "tea",
+      "name": "차",
+      "kind": "no_alcohol",
+      "styleIds": [],
+      "contains": [],
+      "mayContain": [],
+      "possibleIngredients": [],
+      "confirmedAbsent": [
+        {
+          "group": "peanut"
+        },
+        {
+          "group": "treenut"
+        },
+        {
+          "group": "crustacean"
+        },
+        {
+          "group": "mollusk"
+        },
+        {
+          "group": "fish"
+        },
+        {
+          "group": "wheat"
+        },
+        {
+          "group": "milk"
+        },
+        {
+          "group": "egg"
+        },
+        {
+          "group": "soy"
+        },
+        {
+          "group": "buckwheat"
+        },
+        {
+          "group": "peach"
+        },
+        {
+          "group": "tomato"
+        },
+        {
+          "group": "pork"
+        },
+        {
+          "group": "chicken"
+        },
+        {
+          "group": "beef"
+        },
+        {
+          "group": "sesame"
+        },
+        {
+          "group": "sulfite"
+        },
+        {
+          "group": "celery"
+        },
+        {
+          "group": "mustard"
+        },
+        {
+          "group": "lupin"
+        }
+      ],
+      "dataCompleteness": "verified"
+    }
+  ]
+}

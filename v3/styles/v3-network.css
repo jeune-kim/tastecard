@@ -373,3 +373,60 @@ dialog p { margin: 0 0 12px; }
   #root { padding: 6px 14px 40px; }
   .brand { font-size: 24px; }
 }
+
+
+/* ============================================================
+   Menu Guide v2.1 (v3/ui/menu-guide-view.js) — 토큰 변수만 사용(하드코딩 색 0)
+   ============================================================ */
+.mg-root { padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+.mg-banner { position: sticky; top: 8px; z-index: 20; font-size: 14px; }
+.mg-banner p { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.mg-banner .mg-banner-standard { font-weight: 600; }
+.mg-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.mg-badge {
+  display: inline-block; border-radius: 999px; padding: 4px 10px; font-size: 13px; font-weight: 600;
+  border: 1px solid var(--warn-border); color: var(--ink); background: var(--paper);
+}
+.mg-badge.mg-badge-allergy { background: var(--allergy-bg); color: var(--allergy-ink); border-color: var(--allergy-bg); }
+.mg-summary { font-size: 14px; font-weight: 700; margin: 10px 0 4px; overflow-wrap: anywhere; }
+.mg-section h2.mg-sec-h { margin: 0; font-size: 15px; }
+.mg-acc {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  text-align: left; min-height: 44px; margin: 0; background: transparent; border: 1px solid var(--line);
+  border-radius: 10px; padding: 10px 12px; font-weight: 700;
+}
+.mg-acc[aria-expanded="true"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.mg-sec-title { flex: 1 1 auto; }
+.mg-sec-hint { font-size: 12px; font-weight: 500; color: var(--sub); text-align: right; }
+.mg-sec-body { padding-top: 10px; }
+.mg-item { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 4px 0; font-size: 14px; }
+.mg-item-count { font-size: 13px; font-weight: 600; }
+.mg-item-note { color: var(--sub); font-size: 12px; }
+.mg-check-item, .mg-res-item { font-size: 14px; margin: 4px 0; overflow-wrap: anywhere; }
+.mg-empty-msg { font-size: 14px; font-weight: 600; margin: 6px 0; }
+.mg-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.mg-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0; background: var(--bg); min-width: 0; }
+.mg-card h3 { margin: 0 0 6px; font-size: 16px; }
+.mg-card ul { margin: 4px 0 6px; padding-left: 18px; font-size: 13px; }
+.mg-card .mg-badge { margin-top: 4px; }
+.mg-bottom-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: var(--bg); border-top: 1px solid var(--line);
+  display: flex; justify-content: center;
+}
+.mg-bottom-bar button { width: 100%; max-width: 688px; margin: 0; min-height: 48px; }
+.mg-preview-dialog { max-width: min(94vw, 480px); width: 480px; }
+.mg-preview-warn { font-size: 13px; padding: 10px 12px; margin: 0 0 8px; }
+.mg-preview-warn p { margin: 4px 0; }
+.mg-single-notice { font-weight: 700; }
+.mg-preview-text {
+  white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 system-ui, -apple-system, sans-serif;
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px; max-height: 42vh; overflow: auto; margin: 8px 0;
+}
+.mg-msg { font-size: 13px; font-weight: 600; min-height: 1.2em; margin: 6px 0; }
+.mg-error { border-left: 4px solid var(--warn-border); }
+@media (min-width: 720px) {
+  .mg-grid { grid-template-columns: 1fr 1fr; }
+}
