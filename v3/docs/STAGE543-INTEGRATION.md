@@ -164,7 +164,7 @@
 | adapter · storage OTP · host bridge · realtime adapter | 58 · 23 · 25 · **11** (모두 0) |
 | **소계** | **1,832/0** |
 | PostgreSQL 동시성 v2.4 27 · v3 55 · 4B.3 40 · 5.4.2 19 · **5.4.3 9(신규)** | **150/0** |
-| GitHub Actions CI | **success** (feat/v3.0 푸시 후 확인) |
+| GitHub Actions CI | **success** — run `51488907056` (`feat/v3.0` `6a77201`) |
 | 실서버 verify §0~§21 | 전부 기대값 (§21: session_live 전부 true · v3_policies_with_session 12 · v24_member_policies_with_session 2 · notes_owner_only_delete true · notes_followee_fk_count 0 · roster_has_handle true · realtime_publication_tables 0) |
 
 ## 10. 삭제 계정 UID 보존·가명처리 검토안 (항목 10, 스키마 변경 없음)
