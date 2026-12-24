@@ -743,6 +743,11 @@ begin
   if v_user.is_anonymous then
     raise exception '계정 연결(이메일 인증)이 필요합니다.' using errcode = '42501', hint = 'identity_required';
   end if;
+  -- Stage 5.4.3: 로그아웃(세션 삭제) 뒤 남은 access JWT 로는 삭제할 수 없습니다.
+  --   (계정이 이미 삭제된 멱등 재시도는 위 '행 없음 → alreadyDeleted' 분기에서 먼저 답합니다.)
+  if not public.tastecard_v3_session_alive() then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.' using errcode = '28000', hint = 'session_expired';
+  end if;
 
   -- Archive 생성(동의 읽기·스냅샷 쓰기)과 직렬화 — 삭제 뒤 만들어지는 스냅샷을 막습니다.
   perform public.tastecard_v3_lock_archive_subject(v_uid);
@@ -819,7 +824,10 @@ begin
   -- ④ v3 데이터
   delete from public.contact_group_members where owner_id = v_uid or followee_id = v_uid;
   delete from public.contact_groups where owner_id = v_uid;
-  delete from public.personal_notes where owner_id = v_uid or followee_id = v_uid;
+  -- Stage 5.4.3(PO 승인): 개인 메모는 **내가 쓴 메모(owner_id = v_uid)만** 삭제합니다.
+  --   타인(A)이 나(H)에게 쓴 비공개 개인 메모(A→H)는 타인의 소유 기록이므로 보존합니다
+  --   (personal_notes.followee_id 의 auth.users FK CASCADE 를 뻔 뒤계만 남은 행 — §2-7).
+  delete from public.personal_notes where owner_id = v_uid;
   delete from public.blocks where blocker_id = v_uid or blocked_id = v_uid;
   delete from public.follow_requests where requester_id = v_uid or target_id = v_uid; -- intros CASCADE
   delete from public.follows where follower_id = v_uid or followee_id = v_uid;       -- permissions CASCADE
@@ -866,7 +874,7 @@ begin
 end;
 $$;
 
--- 원래 정의 복원: public.tastecard_v3_unfollow(uuid)
+
 create or replace function public.tastecard_v3_unfollow(p_target uuid)
 returns jsonb
 language plpgsql

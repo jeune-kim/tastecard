@@ -103,6 +103,10 @@ def main():
         draft_res = page.evaluate("(s) => window.TC.exec(s)", draft_sql)
         r.check("Stage 4B.3 초안 SQL 이 v3 스키마 위에 오류 없이 적용된다", draft_res.get("ok") is True,
                 json.dumps(draft_res.get("error"), ensure_ascii=False)[:400])
+        s543 = page.evaluate("async (p) => await (await fetch(p)).text()", "/migrations/v3.0/stage543_final_security.sql")
+        s543_res = page.evaluate("(s) => window.TC.exec(s)", s543)
+        r.check("Stage 5.4.3 최종 보안 마이그레이션 적용", s543_res.get("ok") is True,
+                json.dumps(s543_res.get("error"), ensure_ascii=False)[:400])
         row = db.one("select value from public.v3_settings where key = 'schema_version'")
         r.check("schema_version = 3.0-stage3", (row or {}).get("value") == "3.0-stage3", row)
 

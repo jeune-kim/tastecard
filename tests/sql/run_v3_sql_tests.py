@@ -152,6 +152,14 @@ def main():
         draft_res = page.evaluate("(s) => window.TC.exec(s)", draft_sql)
         r.check("Stage 4B.3 초안 SQL 이 v3 스키마 위에 오류 없이 적용된다", draft_res.get("ok") is True,
                 json.dumps(draft_res.get("error"), ensure_ascii=False)[:400])
+        # Stage 5.4.3 — 실환경 순서(초안 → 542 → 543)와 같게 최종 보안 마이그레이션을 적용합니다(재적용 멱등).
+        s543 = page.evaluate("async (p) => await (await fetch(p)).text()", "/migrations/v3.0/stage543_final_security.sql")
+        s543_res = page.evaluate("(s) => window.TC.exec(s)", s543)
+        r.check("Stage 5.4.3 최종 보안 마이그레이션이 v3 스키마 위에 오류 없이 적용된다", s543_res.get("ok") is True,
+                json.dumps(s543_res.get("error"), ensure_ascii=False)[:400])
+        s543_again = page.evaluate("(s) => window.TC.exec(s)", s543)
+        r.check("Stage 5.4.3 마이그레이션 재적용(멱등)", s543_again.get("ok") is True,
+                json.dumps(s543_again.get("error"), ensure_ascii=False)[:400])
         sv0 = db.q("select version, count(*)::int as n from public.tastecard_schema_versions group by version")
         vmap0 = {x["version"]: x["n"] for x in (sv0.get("rows") or [])}
         r.check("tastecard_schema_versions 에 3.0 행이 1개 기록된다(재실행에도 중복 없음)",

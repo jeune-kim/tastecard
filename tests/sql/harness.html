@@ -48,6 +48,31 @@ async function makeDb() {
     create or replace function auth.role() returns text language sql stable as $$
       select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'role', 'anon')
     $$;
+    -- Stage 5.4.3: Supabase auth.jwt() 의 최소 거울. 실제 GoTrue JWT 처럼 session_id claim 을 넣습니다
+    --   (claims 에 session_id 가 이미 있으면 그대로 둔다 — session_id 누락 케이스 검증용).
+    --   session_id 는 uid 로 결정적으로 만듭니다(세션 id = 사용자 uid). 로그아웃은 그 행을 지우면 됩니다.
+    create or replace function auth.jwt() returns jsonb language sql stable as $$
+      select case
+        when coalesce(current_setting('request.jwt.claims', true), '') = '' then '{}'::jsonb
+        when (current_setting('request.jwt.claims', true)::jsonb) ? 'session_id' then current_setting('request.jwt.claims', true)::jsonb
+        when (current_setting('request.jwt.claims', true)::jsonb ->> 'sub') is null then current_setting('request.jwt.claims', true)::jsonb
+        else current_setting('request.jwt.claims', true)::jsonb
+             || jsonb_build_object('session_id', current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+      end
+    $$;
+    -- Stage 5.4.3: auth.users 에 사용자가 생기면 그 사용자의 결정적 세션 행을 하나 만듭니다
+    --   (실제 GoTrue 로그인 = auth.sessions 행 존재). 로그아웃은 이 행을 지우면 됩니다.
+    create or replace function auth.tc_test_session_sync() returns trigger language plpgsql as $$
+    begin
+      insert into auth.sessions (id, user_id)
+      values (new.id, new.id)
+      on conflict (id) do nothing;
+      return new;
+    end;
+    $$;
+    drop trigger if exists tc_test_session_sync_trg on auth.users;
+    create trigger tc_test_session_sync_trg after insert on auth.users
+      for each row execute function auth.tc_test_session_sync();
     do $$ begin
       if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin noinherit; end if;
       if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin noinherit; end if;

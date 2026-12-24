@@ -106,9 +106,12 @@ begin
       raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
         using errcode = '28000', hint = 'session_expired';
     end if;
-    return v_uid;
+  elsif not exists (select 1 from auth.users u where u.id = v_uid for share) then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
   end if;
-  if not exists (select 1 from auth.users u where u.id = v_uid for share) then
+  -- Stage 5.4.3: 로그아웃(세션 삭제) 뒤 exp 전까지 남은 access JWT 를 거부합니다.
+  if not public.tastecard_v3_session_alive() then
     raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
       using errcode = '28000', hint = 'session_expired';
   end if;
@@ -151,9 +154,48 @@ begin
     raise exception '계정 연결(이메일 인증)이 필요합니다.'
       using errcode = '42501', hint = 'identity_required';
   end if;
+  -- Stage 5.4.3: 로그아웃(세션 삭제) 뒤 exp 전까지 남은 access JWT 를 거부합니다.
+  if not public.tastecard_v3_session_alive() then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
+  end if;
   return v_uid;
 end;
 $$;
+
+-- ------------------------------------------------------------
+-- 1-1b. Stage 5.4.3 — 세션 생존 확인 (로그아웃·세션 종료 뒤 기존 access JWT 차단의 단일 출처)
+--   · "지금 이 JWT 의 세션이 아직 살아 있는가" — auth.sessions 행 존재 여부.
+--   · GoTrue 는 로그아웃(scope=local 은 그 세션, global 은 전 세션)에서 auth.sessions 행을 지웁니다.
+--     세션 존재 여부
+--       · 익명(anonymous) 세션도 auth.sessions 행이 있어 true (정식 참여 흐름·v2.4 호환 유지)
+--       · 계정 삭제 RPC 는 auth.sessions 행을 지운 뒤 auth.users 를 지움 → false
+--       · 남의 세션 존재 여부는 알려주지 않습니다(auth.uid() 본인 것만 확인)
+--   · security definer · STABLE — SELECT 만 하므로 PostgREST 읽기 전용 트랜잭션에서도 안전합니다.
+--   · RLS 정책에서 (select public.tastecard_v3_session_alive()) 로 쓰면 문장당 1회만 평가됩니다.
+--   · realtime.messages RLS(§11d-1)도 이 함수를 씁니다.
+-- ------------------------------------------------------------
+create or replace function public.tastecard_v3_session_alive()
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null then
+    return false;
+  end if;
+  return exists (
+    select 1 from auth.sessions s
+     where s.id::text = coalesce(auth.jwt() ->> 'session_id', '')
+       and s.user_id = auth.uid()
+  );
+end;
+$$;
+
+revoke all on function public.tastecard_v3_session_alive() from public, anon;
+grant execute on function public.tastecard_v3_session_alive() to authenticated;
 
 -- ------------------------------------------------------------
 -- 1-2. 문자열·배열 정제 (v2.4 와 같은 규칙, v3 접두)
@@ -760,13 +802,20 @@ create table if not exists public.follow_request_intros (
 );
 
 -- 2-7. personal_notes — 내가 쓴 개인 메모(소유자만).
+--   Stage 5.4.3(PO 승인): **타인이 작성한 비공개 개인 메모는 계정 삭제 뒤에도 보존**합니다.
+--     · owner_id(H) 외에 followee_id(H) 에도 auth.users FK CASCADE 가 걸려 있으면
+--       H 의 auth.users 행 삭제가 타인(A→H)이 쓴 메모까지 지워 버리므로 followee_id FK 를 뺍니다.
+--     · owner_id FK(CASCADE)는 유지 — H 가 쓴 메모(owner_id=H)는 H 삭제와 함께 사라집니다.
+--     · followee_id 에 남는 H 의 uid 는 무작위 UUID 일 뿐(이메일·핸들·이름 등 식별 정보 없음).
 create table if not exists public.personal_notes (
   owner_id uuid not null references auth.users(id) on delete cascade,
-  followee_id uuid not null references auth.users(id) on delete cascade,
+  followee_id uuid not null,
   note text not null default '' check (char_length(note) <= 1000),
   updated_at timestamptz not null default now(),
   primary key (owner_id, followee_id)
 );
+-- 이미 FK 가 걸린 DB(Stage 5.4.2 이하)에서는 뗍니다(재실행 멱등).
+alter table public.personal_notes drop constraint if exists personal_notes_followee_id_fkey;
 
 -- 2-8·2-9. 그룹(소유자만).
 create table if not exists public.contact_groups (
@@ -1618,6 +1667,11 @@ begin
   if v_user.is_anonymous then
     raise exception '계정 연결(이메일 인증)이 필요합니다.' using errcode = '42501', hint = 'identity_required';
   end if;
+  -- Stage 5.4.3: 로그아웃(세션 삭제) 뒤 남은 access JWT 로는 삭제할 수 없습니다.
+  --   (계정이 이미 삭제된 멱등 재시도는 위 '행 없음 → alreadyDeleted' 분기에서 먼저 답합니다.)
+  if not public.tastecard_v3_session_alive() then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.' using errcode = '28000', hint = 'session_expired';
+  end if;
 
   -- Archive 생성(동의 읽기·스냅샷 쓰기)과 직렬화 — 삭제 뒤 만들어지는 스냅샷을 막습니다.
   perform public.tastecard_v3_lock_archive_subject(v_uid);
@@ -1694,7 +1748,10 @@ begin
   -- ④ v3 데이터
   delete from public.contact_group_members where owner_id = v_uid or followee_id = v_uid;
   delete from public.contact_groups where owner_id = v_uid;
-  delete from public.personal_notes where owner_id = v_uid or followee_id = v_uid;
+  -- Stage 5.4.3(PO 승인): 개인 메모는 **내가 쓴 메모(owner_id = v_uid)만** 삭제합니다.
+  --   타인(A)이 나(H)에게 쓴 비공개 개인 메모(A→H)는 타인의 소유 기록이므로 보존합니다
+  --   (personal_notes.followee_id 의 auth.users FK CASCADE 를 뻔 뒤계만 남은 행 — §2-7).
+  delete from public.personal_notes where owner_id = v_uid;
   delete from public.blocks where blocker_id = v_uid or blocked_id = v_uid;
   delete from public.follow_requests where requester_id = v_uid or target_id = v_uid; -- intros CASCADE
   delete from public.follows where follower_id = v_uid or followee_id = v_uid;       -- permissions CASCADE
@@ -4312,15 +4369,21 @@ alter table public.archive_consents       enable row level security;
 alter table public.archive_entries        enable row level security;
 
 -- profile_cards: 본인 또는 내가 팔로우하는 사람(취향 카드는 팔로워에게 공개)
+-- Stage 5.4.3: 모든 v3 SELECT 정책에 (select public.tastecard_v3_session_alive()) 를 둡니다.
+--   → 로그아웃(세션 삭제) 뒤 exp 전까지 남은 access JWT 의 직접 REST SELECT 도 0행.
+--   → 문장당 1회 평가(auth.sessions PK 조회) · 익명 세션은 auth.sessions 행이 있어 통과.
 drop policy if exists profile_cards_select on public.profile_cards;
 create policy profile_cards_select on public.profile_cards
   for select to authenticated
   using (
-    user_id = auth.uid()
-    or exists (
-      select 1 from public.follows f
-       where f.follower_id = auth.uid() and f.followee_id = profile_cards.user_id
-         and not public.tastecard_v3_blocked(auth.uid(), profile_cards.user_id)
+    (select public.tastecard_v3_session_alive())
+    and (
+      user_id = auth.uid()
+      or exists (
+        select 1 from public.follows f
+         where f.follower_id = auth.uid() and f.followee_id = profile_cards.user_id
+           and not public.tastecard_v3_blocked(auth.uid(), profile_cards.user_id)
+      )
     )
   );
 
@@ -4328,28 +4391,29 @@ create policy profile_cards_select on public.profile_cards
 drop policy if exists profile_sensitive_select on public.profile_sensitive;
 create policy profile_sensitive_select on public.profile_sensitive
   for select to authenticated
-  using (user_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and user_id = auth.uid());
 
 drop policy if exists follows_select on public.follows;
 create policy follows_select on public.follows
   for select to authenticated
-  using (follower_id = auth.uid() or followee_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (follower_id = auth.uid() or followee_id = auth.uid()));
 
 drop policy if exists follow_permissions_select on public.follow_permissions;
 create policy follow_permissions_select on public.follow_permissions
   for select to authenticated
-  using (follower_id = auth.uid() or followee_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (follower_id = auth.uid() or followee_id = auth.uid()));
 
 drop policy if exists follow_requests_select on public.follow_requests;
 create policy follow_requests_select on public.follow_requests
   for select to authenticated
-  using (requester_id = auth.uid() or target_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (requester_id = auth.uid() or target_id = auth.uid()));
 
 drop policy if exists follow_request_intros_select on public.follow_request_intros;
 create policy follow_request_intros_select on public.follow_request_intros
   for select to authenticated
   using (
-    exists (
+    (select public.tastecard_v3_session_alive())
+    and exists (
       select 1 from public.follow_requests r
        where r.id = follow_request_intros.request_id
          and (r.requester_id = auth.uid() or r.target_id = auth.uid())
@@ -4359,33 +4423,57 @@ create policy follow_request_intros_select on public.follow_request_intros
 drop policy if exists personal_notes_select on public.personal_notes;
 create policy personal_notes_select on public.personal_notes
   for select to authenticated
-  using (owner_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (owner_id = auth.uid()));
 
 drop policy if exists contact_groups_select on public.contact_groups;
 create policy contact_groups_select on public.contact_groups
   for select to authenticated
-  using (owner_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (owner_id = auth.uid()));
 
 drop policy if exists contact_group_members_select on public.contact_group_members;
 create policy contact_group_members_select on public.contact_group_members
   for select to authenticated
-  using (owner_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (owner_id = auth.uid()));
 
 drop policy if exists blocks_select on public.blocks;
 create policy blocks_select on public.blocks
   for select to authenticated
-  using (blocker_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (blocker_id = auth.uid()));
 
 -- Archive: **소유자만** 열람. 상대(명함 주인)도 내 Archive 를 볼 수 없습니다.
 drop policy if exists archive_entries_select on public.archive_entries;
 create policy archive_entries_select on public.archive_entries
   for select to authenticated
-  using (owner_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (owner_id = auth.uid()));
 
 drop policy if exists archive_consents_select on public.archive_consents;
 create policy archive_consents_select on public.archive_consents
   for select to authenticated
-  using (user_id = auth.uid());
+  using ((select public.tastecard_v3_session_alive()) and (user_id = auth.uid()));
+
+-- Stage 5.4.3 — v2.4 테이블 정책 2개에도 세션 생존 확인을 더합니다.
+--   (cards·card_contact·card_allergy·gathering_bans·gathering_invites 는 HELPER(§11d-2 · tastecard_is_host)
+--    가 세션을 확인하므로 따로 쓰지 않습니다. cards_view 는 security_invoker 라 cards 정책을 탑니다.)
+do $$
+begin
+  if exists (select 1 from pg_policies where schemaname='public' and tablename='gatherings' and policyname='members can read their gatherings') then
+    execute $p$alter policy "members can read their gatherings" on public.gatherings
+      using (
+        (select public.tastecard_v3_session_alive())
+        and exists (
+          select 1 from public.gathering_members m
+           where m.gathering_id = gatherings.id and m.user_id = auth.uid()
+        )
+      )$p$;
+  end if;
+  if exists (select 1 from pg_policies where schemaname='public' and tablename='gathering_members' and policyname='members and hosts can read membership') then
+    execute $p$alter policy "members and hosts can read membership" on public.gathering_members
+      using (
+        (select public.tastecard_v3_session_alive())
+        and (user_id = auth.uid() or public.tastecard_is_host(gathering_members.gathering_id))
+      )$p$;
+  end if;
+end $$;
 
 -- network_events·account_recovery_codes·recovery_tickets·v3_settings: 정책 없음 = 아무도 못 읽음
 --   (service_role·SECURITY DEFINER 만 접근)
@@ -4886,7 +4974,12 @@ revoke all on function public.tastecard_v3_archive_block_guard() from public, an
 --      · Stage 5.4 에서 위험 5개 테이블을 publication 에서 제외하고 follow_requests 1개만 남겼으나,
 --        Stage 5.4.1(PO 승인)에서 **원본 테이블 직접 구독을 완전히 없앱니다** — v3 테이블은
 --        supabase_realtime publication 에 넣지 않습니다(v_keep 없음 · 기존 프로젝트는 제거).
---        · cards 는 v2.4 기존 발행(v2.4 모임방 실시간)이라 이 스키마가 바꾸지 않습니다.
+--        · cards 는 v2.4 기존 발행(v2.4 모임방 실시간)이었으나, Stage 5.4.3(PO 승인)에서 **v3 프로젝트의
+--          supabase_realtime publication 에서도 제거**합니다(publication 0개).
+--          · 이유: postgres_changes DELETE 는 RLS 필터 없이 인증된 모든 구독자에게 카드 {id} 를 보냅니다.
+--          · 영향: v3 앱은 postgres_changes 를 쓰지 않으므로(§11d-1 Private Broadcast) 영향 0.
+--            같은 DB 를 v2.4 앱으로도 쓰는 경우 v2.4 모임방 카드 실시간 갱신만 멈춥니다
+--            (카드 저장·조회 등 v2.4 기능은 그대로). 복원은 아래 rollback draft 참조.
 --      · v3 앱의 실시간 용도는 "follow_requests 가 바뀌었다"는 신호 하나뿐입니다.
 --        → follow_requests AFTER INSERT/UPDATE/DELETE 트리거가 realtime.send(...) 로
 --          payload {"kind":"follow_request_changed"} · event 'signal' · topic 'user:<uid>' · private=true
@@ -4905,7 +4998,7 @@ revoke all on function public.tastecard_v3_archive_block_guard() from public, an
 do $$
 declare
   v_keep text[] := array[]::text[];
-  v_removed text[] := array['follow_requests', 'follows', 'follow_permissions', 'profile_cards', 'blocks', 'archive_entries'];
+  v_removed text[] := array['follow_requests', 'follows', 'follow_permissions', 'profile_cards', 'blocks', 'archive_entries', 'cards'];
   v_table text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
@@ -4989,26 +5082,9 @@ $$;
 revoke all on function public.tastecard_v3_follow_request_signal() from public, anon, authenticated;
 
 -- 수신 정책 보조 — "지금 이 JWT 의 세션이 아직 살아 있는가"(로그아웃·세션 종료 뒤에는 private 채널 join 거부).
+--   · 정의는 §1-1b (Stage 5.4.3 에서 RPC 관문·RLS 정책에서도 쓰므로 앞쪽으로 옮겼습니다). 같은 함수 그대로입니다.
 --   · realtime.authorize 가 authenticated 역할로 정책을 평가하므로 authenticated 실행 권한이 필요합니다.
 --   · 남의 세션 존재 여부는 알려주지 않습니다(auth.uid() 본인 것만 확인).
-create or replace function public.tastecard_v3_session_alive()
-returns boolean
-language plpgsql
-stable
-security definer
-set search_path = public, pg_temp
-as $$
-begin
-  return exists (
-    select 1 from auth.sessions s
-     where s.id::text = coalesce(auth.jwt() ->> 'session_id', '')
-       and s.user_id = auth.uid()
-  );
-end;
-$$;
-
-revoke all on function public.tastecard_v3_session_alive() from public, anon;
-grant execute on function public.tastecard_v3_session_alive() to authenticated;
 
 do $$
 begin
@@ -5068,6 +5144,7 @@ set search_path = public, pg_temp
 as $$
   select
     auth.uid() is not null
+    and (select public.tastecard_v3_session_alive())
     and (
       auth.uid() = p_owner
       or (
@@ -5102,6 +5179,7 @@ set search_path = public, pg_temp
 as $$
   select
     auth.uid() is not null
+    and (select public.tastecard_v3_session_alive())
     and (
       auth.uid() = p_owner
       or (
@@ -5136,6 +5214,7 @@ set search_path = public, pg_temp
 as $$
   select
     auth.uid() is not null
+    and (select public.tastecard_v3_session_alive())
     and (
       auth.uid() = p_owner
       or (
@@ -5206,6 +5285,7 @@ declare
   v_card_found boolean := false;
   v_card_ko text;
   v_card_en text;
+  v_handle text;
   v_item jsonb;
 begin
   if p_gathering is null then
@@ -5266,7 +5346,11 @@ begin
 
     v_item := jsonb_build_object('displayName', v_name, 'access', v_access);
     if v_access = 'visible' then
-      v_item := v_item || jsonb_build_object('userId', r.user_id);
+      -- Stage 5.4.3: @handle 을 roster 응답에 포함합니다(개인 명함이 없으면 null).
+      --   → 모임방 프런트엔드가 카드마다 get_shared_profile 을 부르지 않아도 됩니다
+      --     (프로필 없는 익명 참석자에서 나던 400 not_found 조회 제거).
+      select pc.handle into v_handle from public.profile_cards pc where pc.user_id = r.user_id;
+      v_item := v_item || jsonb_build_object('userId', r.user_id, 'handle', v_handle);
     end if;
     v_items := v_items || jsonb_build_array(v_item);
   end loop;
@@ -5314,6 +5398,11 @@ begin
     raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
       using errcode = '28000', hint = 'session_expired';
   end if;
+  -- Stage 5.4.3: 로그아웃(세션 삭제) 뒤 남은 access JWT 거부 — v2.4 보호 RPC 전부의 관문.
+  if not public.tastecard_v3_session_alive() then
+    raise exception '세션이 만료되었습니다. 다시 로그인해 주세요.'
+      using errcode = '28000', hint = 'session_expired';
+  end if;
   return v_uid;
 end;
 $$;
@@ -5321,6 +5410,7 @@ $$;
 revoke all on function public.tastecard_require_uid() from public, anon, authenticated;
 
 -- RLS 방장 헬퍼 — 방장 계정이 삭제되었으면 방장 권한이 남지 않습니다(호스트 승계 없음).
+-- Stage 5.4.3: 세션이 살아 있을 때만 방장(RLS 방장 테이블: gathering_members·gathering_bans·gathering_invites).
 create or replace function public.tastecard_is_host(p_gathering uuid)
 returns boolean
 language sql
@@ -5328,11 +5418,12 @@ stable
 security definer
 set search_path = public, pg_temp
 as $$
-  select exists (
-    select 1 from public.gatherings g
-      join auth.users u on u.id = auth.uid()
-     where g.id = p_gathering and g.owner_id = auth.uid()
-  );
+  select (select public.tastecard_v3_session_alive())
+     and exists (
+       select 1 from public.gatherings g
+         join auth.users u on u.id = auth.uid()
+        where g.id = p_gathering and g.owner_id = auth.uid()
+     );
 $$;
 
 revoke all on function public.tastecard_is_host(uuid) from public, anon;

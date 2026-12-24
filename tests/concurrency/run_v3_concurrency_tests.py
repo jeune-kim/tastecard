@@ -115,6 +115,32 @@ def make_db(dsn):
       create or replace function auth.uid() returns uuid language sql stable as $$
         select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
       $$;
+      create table if not exists auth.sessions (
+        id uuid primary key default gen_random_uuid(),
+        user_id uuid,
+        created_at timestamptz not null default now()
+      );
+      create or replace function auth.jwt() returns jsonb language sql stable as $$
+        select case
+          when coalesce(current_setting('request.jwt.claims', true), '') = '' then '{}'::jsonb
+          when (current_setting('request.jwt.claims', true)::jsonb) ? 'session_id' then current_setting('request.jwt.claims', true)::jsonb
+          when (current_setting('request.jwt.claims', true)::jsonb ->> 'sub') is null then current_setting('request.jwt.claims', true)::jsonb
+          else current_setting('request.jwt.claims', true)::jsonb
+               || jsonb_build_object('session_id', current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+        end
+      $$;
+      -- Stage 5.4.3: auth.users 행이 생기면 결정적 세션(auth.sessions) 1행을 만듭니다(세션 생존 확인용).
+      create or replace function auth.tc_test_session_sync() returns trigger language plpgsql as $$
+      begin
+        insert into auth.sessions (id, user_id)
+        values (new.id, new.id)
+        on conflict (id) do nothing;
+        return new;
+      end;
+      $$;
+      drop trigger if exists tc_test_session_sync_trg on auth.users;
+      create trigger tc_test_session_sync_trg after insert on auth.users
+        for each row execute function auth.tc_test_session_sync();
       create or replace function auth.role() returns text language sql stable as $$
         select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'role', 'anon')
       $$;

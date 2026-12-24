@@ -272,12 +272,25 @@
         var mineP = wantMine
           ? call('tastecard_v3_get_my_gathering_card', { p_gathering: g.id }).catch(function () { return null; })
           : Promise.resolve(null);
-        var handlesP = Promise.all(rows.map(function (r) {
-          if (r.owner_id === me.userId) return Promise.resolve(me.handle || null);
-          return call('tastecard_v3_get_shared_profile', { p_user: r.owner_id })
-            .then(function (p) { return (p && p.handle) || null; })
-            .catch(function () { return null; });
-        }));
+        // Stage 5.4.3: 카드마다 get_shared_profile 을 부르지 않고, room-view 가 이미 불러오는 roster RPC 응답의
+        //   visible 항목 handle 을 씁니다. 개인 명함이 없는(익명) 참석자는 handle=null 뿐 오류 조회가 없습니다
+        //   (프로필 없는 참석자에서 나던 400 not_found 콘솔 오류 제거).
+        //   roster RPC 가 없는 구 스키마(missing_rpc)에서만 예전처럼 카드별 조회로 폴백합니다.
+        var handlesP = rosterFromServer(g.id).then(function (list) {
+          var byUser = {};
+          list.forEach(function (it) { if (it.userId) byUser[it.userId] = it.handle || null; });
+          return rows.map(function (r) {
+            if (r.owner_id === me.userId) return me.handle || byUser[r.owner_id] || null;
+            return byUser[r.owner_id] || null;
+          });
+        }).catch(function () {
+          return Promise.all(rows.map(function (r) {
+            if (r.owner_id === me.userId) return Promise.resolve(me.handle || null);
+            return call('tastecard_v3_get_shared_profile', { p_user: r.owner_id })
+              .then(function (p) { return (p && p.handle) || null; })
+              .catch(function () { return null; });
+          }));
+        });
         return Promise.all([mineP, handlesP]).then(function (pair) {
           return rows.map(function (r, idx) {
             return mapRoomCard(r, pair[1][idx], r.owner_id === me.userId ? pair[0] : null);
@@ -362,6 +375,7 @@
         return ((d && d.items) || []).map(function (it) {
           var out = { displayName: it.displayName || '이름 미등록', access: it.access || 'unavailable' };
           if (it.userId) out.userId = it.userId;
+          if (it.access === 'visible' && it.handle) out.handle = it.handle;
           return out;
         });
       });

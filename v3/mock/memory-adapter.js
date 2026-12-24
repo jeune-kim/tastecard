@@ -680,10 +680,17 @@
           var g = gatherings.find(function (x) { return (x.slug || x.id) === slug && x.members.indexOf(id) >= 0; });
           if (!g) throw err('not_found');
           return g.members.map(function (t) {
-            return {
+            var access = blocks.has(key(id, t)) ? 'blocked_by_me' : denied(id, t) ? 'unavailable' : 'visible';
+            var out = {
               displayName: String(users.get(t).card.nameKo || users.get(t).card.nameEn || '이름 미등록'),
-              access: blocks.has(key(id, t)) ? 'blocked_by_me' : denied(id, t) ? 'unavailable' : 'visible'
+              access: access
             };
+            // Stage 5.4.3 — 서버 roster 와 같은 모양: visible 항목만 userId · handle(명함 없으면 null).
+            if (access === 'visible') {
+              out.userId = t;
+              out.handle = users.get(t).handle || null;
+            }
+            return out;
           });
         }),
         cards: run(function (slug) {

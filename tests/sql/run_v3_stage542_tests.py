@@ -116,7 +116,8 @@ def main():
         r.check("A1 v2.4 + v3 스키마 부트", boot.get("ok") is True, json.dumps(boot, ensure_ascii=False)[:300])
         for path in ("/migrations/v3.0/stage4b3_theme_color_draft.sql",
                      "/migrations/v3.0/stage542_account_deletion_security.sql",
-                     "/migrations/v3.0/stage542_gathering_datetime_dto.sql"):
+                     "/migrations/v3.0/stage542_gathering_datetime_dto.sql",
+                     "/migrations/v3.0/stage543_final_security.sql"):
             sql = page.evaluate("async (p) => await (await fetch(p)).text()", path)
             res = page.evaluate("(s) => window.TC.exec(s)", sql)
             r.check("A2 적용 %s" % os.path.basename(path), ok(res), json.dumps((res or {}).get("error"), ensure_ascii=False)[:300])
@@ -125,6 +126,9 @@ def main():
         sql3 = page.evaluate("async (p) => await (await fetch(p)).text()", "/migrations/v3.0/stage542_gathering_datetime_dto.sql")
         r.check("A3 마이그레이션 재적용(멱등) — 계정 삭제", ok(page.evaluate("(s) => window.TC.exec(s)", sql2)))
         r.check("A4 마이그레이션 재적용(멱등) — DTO", ok(page.evaluate("(s) => window.TC.exec(s)", sql3)))
+        # Stage 5.4.3 — 542 재적용이 덮어쓴 관문을 다시 최종(543)으로 (실환경 순서 542 → 543 재적용 멱등 확인)
+        sql4 = page.evaluate("async (p) => await (await fetch(p)).text()", "/migrations/v3.0/stage543_final_security.sql")
+        r.check("A4b 마이그레이션 재적용(멱등) — Stage 5.4.3 최종 보안", ok(page.evaluate("(s) => window.TC.exec(s)", sql4)))
 
         cols = {x["column_name"]: x for x in rows(db.q(
             "select column_name, data_type, is_nullable, coalesce(column_default,'') as d from information_schema.columns "
@@ -366,7 +370,8 @@ def main():
         r.check("C3 auth.users H 행 삭제", cnt("select count(*)::int as n from auth.users where id=$1", [H]) == 0)
         r.check("C4 auth.sessions H 세션 폐기 · 다른 사용자(A) 세션 유지",
                 cnt("select count(*)::int as n from auth.sessions where user_id=$1", [H]) == 0
-                and cnt("select count(*)::int as n from auth.sessions where user_id=$1", [A]) == 1)
+                and cnt("select count(*)::int as n from auth.sessions where id='bbbbbbbb-0000-4000-8000-000000000002'::uuid and user_id=$1", [A]) == 1
+                and cnt("select count(*)::int as n from auth.sessions where user_id=$1", [A]) >= 1)
         r.check("C5 auth.refresh_tokens H 토큰 폐기 · A 토큰 유지",
                 cnt("select count(*)::int as n from auth.refresh_tokens where user_id=$1", [H]) == 0
                 and cnt("select count(*)::int as n from auth.refresh_tokens where user_id=$1", [A]) == 1)
@@ -410,10 +415,16 @@ def main():
                 and cnt("select count(*)::int as n from public.follows where follower_id=$1 and followee_id=$2", [A, B]) == 1
                 and cnt("select count(*)::int as n from public.follow_requests where requester_id=$1 or target_id=$1", [H]) == 0
                 and cnt("select count(*)::int as n from public.blocks where blocker_id=$1 or blocked_id=$1", [H]) == 0)
-        r.check("C16 개인 메모 — H↔A·A↔H 삭제 · 제3자 메모(A→B)·D→A 는 보존(타인의 비공개 개인 메모 정책 유지)",
-                cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 or followee_id=$1", [H]) == 0
+        r.check("C16 개인 메모 — H가 쓴 메모 삭제 · A→H(타인이 삭제자에게 쓴 비공개 메모) 보존 · 제3자 메모(A→B)·D→A 보존(Stage 5.4.3 PO 승인)",
+                cnt("select count(*)::int as n from public.personal_notes where owner_id=$1", [H]) == 0
+                and cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [A, H]) == 1
                 and cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [A, B]) == 1
-                and cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [D, A]) == 1)
+                and cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [D, A]) == 1,
+                {"h_owned": cnt("select count(*)::int as n from public.personal_notes where owner_id=$1", [H]),
+                 "a_to_h": cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [A, H]),
+                 "a_to_b": cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [A, B]),
+                 "d_to_a": cnt("select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2", [D, A]),
+                 "all": one(db.q("select count(*)::int as n from public.personal_notes"))})
         r.check("C17 그룹 — H 그룹 삭제 · H 의 A 그룹 소속/ H 그룹 소속 정리 · A 의 B 소속 유지",
                 cnt("select count(*)::int as n from public.contact_groups where owner_id=$1", [H]) == 0
                 and cnt("select count(*)::int as n from public.contact_group_members where owner_id=$1 or followee_id=$1", [H]) == 0

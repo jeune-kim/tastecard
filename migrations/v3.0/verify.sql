@@ -279,3 +279,66 @@ select 'stage542_gathering_dto' as section,
        public.tastecard_v3_audit_function_privileges() -> 'ok' as v3_audit_ok;
 -- 기대: dto_columns = 3 · dto_checks = 2 · dto_normalize_trigger = 1 · create_gathering_signatures = 1
 --       create_auth_can = true · list_has_date = true · v3_audit_ok = true
+
+-- 21. Stage 5.4.3 — 최종 보안 보완 (세션 생존 검증 · 메모 보존 · roster handle · publication 0) ----
+with f as (
+  select
+    pg_get_functiondef('public.tastecard_v3_session_alive()'::regprocedure) as sa_def,
+    pg_get_functiondef('public.tastecard_v3_require_uid()'::regprocedure) as ru_def,
+    pg_get_functiondef('public.tastecard_v3_require_permanent()'::regprocedure) as rp_def,
+    pg_get_functiondef('public.tastecard_require_uid()'::regprocedure) as v24_def,
+    pg_get_functiondef('public.tastecard_v3_delete_my_profile(boolean)'::regprocedure) as del_def,
+    pg_get_functiondef('public.tastecard_v3_get_gathering_roster(uuid)'::regprocedure) as roster_def,
+    pg_get_functiondef('public.tastecard_can_read_card(uuid,uuid)'::regprocedure) as card_def,
+    pg_get_functiondef('public.tastecard_can_read_contact(uuid,uuid)'::regprocedure) as contact_def,
+    pg_get_functiondef('public.tastecard_can_read_allergy(uuid,uuid)'::regprocedure) as allergy_def,
+    pg_get_functiondef('public.tastecard_is_host(uuid)'::regprocedure) as host_def
+)
+select 'stage543_session_live' as section,
+       (f.sa_def like '%auth.sessions%' and f.sa_def like '%session_id%') as session_alive_checks_sessions,
+       has_function_privilege('authenticated', 'public.tastecard_v3_session_alive()', 'execute') as session_alive_auth_can,
+       has_function_privilege('anon', 'public.tastecard_v3_session_alive()', 'execute') as session_alive_anon_can,
+       (f.ru_def like '%tastecard_v3_session_alive%') as v3_require_uid_session_live,
+       (f.rp_def like '%tastecard_v3_session_alive%') as v3_require_permanent_session_live,
+       (f.v24_def like '%tastecard_v3_session_alive%') as v24_require_uid_session_live,
+       (f.card_def like '%tastecard_v3_session_alive%' and f.contact_def like '%tastecard_v3_session_alive%'
+        and f.allergy_def like '%tastecard_v3_session_alive%') as v24_read_helpers_session_live,
+       (f.host_def like '%tastecard_v3_session_alive%') as is_host_session_live
+  from f;
+-- 기대: 전부 true (session_alive_anon_can = false)
+
+select 'stage543_policies' as section,
+       (select count(*) from pg_policies
+         where schemaname = 'public' and cmd = 'SELECT'
+           and tablename in ('profile_cards','profile_sensitive','follows','follow_permissions','follow_requests',
+                             'follow_request_intros','personal_notes','contact_groups','contact_group_members',
+                             'blocks','archive_consents','archive_entries')
+           and coalesce(qual,'') like '%tastecard_v3_session_alive%') as v3_policies_with_session,
+       (select count(*) from pg_policies
+         where schemaname = 'public' and tablename in ('gatherings','gathering_members')
+           and coalesce(qual,'') like '%tastecard_v3_session_alive%') as v24_member_policies_with_session,
+       (select coalesce(qual,'') from pg_policies
+         where schemaname='realtime' and tablename='messages' and policyname='tastecard_v3_realtime_user_topic_select'
+           limit 1) like '%tastecard_v3_session_alive%' as realtime_policy_with_session;
+-- 기대: v3_policies_with_session = 12 · v24_member_policies_with_session = 2 · realtime_policy_with_session = true
+
+with f as (
+  select pg_get_functiondef('public.tastecard_v3_delete_my_profile(boolean)'::regprocedure) as del_def,
+         pg_get_functiondef('public.tastecard_v3_get_gathering_roster(uuid)'::regprocedure) as roster_def
+)
+select 'stage543_notes_and_roster' as section,
+       (f.del_def like '%personal_notes where owner_id = v_uid%' and f.del_def not like '%personal_notes where owner_id = v_uid or followee_id%') as notes_owner_only_delete,
+       (f.del_def like '%personal_notes where owner_id = v_uid or followee_id%') as notes_bidirectional_delete,
+       (f.del_def like '%tastecard_v3_session_alive%') as delete_rpc_session_live,
+       (select count(*) from pg_constraint where conrelid = 'public.personal_notes'::regclass and contype = 'f'
+          and pg_get_constraintdef(oid) like '%auth.users%') as notes_auth_fk_count,
+       (select count(*) from pg_constraint where conrelid = 'public.personal_notes'::regclass and contype = 'f'
+          and pg_get_constraintdef(oid) like '%followee_id%') as notes_followee_fk_count,
+       (f.roster_def like '%''handle'', v_handle%' or f.roster_def like '%''handle''%') as roster_has_handle
+  from f;
+-- 기대: notes_owner_only_delete = true · notes_bidirectional_delete = false · delete_rpc_session_live = true
+--       notes_auth_fk_count = 1(owner_id 만) · notes_followee_fk_count = 0 · roster_has_handle = true
+
+select 'stage543_publication' as section,
+       (select count(*) from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public') as realtime_publication_tables;
+-- 기대: 0 (v3 는 Private Broadcast realtime.send · v2.4 cards 도 제거)

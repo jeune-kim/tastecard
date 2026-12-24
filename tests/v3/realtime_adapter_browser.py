@@ -195,6 +195,37 @@ var cases = [
     eq(r.length, 2, '호스트+카드없는 멤버');
     eq(r[0].access, 'visible');
     eq(r[1].access, 'unavailable');
+  }],
+  ['demoRoom.cards: roster handle 로 채우고 get_shared_profile 을 부르지 않는다(익명 참석자 400 제거 · Stage 5.4.3)', async function () {
+    var calls = [];
+    var rpc = function (name, args) {
+      calls.push([name, args]);
+      if (name === 'tastecard_v3_list_gatherings') return Promise.resolve({ items: [{ id: 'g-1', slug: 'room-1', title: '모임', role: 'guest', memberCount: 3 }], nextCursor: null });
+      if (name === 'tastecard_v3_get_gathering_roster') return Promise.resolve({ ok: true, memberCount: 3, items: [
+        { displayName: '나', access: 'visible', userId: 'u-me', handle: 'me_h' },
+        { displayName: '가상알파', access: 'visible', userId: 'u-a', handle: 'alpha_h' },
+        { displayName: '익명게스트', access: 'visible', userId: 'u-anon', handle: null },
+        { displayName: '가상한결', access: 'blocked_by_me' }
+      ] });
+      return Promise.resolve({});
+    };
+    var sel = function (table, build) {
+      if (table === 'cards_view') return Promise.resolve([
+        { owner_id: 'u-me', name_ko: '나', created_at: '1' },
+        { owner_id: 'u-a', name_ko: '가상알파', created_at: '2' },
+        { owner_id: 'u-anon', name_ko: '익명게스트', created_at: '3' }
+      ]);
+      return Promise.resolve([]);
+    };
+    var adapter = TasteCardV3.ServerAdapter.create({ rpc: rpc, select: sel, session: function () { return { userId: 'u-me', isPermanent: true, handle: 'me_h' }; } });
+    var cards = await adapter.demoRoom.cards('room-1');
+    eq(cards.length, 3, '카드 수');
+    var byId = {}; cards.forEach(function (c) { byId[c.userId] = c; });
+    eq(byId['u-a'].handle, 'alpha_h', 'visible handle');
+    eq(byId['u-anon'].handle, null, '프로필 없는 익명 참석자 handle null');
+    eq(byId['u-me'].handle, 'me_h', '내 handle');
+    eq(calls.filter(function (c) { return c[0] === 'tastecard_v3_get_shared_profile'; }).length, 0, 'get_shared_profile 호출 0');
+    eq(calls.filter(function (c) { return c[0] === 'tastecard_v3_get_gathering_roster'; }).length, 1, 'roster RPC 1회');
   }]
 ];
 

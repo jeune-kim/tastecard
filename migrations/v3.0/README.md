@@ -195,3 +195,14 @@ v2.4 회귀: `tests/sql/run_sql_tests.py`(296) · `tests/e2e.py`(370) · `tests/
 - 배경: 실서버 연동에서 익명 게스트가 v3 모임방(`gatherings.list`)에 들어가지 못함(42501 `identity_required`). v3 원칙 #4(익명 모임 흐름 유지)에 맞춰 `require_permanent()` → `require_uid()`.
 - 적용 순서: `supabase_schema.sql` → `v3/schema_v3.sql` → `migrations/v3.0/stage4b3_theme_color_draft.sql` → **이 패치**. (`v3/schema_v3.sql`·Stage 4B.3 초안/롤백 파일의 같은 함수도 함께 갱신되어 있어 새로 부트스트랩하면 이 파일 없이도 반영됨.)
 - 적용 완료: `tastecard-seoul-v3` (Stage 5.3 · 2026-12-23). `v3/schema_v3.sql` 단독 적용 프로젝트(PGlite 테스트 포함)에도 포함.
+
+## 8. Stage 5.4.3 최종 보안 보완 패치 (2026-12-24 PO 승인 `[#42888]` · 추가 승인 `[#42918]`)
+
+- 파일: `migrations/v3.0/stage543_final_security.sql` (멱등 · 실서버 `tastecard-seoul-v3` 적용 완료) · 롤백 초안 `stage543_rollback_draft.sql`
+- 내용
+  1. **세션 생존 검증 전면 적용** — `tastecard_v3_session_alive()`(auth.sessions 행 존재)를 v3·v2.4 RPC 관문 3개(`tastecard_v3_require_uid`·`tastecard_v3_require_permanent`·`tastecard_require_uid`) + `delete_my_profile` · v3 SELECT 정책 12개 · v2.4 정책 2개(`gatherings`·`gathering_members`) · `can_read_card/contact/allergy`·`is_host` 에 적용. 읽기 전용 트랜잭션 호환(STABLE·SELECT 만) · 익명 세션은 auth.sessions 행이 있어 정상.
+  2. **개인 메모 보존 원칙 회복** — 계정 삭제 시 `personal_notes` 는 `owner_id = v_uid`(내가 쓴 메모)만 삭제. 타인이 삭제자에게 쓴 비공개 메모(owner=타인, followee=삭제 uid)는 보존. `personal_notes.followee_id` 의 auth.users FK CASCADE 제거(owner_id FK 유지).
+  3. **roster RPC 확장** — `tastecard_v3_get_gathering_roster` visible 항목에 `handle` 추가(개인 명함 없으면 null). 프런트엔드(ServerAdapter.roomCards)가 카드별 `get_shared_profile` 을 부르지 않아 익명 참석자의 404/400 콘솔 오류 제거.
+  4. **publication 0개** — `supabase_realtime` 에서 v2.4 `cards` 제거(v3 는 Private Broadcast `realtime.send`). 복원은 rollback draft 참조.
+- `verify.sql` §21 이 위 4가지를 확인합니다(기대값은 주석).
+- 적용 순서: `supabase_schema.sql` → `v3/schema_v3.sql` → `stage4b3_theme_color_draft.sql` → `stage542_account_deletion_security.sql` → `stage542_gathering_datetime_dto.sql` → **`stage543_final_security.sql`**.

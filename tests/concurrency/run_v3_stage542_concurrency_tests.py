@@ -101,6 +101,27 @@ def make_db(dsn):
       create or replace function auth.uid() returns uuid language sql stable as $$
         select (nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub')::uuid
       $$;
+      create or replace function auth.jwt() returns jsonb language sql stable as $$
+        select case
+          when coalesce(current_setting('request.jwt.claims', true), '') = '' then '{}'::jsonb
+          when (current_setting('request.jwt.claims', true)::jsonb) ? 'session_id' then current_setting('request.jwt.claims', true)::jsonb
+          when (current_setting('request.jwt.claims', true)::jsonb ->> 'sub') is null then current_setting('request.jwt.claims', true)::jsonb
+          else current_setting('request.jwt.claims', true)::jsonb
+               || jsonb_build_object('session_id', current_setting('request.jwt.claims', true)::jsonb ->> 'sub')
+        end
+      $$;
+      -- Stage 5.4.3: auth.users 행이 생기면 결정적 세션(auth.sessions) 1행을 만듭니다(세션 생존 확인용).
+      create or replace function auth.tc_test_session_sync() returns trigger language plpgsql as $$
+      begin
+        insert into auth.sessions (id, user_id)
+        values (new.id, new.id)
+        on conflict (id) do nothing;
+        return new;
+      end;
+      $$;
+      drop trigger if exists tc_test_session_sync_trg on auth.users;
+      create trigger tc_test_session_sync_trg after insert on auth.users
+        for each row execute function auth.tc_test_session_sync();
       create or replace function auth.role() returns text language sql stable as $$
         select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'role', 'anon')
       $$;
@@ -115,7 +136,8 @@ def make_db(dsn):
     for path in ("supabase_schema.sql", "v3/schema_v3.sql",
                  "migrations/v3.0/stage4b3_theme_color_draft.sql",
                  "migrations/v3.0/stage542_account_deletion_security.sql",
-                 "migrations/v3.0/stage542_gathering_datetime_dto.sql"):
+                 "migrations/v3.0/stage542_gathering_datetime_dto.sql",
+                 "migrations/v3.0/stage543_final_security.sql"):
         with open(os.path.join(APP, path), encoding="utf-8") as f:
             cur.execute(f.read())
     c.close()
