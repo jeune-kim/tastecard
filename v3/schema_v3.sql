@@ -4982,15 +4982,18 @@ revoke all on function public.tastecard_v3_archive_block_guard() from public, an
 --            (카드 저장·조회 등 v2.4 기능은 그대로). 복원은 아래 rollback draft 참조.
 --      · v3 앱의 실시간 용도는 "follow_requests 가 바뀌었다"는 신호 하나뿐입니다.
 --        → follow_requests AFTER INSERT/UPDATE/DELETE 트리거가 realtime.send(...) 로
---          payload {"kind":"follow_request_changed"} · event 'signal' · topic 'user:<uid>' · private=true
+--          payload {"kind":"follow_request_changed"} · event 'signal' · topic 'session:<sid>' · private=true
 --          신호만 보냅니다(관계·id·카드 데이터 0 — realtime.send 가 붙이는 임의 UUID 'id' 는 데이터 아님).
 --          알림 대상: INSERT → target_id / UPDATE → target_id + requester_id / DELETE → OLD 의 둘.
+--          Stage 5.5: 대상 사용자의 살아 있는 auth.sessions 행마다 'session:<sid>' 로 하나씩 보냅니다.
 --        → 수신 권한은 realtime.messages RLS select 정책이 강제합니다:
---          topic = 'user:' || auth.uid() 인 authenticated 만 읽을 수 있습니다(private 채널 → Realtime 이
---          realtime.authorize 로 SELECT 정책을 평가). 익명·타인은 신호 자체를 받지 못합니다.
---        → 기존 연결 철회: 신호에 개인정보가 없고, 채널 topic 은 본인 uid 하나뿐입니다. 로그아웃 시
+--          topic = 'session:' || JWT.session_id 이고 session_alive 인 authenticated 만 읽을 수 있습니다
+--          (private 채널 → Realtime 이 realtime.authorize 로 SELECT 정책을 평가).
+--          익명·타인·다른 세션·session_id 없는 토큰은 신호 자체를 받지 못합니다.
+--        → 기존 연결 철회: 신호에 개인정보가 없고, 채널 topic 은 본인 세션 하나뿐입니다. 로그아웃 시
 --          클라이언트가 채널을 해지(removeChannel) + Realtime 토큰 비움(supabase-js SIGNED_OUT 처리)이고,
---          세션이 끝나면 채널 재가입(새 JWT 검증)이 거부됩니다.
+--          세션 행이 지워지면 트리거가 그 세션으로 보내지 않으며, 채널 재가입(새 JWT 검증)도 거부됩니다.
+--          보조 방어: 클라이언트는 신호 수신 시 tastecard_v3_session_alive() 확인 후 false 면 해지합니다.
 --      · profile_sensitive(연락처·알레르기)·archive_consents·v3_settings 등은 발행하지 않습니다.
 --      · 로컬 PGlite·일반 PostgreSQL 에는 supabase_realtime publication·realtime 스키마가 없을 수 있어
 --        존재할 때만 동작합니다(재실행 멱등).
@@ -5040,9 +5043,22 @@ exception when others then
 end $$;
 
 -- ------------------------------------------------------------
--- 11d-1. Stage 5.4.1 — Private Broadcast 최소 신호 (follow_requests → realtime.send)
+-- 11d-1. Stage 5.5 — 세션별 Private Broadcast 최소 신호 (follow_requests → realtime.send)
+--   · Stage 5.4.1 은 사용자별 topic 'user:<uid>' 로 보냈으나, 이미 열린 채널은 로그아웃 뒤에도
+--     (JWT exp 전까지) 그대로 남아 있어 신호가 수신될 수 있었습니다.
+--   · Stage 5.5(PO 확정 ②): **세션별 private topic 'session:<sid>'** 로 보냅니다.
+--       - 발송 대상: 그 사용자의 **살아 있는 auth.sessions 행**마다 하나씩(sid = auth.sessions.id).
+--         (not_after 가 지난 세션은 제외 · 로그아웃으로 행이 지워진 세션에는 보내지 않음)
+--       - 수신 권한(realtime.messages SELECT 정책): topic = 'session:' || JWT.session_id 이고
+--         tastecard_v3_session_alive() 일 때만 → 다른 세션·타인·익명·session_id 없는 토큰은 join 거부.
+--       - 로그아웃(세션 행 삭제) 뒤에는 트리거가 그 세션 topic 으로 보내지 않으므로
+--         채널을 고의로 유지한 변조 클라이언트에도 **신규 신호가 가지 않습니다**.
+--         (세션 삭제와 같은 순간 이미 보내진 1건의 지연 전달은 클라이언트 보조 방어 — 수신 시
+--          tastecard_v3_session_alive() 확인 후 false 면 removeChannel — 가 막습니다.)
 --   · 이 함수는 내부 트리거 전용입니다(authenticated/anon 실행 권한 없음 · §9-a).
 --   · realtime.send 가 없는 로컬 DB(PGlite)에서는 호출 시 예외를 조용히 넘깁니다.
+--   · auth.sessions.not_after 는 실제 GoTrue 스키마에만 있는 컬럼이라(테스트 하네스 호환)
+--     to_jsonb(s) 로 읽습니다.
 -- ------------------------------------------------------------
 create or replace function public.tastecard_v3_follow_request_signal()
 returns trigger
@@ -5054,6 +5070,8 @@ declare
   v_payload jsonb := jsonb_build_object('kind', 'follow_request_changed');
   v_target uuid;
   v_requester uuid;
+  v_uid uuid;
+  v_sid uuid;
 begin
   if tg_op = 'INSERT' then
     v_target := new.target_id;
@@ -5066,12 +5084,17 @@ begin
     v_requester := old.requester_id;
   end if;
   begin
-    if v_target is not null then
-      perform realtime.send(v_payload, 'signal', 'user:' || v_target::text, true);
-    end if;
-    if v_requester is not null and v_requester is distinct from v_target then
-      perform realtime.send(v_payload, 'signal', 'user:' || v_requester::text, true);
-    end if;
+    for v_uid in
+      select distinct u from unnest(array[v_target, v_requester]) as u where u is not null
+    loop
+      for v_sid in
+        select s.id from auth.sessions s
+         where s.user_id = v_uid
+           and coalesce((to_jsonb(s) ->> 'not_after')::timestamptz, 'infinity'::timestamptz) > now()
+      loop
+        perform realtime.send(v_payload, 'signal', 'session:' || v_sid::text, true);
+      end loop;
+    end loop;
   exception when others then
     raise notice 'follow_request signal skipped: %', sqlerrm;
   end;
@@ -5106,9 +5129,13 @@ begin
      where table_schema = 'realtime' and table_name = 'messages'
   ) then
     execute 'drop policy if exists tastecard_v3_realtime_user_topic_select on realtime.messages';
-    execute $p$create policy tastecard_v3_realtime_user_topic_select on realtime.messages
+    execute 'drop policy if exists tastecard_v3_realtime_session_topic_select on realtime.messages';
+    -- Stage 5.5: 세션별 topic — JWT 의 session_id 로만 자기 세션의 topic 을 읽을 수 있습니다.
+    --   session_id claim 이 없으면 coalesce 로 빈 문자열 → 어떤 topic 과도 일치하지 않습니다.
+    execute $p$create policy tastecard_v3_realtime_session_topic_select on realtime.messages
       for select to authenticated
-      using ( (select realtime.topic()) = 'user:' || (select auth.uid())::text and (select public.tastecard_v3_session_alive()) )$p$;
+      using ( (select realtime.topic()) = 'session:' || coalesce((select auth.jwt() ->> 'session_id'), '')
+              and (select public.tastecard_v3_session_alive()) )$p$;
   else
     raise notice 'realtime.messages 가 없어 수신 정책을 건너뜁니다.';
   end if;

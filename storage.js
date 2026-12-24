@@ -1282,6 +1282,14 @@
         ensureSupabase().then(function (sb) {
           sb.auth.onAuthStateChange(function (evt, ns) {
             if (ns && ns.user) applySession(ns, false);
+            else if (evt === 'SIGNED_OUT') {
+              // Stage 5.5: 다른 탭·다른 기기에서의 전체 로그아웃으로 SIGNED_OUT 이 오면
+              //   이 탭의 캐시된 세션도 비웁니다(서버는 이미 세션을 지워 모든 호출을 거부).
+              session.userId = null;
+              session.anonymous = null;
+              session.ready = true;
+              storeUid('');
+            }
             cb(evt, { userId: session.userId, anonymous: session.anonymous });
           });
         }).catch(function () { /* 무시 */ });

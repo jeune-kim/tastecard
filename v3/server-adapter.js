@@ -27,71 +27,115 @@
   'use strict';
 
   /**
-   * Stage 5.4.1 — Realtime Private Broadcast 최소 신호 구독 팩토리.
+   * Stage 5.5 — Realtime Private Broadcast 최소 신호 구독 팩토리(세션별 topic).
    *   · 원본 테이블(postgres_changes) 구독을 완전히 없앴습니다 — Stage 5.4 실측상
    *     postgres_changes 의 DELETE 이벤트는 RLS 필터 없이 모든 구독자에게 갑니다.
    *   · DB 트리거가 realtime.send(payload {"kind":"follow_request_changed"}, 'signal',
-   *     'user:<uid>', true) 로 보낸 "바뀜" 신호만 받습니다. 신호에는 관계·id·카드 데이터가 없습니다.
-   *   · 채널: topic 'user:<본인 uid>' · config { private: true } — 수신 권한은 realtime.messages
-   *     RLS(select, topic = 'user:' || auth.uid())가 서버에서 강제합니다.
+   *     'session:<sid>', true) 로 보낸 "바뀜" 신호만 받습니다. 신호에는 관계·id·카드 데이터가 없습니다.
+   *   · Stage 5.5(PO 확정 ②): topic 은 본인 세션 하나뿐인 'session:<sid>' 입니다.
+   *     sid 는 현재 access JWT payload 의 session_id claim 에서 읽습니다(base64url 디코드만 · 서버 요청 0).
+   *     · 수신 권한은 realtime.messages RLS(select, topic = 'session:' || JWT.session_id AND session_alive)가
+   *       서버에서 강제합니다. 다른 세션·타인·익명·session_id 없는 토큰은 join 자체가 거부됩니다.
+   *     · 로그아웃(세션 행 삭제) 뒤에는 서버가 그 세션 topic 으로 보내지 않습니다.
+   *   · 보조 방어(유지): 신호 수신 시 checkAlive()(tastecard_v3_session_alive RPC)를 확인해
+   *     false 면 onChange 없이 removeChannel 합니다(세션 삭제와 동시에 보내진 1건 지연 전달 대비).
    *   · 수신 payload 는 화면에 쓰지 않고 "바뀜" 신호로만 씁니다(UI 는 다시 조회 · 어댑터는 캐시 없음).
-   *   · 사용: ServerAdapter.create({ ..., realtimeClient: sb }) (session 의 userId 로 토픽 결정)
-   *          또는 realtime: ServerAdapter.createRealtime({ client: sb, userId: '...' })
+   *   · 사용: ServerAdapter.create({ ..., realtimeClient: sb })
+   *          또는 realtime: ServerAdapter.createRealtime({ client: sb, checkAlive: fn })
    *   · 반환: realtimeImpl({ onChange }) → unsubscribe 함수. client.channel 이 없으면 오류.
    *   · 로그아웃·화면 이탈 시 unsubscribe(removeChannel) → 열린 채널을 닫습니다.
    */
+  function jwtSessionId(token) {
+    try {
+      var seg = String(token || '').split('.')[1];
+      if (!seg) return null;
+      var b = seg.replace(/-/g, '+').replace(/_/g, '/');
+      while (b.length % 4) b += '=';
+      var bin = global.atob ? global.atob(b) : (typeof atob === 'function' ? atob(b) : '');
+      if (!bin) return null;
+      var txt;
+      if (typeof global.TextDecoder === 'function') {
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        txt = new global.TextDecoder('utf-8').decode(bytes);
+      } else {
+        txt = bin;
+      }
+      var payload = JSON.parse(txt);
+      return (payload && typeof payload.session_id === 'string' && payload.session_id) ? payload.session_id : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   function createRealtime(opts) {
     var o = opts || {};
     var client = o.client;
     var eventName = o.event || 'signal';
     var kind = o.kind || 'follow_request_changed';
-    var userIdFn = typeof o.userId === 'function' ? o.userId : function () { return o.userId || null; };
+    var checkAlive = typeof o.checkAlive === 'function' ? o.checkAlive : null;
+    var sidFromOpt = typeof o.sessionId === 'function' ? o.sessionId : function () { return o.sessionId || null; };
     if (!client || typeof client.channel !== 'function') {
       throw new Error('Realtime client(channel)가 필요합니다.');
     }
-    var seq = 0;
     return function realtimeImpl(params) {
       var p = params || {};
       var onChange = p.onChange;
       if (typeof onChange !== 'function') return function () {};
-      var uid = userIdFn();
-      if (!uid) return function () {};   // 세션이 없으면 구독하지 않음(재조회만)
-      var topic = 'user:' + uid;
       var cancelled = false;
+      var disposed = false;
       var channel = null;
-      function start() {
-        if (cancelled) return;
-        channel = client.channel(topic, { config: { private: true, broadcast: { self: false } } });
-        channel = channel.on('broadcast', { event: eventName }, function () {
-          // 최소 신호 — payload 를 쓰지 않고 "바뀜"만 전달합니다.
-          onChange({
-            type: 'request:changed',
-            table: 'follow_requests',
-            action: 'SIGNAL',
-            kind: kind,
-            at: new Date().toISOString()
-          });
-        });
-        if (typeof channel.subscribe === 'function') channel.subscribe();
-      }
-      // private 채널은 join 시 access_token 이 필요합니다 — 현재 세션 토큰을 realtime 에 먼저 심습니다.
-      var authClient = client.auth && typeof client.auth.getSession === 'function' ? client.auth : null;
-      if (authClient && client.realtime && typeof client.realtime.setAuth === 'function') {
-        Promise.resolve().then(function () { return authClient.getSession(); }).then(function (r) {
-          var tok = r && r.data && r.data.session && r.data.session.access_token;
-          if (tok) return client.realtime.setAuth(tok);
-        }).catch(function () { /* 토큰 조회 실패 — 기존 토큰으로 시도 */ }).then(start);
-      } else {
-        start();
-      }
-      return function () {
+      function dispose() {
+        if (disposed) return;
+        disposed = true;
         cancelled = true;
         try {
           if (channel && client && typeof client.removeChannel === 'function') client.removeChannel(channel);
           else if (channel && typeof channel.unsubscribe === 'function') channel.unsubscribe();
         } catch (e) { /* ignore */ }
         channel = null;
-      };
+      }
+      function start(sid) {
+        if (cancelled || !sid) return;
+        channel = client.channel('session:' + sid, { config: { private: true, broadcast: { self: false } } });
+        channel = channel.on('broadcast', { event: eventName }, function () {
+          if (cancelled) return;
+          // 최소 신호 — payload 를 쓰지 않고 "바뀜"만 전달합니다. 전달 전에 세션 생존을 확인합니다(보조 방어).
+          var verify = checkAlive
+            ? Promise.resolve().then(checkAlive).then(function (v) { return v === true; }, function () { return false; })
+            : Promise.resolve(true);
+          verify.then(function (alive) {
+            if (cancelled) return;
+            if (!alive) { dispose(); return; }
+            onChange({
+              type: 'request:changed',
+              table: 'follow_requests',
+              action: 'SIGNAL',
+              kind: kind,
+              at: new Date().toISOString()
+            });
+          });
+        });
+        if (typeof channel.subscribe === 'function') channel.subscribe();
+      }
+      // private 채널은 join 시 access_token 이 필요합니다 — 현재 세션 토큰을 realtime 에 먼저 심고,
+      // 같은 토큰의 session_id claim 으로 세션 topic 을 정합니다.
+      var authClient = client.auth && typeof client.auth.getSession === 'function' ? client.auth : null;
+      if (authClient) {
+        Promise.resolve().then(function () { return authClient.getSession(); }).then(function (r) {
+          var tok = r && r.data && r.data.session && r.data.session.access_token;
+          if (!tok) return sidFromOpt();
+          var sid = jwtSessionId(tok) || sidFromOpt();
+          var set = (client.realtime && typeof client.realtime.setAuth === 'function') ? client.realtime.setAuth(tok) : null;
+          return Promise.resolve(set).then(function () { return sid; });
+        }).catch(function () { return sidFromOpt(); }).then(function (sid) {
+          if (sid) start(sid);
+        });
+      } else {
+        var sid0 = sidFromOpt();
+        if (sid0) start(sid0);
+      }
+      return dispose;
     };
   }
 
@@ -106,10 +150,17 @@
     var sessionFn = typeof o.session === 'function' ? o.session : function () {
       return { userId: null, isPermanent: false, handle: null };
     };
-    // Stage 5.4.1 — 실시간은 Private Broadcast 최소 신호만: topic 'user:<본인 uid>' · private 채널.
+    // Stage 5.5 — 실시간은 Private Broadcast 최소 신호만: topic 'session:<본인 세션 sid>' · private 채널.
     //   o.realtime(함수)을 그대로 쓰거나, o.realtimeClient(Supabase client)를 주면 createRealtime 로 만듭니다.
+    //   보조 방어: 신호 수신 시 tastecard_v3_session_alive() 확인 → false 면 removeChannel(onChange 없음).
     var realtimeImpl = typeof o.realtime === 'function' ? o.realtime
-      : (o.realtimeClient ? createRealtime({ client: o.realtimeClient, userId: function () { return (sessionFn() || {}).userId || null; } }) : null);
+      : (o.realtimeClient ? createRealtime({
+          client: o.realtimeClient,
+          checkAlive: function () {
+            return Promise.resolve().then(function () { return rpc('tastecard_v3_session_alive', {}); })
+              .then(function (v) { return v === true; }, function () { return false; });
+          }
+        }) : null);
     var base = SV.create({ rpc: rpc, session: sessionFn, auth: o.auth || null, realtime: realtimeImpl });
     var state = { policyVersion: null };
 
@@ -518,7 +569,7 @@
     };
   }
 
-  return { create: create, createRealtime: createRealtime, toGatheringPayload: function (card) {
+  return { create: create, createRealtime: createRealtime, jwtSessionId: jwtSessionId, toGatheringPayload: function (card) {
     var c = card || {};
     return {
       name_ko: c.nameKo || '', name_en: c.nameEn || '', role: c.role || '',

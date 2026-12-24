@@ -206,3 +206,13 @@ v2.4 회귀: `tests/sql/run_sql_tests.py`(296) · `tests/e2e.py`(370) · `tests/
   4. **publication 0개** — `supabase_realtime` 에서 v2.4 `cards` 제거(v3 는 Private Broadcast `realtime.send`). 복원은 rollback draft 참조.
 - `verify.sql` §21 이 위 4가지를 확인합니다(기대값은 주석).
 - 적용 순서: `supabase_schema.sql` → `v3/schema_v3.sql` → `stage4b3_theme_color_draft.sql` → `stage542_account_deletion_security.sql` → `stage542_gathering_datetime_dto.sql` → **`stage543_final_security.sql`**.
+
+## 9. Stage 5.5 Realtime 세션별 private topic 패치 (2026-12-24 PO 확정 `[#43059]` ②)
+
+- 파일: `migrations/v3.0/stage55_session_topic_realtime.sql` (멱등 · 실서버 `tastecard-seoul-v3` 적용 완료) · 롤백 초안 `stage55_session_topic_realtime_rollback_draft.sql`(⚠️ 되돌리면 지연 수신 위험 재발 — 승인 없이 실행 금지)
+- 내용
+  1. **신호 트리거**(`tastecard_v3_follow_request_signal`) — `'user:<uid>'` 대신 대상 사용자의 **살아 있는 `auth.sessions` 행마다** `'session:<sid>'` 로 `realtime.send`. `not_after` 지난 세션·로그아웃 세션 제외.
+  2. **수신 정책** — `realtime.messages` SELECT: `topic = 'session:' || JWT.session_id AND tastecard_v3_session_alive()`. 기존 `tastecard_v3_realtime_user_topic_select` 정책 삭제.
+  3. 스키마 변경(테이블·컬럼) 0 · publication 0개 유지 · 신규 비용 ₩0.
+- `verify.sql` §22 가 위 2가지를 확인합니다(§16-b·§21 의 realtime 정책 이름도 새 이름으로 갱신).
+- 적용 순서: `supabase_schema.sql` → `v3/schema_v3.sql` → `stage4b3_theme_color_draft.sql` → `stage542_account_deletion_security.sql` → `stage542_gathering_datetime_dto.sql` → `stage543_final_security.sql` → **`stage55_session_topic_realtime.sql`**.

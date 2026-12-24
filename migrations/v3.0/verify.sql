@@ -170,12 +170,12 @@ select 'private_broadcast_signal' as section,
        (select count(*) from pg_policy p join pg_class c on c.oid = p.polrelid
           join pg_namespace n on n.oid = c.relnamespace
          where n.nspname = 'realtime' and c.relname = 'messages'
-           and p.polname = 'tastecard_v3_realtime_user_topic_select') as messages_policy,
+           and p.polname = 'tastecard_v3_realtime_session_topic_select') as messages_policy,
        has_function_privilege('authenticated', 'public.tastecard_v3_get_gathering_roster(uuid)', 'execute') as roster_authenticated_can,
        (select coalesce(bool_or(p.polqual::text like '%tastecard_v3_session_alive%'), false)
           from pg_policy p join pg_class c on c.oid = p.polrelid join pg_namespace n on n.oid = c.relnamespace
          where n.nspname = 'realtime' and c.relname = 'messages'
-           and p.polname = 'tastecard_v3_realtime_user_topic_select') as messages_policy_session_checked,
+           and p.polname = 'tastecard_v3_realtime_session_topic_select') as messages_policy_session_checked,
        has_function_privilege('authenticated', 'public.tastecard_v3_session_alive()', 'execute') as session_alive_authenticated_can
   from sig;
 -- 기대: signal_trigger = 1 · fn_sends_signal_only = true · fn_security_definer = true
@@ -318,7 +318,7 @@ select 'stage543_policies' as section,
          where schemaname = 'public' and tablename in ('gatherings','gathering_members')
            and coalesce(qual,'') like '%tastecard_v3_session_alive%') as v24_member_policies_with_session,
        (select coalesce(qual,'') from pg_policies
-         where schemaname='realtime' and tablename='messages' and policyname='tastecard_v3_realtime_user_topic_select'
+         where schemaname='realtime' and tablename='messages' and policyname='tastecard_v3_realtime_session_topic_select'
            limit 1) like '%tastecard_v3_session_alive%' as realtime_policy_with_session;
 -- 기대: v3_policies_with_session = 12 · v24_member_policies_with_session = 2 · realtime_policy_with_session = true
 
@@ -342,3 +342,26 @@ select 'stage543_notes_and_roster' as section,
 select 'stage543_publication' as section,
        (select count(*) from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public') as realtime_publication_tables;
 -- 기대: 0 (v3 는 Private Broadcast realtime.send · v2.4 cards 도 제거)
+
+-- 22. Stage 5.5 — Realtime 세션별 private topic ('session:<sid>') ---------------------------
+with f as (
+  select pg_get_functiondef('public.tastecard_v3_follow_request_signal()'::regprocedure) as sig_def
+)
+select 'stage55_realtime_session_topic' as section,
+       (f.sig_def like '%auth.sessions%' and f.sig_def like '%''session:''%' and f.sig_def like '%realtime.send%') as signal_uses_sessions,
+       (f.sig_def not like '%''user:''%') as signal_no_user_topic,
+       has_function_privilege('authenticated', 'public.tastecard_v3_follow_request_signal()', 'execute') as signal_auth_can,
+       has_function_privilege('anon', 'public.tastecard_v3_follow_request_signal()', 'execute') as signal_anon_can
+  from f;
+
+select 'stage55_session_topic_policy' as section,
+       (select count(*) from pg_policies where schemaname = 'realtime' and tablename = 'messages'
+          and policyname = 'tastecard_v3_realtime_user_topic_select') as old_user_topic_policies,
+       (select count(*) from pg_policies where schemaname = 'realtime' and tablename = 'messages'
+          and policyname = 'tastecard_v3_realtime_session_topic_select') as session_topic_policies,
+       (select coalesce(qual, '') from pg_policies where schemaname = 'realtime' and tablename = 'messages'
+          and policyname = 'tastecard_v3_realtime_session_topic_select' limit 1) as session_topic_qual,
+       (select count(*) from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public') as realtime_publication_tables;
+-- 기대: signal_uses_sessions = true · signal_no_user_topic = true · signal_auth_can = false · signal_anon_can = false
+--       old_user_topic_policies = 0 · session_topic_policies = 1
+--       session_topic_qual 에 'session:' · 'session_id' · 'tastecard_v3_session_alive' 포함 · realtime_publication_tables = 0
