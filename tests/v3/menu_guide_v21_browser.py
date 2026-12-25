@@ -283,6 +283,10 @@ def run_pure(browser):
 def mount_fixture(page, cards, opts=None):
     page.evaluate("([cards, opts]) => window.__mountFixture(cards, opts || {})", [cards, opts or {}])
     page.wait_for_timeout(150)
+    try:
+        page.evaluate("() => window.scrollTo(0, 0)")
+    except Exception:
+        pass
 
 
 def run_ui(browser):
