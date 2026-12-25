@@ -74,12 +74,17 @@ window.__cards = [];
 window.__view = null;
 window.__failFetch = false;
 window.__hostSession = null;
+window.__room = { slug: 'fixture', status: 'active' };
+window.__adapterSignal = null;
+window.__adapterSignalUnsubscribed = false;
 window.__mountFixture = async function (cards, opts) {
   opts = opts || {};
   window.__cards = cards;
   window.__sessionOk = true;
   window.__failFetch = false;
   window.__toasts = [];
+  window.__adapterSignal = null;
+  window.__adapterSignalUnsubscribed = false;
   const host = { toast: function (m, t) { window.__toasts.push([m, t || 'ok']); } };
   if (opts.useHostSession) host.session = function () { return window.__hostSession; };
   const container = document.getElementById('fixture');
@@ -88,7 +93,14 @@ window.__mountFixture = async function (cards, opts) {
   container.replaceChildren();
   const mountOpts = {
     loadCards: function () { if (window.__failFetch) throw new Error('fetch'); return JSON.parse(JSON.stringify(window.__cards)); },
-    host: host, viewer: { userId: 'u1' }, slug: 'fixture', room: opts.room || {}
+    host: host, viewer: { userId: 'u1' }, slug: 'fixture', room: opts.room || ((opts.useRoomLoader || opts.useAdapterRoom || opts.useAdapterSignal) ? JSON.parse(JSON.stringify(window.__room)) : {}),
+    pollIntervalMs: (opts.pollIntervalMs !== undefined ? opts.pollIntervalMs : 0)
+  };
+  if (opts.useRoomLoader) mountOpts.loadRoom = function () { return JSON.parse(JSON.stringify(window.__room)); };
+  if (opts.useAdapterRoom) mountOpts.adapter = { gatherings: { list: function () { return Promise.resolve({ items: [JSON.parse(JSON.stringify(window.__room))] }); } } };
+  if (opts.useAdapterSignal) mountOpts.adapter = {
+    gatherings: { list: function () { return Promise.resolve({ items: [JSON.parse(JSON.stringify(window.__room))] }); } },
+    subscribe: function (fn) { window.__adapterSignal = fn; return function () { window.__adapterSignal = null; window.__adapterSignalUnsubscribed = true; }; }
   };
   if (!opts.useHostSession) mountOpts.sessionStillValid = function () { return window.__sessionOk !== false; };
   window.__view = TasteCardV3.MenuGuideView.mount(container, mountOpts);
@@ -426,7 +438,7 @@ def run_ui(browser):
     mount_fixture(page, fixture_cards_goodmatch())
     page.locator('[data-mg-action="preview"]').click()
     page.wait_for_timeout(80)
-    page.evaluate("() => { window.__cards[0].card.avoids.push('고추'); }")
+    page.evaluate("() => { window.__cards[0].card.avoids.push('오이'); }")
     res13 = page.evaluate("() => window.__view.copy()")
     page.wait_for_timeout(120)
     st13 = page.evaluate("""() => ({ writes: window.__view.getState().clipboardWrites, hasPreview: !!window.__view.getState().previewSession,
@@ -510,9 +522,9 @@ def run_qa_round1(browser):
         tiers: cards.map(c => c.getAttribute('data-mg-tier')), badges: cn.querySelectorAll('[data-mg-card-badge="check-needed"]').length,
         chips: cn.querySelectorAll('[data-mg-course]').length, gmEmpty: (gm.querySelector('[data-mg-empty]') || {}).textContent || '',
         cnNote: (cn.querySelector('.mg-cand-note') || {}).textContent || '' }; }""")
-    check("Q1-B1", "[QA-01·02] 확인 필요 후보 섹션 — Good Match 카드 0 · 확인 필요 후보 카드 5 · tier/badge/역할 칩 · Good Match 아님 안내",
+    check("Q1-B1", "[QA-01·02 · QA-24 반영] 확인 필요 후보 섹션 — Taste Match 카드 0 · 확인 필요 후보 카드 5 · tier/badge/역할 칩 · Taste Match 아님 안내",
           dom["gmCards"] == 0 and dom["cnCards"] == 5 and all(t == "check_needed" for t in dom["tiers"]) and dom["badges"] == dom["cnCards"]
-          and dom["chips"] == dom["cnCards"] and "재료가 모두 확인된 추천 메뉴는 없어요" in dom["gmEmpty"] and "Good Match 가 아닙니다" in dom["cnNote"], dom)
+          and dom["chips"] == dom["cnCards"] and "현재 조건에서 표시할 수 있는 취향 맞춤 메뉴 후보가 없어요" in dom["gmEmpty"] and "Taste Match 가 아닙니다" in dom["cnNote"], dom)
 
     # Q1-B2 반복 경고 축소 (확인 필요 사항이 있는 private 그룹)
     mount_fixture(page, fixture_cards_private())
@@ -808,6 +820,244 @@ def run_qa_round2(browser):
     print("  QA round2 UI 오류:", len(errs))
 
 
+def run_qa_round3(browser):
+    print("\n== QA round 3 UI/DOM (P1-1~4 · QA-22 음료 확인 필요 · QA-23 외부 요약 알레르기 재료명 제외 · QA-24 Taste Match)")
+    context = new_context(browser)
+    page = context.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+    page.on("console", lambda m: errs.append("console." + m.type + ": " + m.text) if m.type == "error" else None)
+    page.goto(BASE + "/__mg_fixture.html")
+    page.wait_for_function("window.__mountFixture !== undefined", timeout=10000)
+
+    # ---------- P1-1: 알레르기 철회 후 재검증 성공(서명 일치) 시에도 state.guide·DOM 을 fresh 로 즉시 갱신 ----------
+    mount_fixture(page, fixture_cards_withdrawal())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(100)
+    pre_shrimp = page.evaluate("() => document.querySelector('#fixture').innerText.indexOf('새우') >= 0")
+    page.evaluate("() => { window.__cards[0].allergy = { state: 'not_disclosed' }; }")
+    r_p11 = page.evaluate("""async () => { const r = await window.__view.copy(); let clip = ''; try { clip = await navigator.clipboard.readText(); } catch (e) { clip = '__ERR__'; }
+      const g = window.__view.getGuide();
+      return { r: r, clip: clip, writes: window.__view.getState().clipboardWrites,
+        must: g ? g.internal.mustAvoid.filter(x => x.sources.indexOf('allergy') >= 0).map(x => x.label) : null,
+        guideHasShrimp: g ? (JSON.stringify(g.view).indexOf('새우') >= 0) : null,
+        domText: document.querySelector('#fixture').innerText,
+        summary: (document.querySelector('[data-mg-summary]') || {}).textContent || '',
+        dialog: document.querySelectorAll('dialog').length,
+        previewOpen: !!document.querySelector('[data-mg-preview]'),
+        msg: (document.querySelector('[data-mg-preview-msg]') || {}).textContent || '' }; }""")
+    check("R3-P1-1", "[P1-1] 미리보기 후 알레르기 철회 → 재검증 성공(서명 일치) → state.guide·DOM(Must Avoid·요약)을 fresh 로 즉시 갱신(새우 0) · 대화상자 유지 · 복사 성공",
+          pre_shrimp and r_p11["r"].get("ok") and r_p11["r"].get("copied") and r_p11["writes"] == 1
+          and r_p11["must"] == [] and r_p11["guideHasShrimp"] is False and "새우" not in r_p11["domText"] and "새우" not in r_p11["summary"]
+          and "새우" not in r_p11["clip"] and r_p11["dialog"] == 1 and r_p11["previewOpen"]
+          and r_p11["msg"] == "요약 복사 완료" and len(errs) == 0, (pre_shrimp, r_p11["r"], r_p11["must"], r_p11["guideHasShrimp"], r_p11["summary"], r_p11["dialog"], r_p11["msg"], errs[:3]))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(40)
+
+    # P1-1b: 반대 방향(미입력 → 공개)도 fresh 반영 — Must Avoid 에 새우가 즉시 나타난다
+    mount_fixture(page, fixture_cards_withdrawal())
+    page.evaluate("() => { window.__cards[0].allergy = { state: 'not_disclosed' }; }")
+    page.evaluate("() => window.__view.refresh()")
+    page.wait_for_timeout(220)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(80)
+    page.evaluate("() => { window.__cards[0].allergy = { state: 'disclosed', items: ['새우'] }; }")
+    r_p11b = page.evaluate("""async () => { const r = await window.__view.copy(); const g = window.__view.getGuide();
+      return { r: r, must: g ? g.internal.mustAvoid.filter(x => x.sources.indexOf('allergy') >= 0).map(x => x.label) : null,
+        domText: document.querySelector('#fixture').innerText, summary: (document.querySelector('[data-mg-summary]') || {}).textContent || '',
+        dialog: document.querySelectorAll('dialog').length }; }""")
+    check("R3-P1-1b", "[P1-1] 미입력 → 공개로 바뀐 뒤 재검증 성공 → state.guide·DOM 에 공개 알레르기(Must Avoid) 즉시 반영 · 대화상자 유지",
+          r_p11b["r"].get("ok") and r_p11b["must"] == ["새우"] and "새우" in r_p11b["domText"] and "Must Avoid: 새우" in r_p11b["summary"] and r_p11b["dialog"] == 1,
+          (r_p11b["r"], r_p11b["must"], r_p11b["summary"], r_p11b["dialog"]))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(40)
+
+    # ---------- P1-2: fresh 가 Layer A 로 바뀔 때 openPreview TypeError 방지 + 안전 안내/토스트 ----------
+    mount_fixture(page, fixture_cards_withdrawal())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(100)
+    page.evaluate("() => { window.__cards = []; }")
+    r_p12 = page.evaluate("""async () => { let err = null; let r = null;
+      try { r = await window.__view.copy(); } catch (e) { err = String(e && e.message || e); }
+      const g = window.__view.getGuide();
+      return { err: err, r: r, gate: g ? g.view.gate.id : null, layerA: !!document.querySelector('[data-mg-layer-a]'),
+        layerAPanel: (document.querySelector('[data-mg-layer-a]') || {}).getAttribute ? document.querySelector('[data-mg-layer-a]').getAttribute('data-mg-layer-a') : null,
+        inv: !!document.querySelector('[data-mg-error="preview-invalidated"]'),
+        invText: (document.querySelector('[data-mg-error="preview-invalidated"]') || {}).textContent || '',
+        dialog: document.querySelectorAll('dialog').length, writes: window.__view.getState().clipboardWrites,
+        toasts: window.__toasts, domText: document.querySelector('#fixture').innerText }; }""")
+    check("R3-P1-2", "[P1-2] 재검증 시 fresh 가 Layer A(공개 명함 0) → TypeError 없음 · 복사 차단 · Layer A 패널 + 오류 안내 + 토스트 · 대화상자 0 · 클립보드 0",
+          r_p12["err"] is None and r_p12["r"] and (r_p12["r"].get("ok") is False) and r_p12["r"].get("reason") == "changed"
+          and r_p12["gate"] == "A4" and r_p12["layerA"] and r_p12["layerAPanel"] == "A4" and r_p12["inv"] and "공개된 명함이 없어" in r_p12["invText"]
+          and r_p12["dialog"] == 0 and r_p12["writes"] == 0 and any("공개된 명함이 없어" in t[0] for t in r_p12["toasts"])
+          and "새우" not in r_p12["domText"] and len(errs) == 0, (r_p12, errs[:3]))
+    # 직접 invalidatePreview(reason, layerA 가이드) 호출도 안전해야 한다
+    r_p12b = page.evaluate("""() => { let err = null; try { window.__view.invalidatePreview('직접 호출 검증', window.__view.getGuide()); } catch (e) { err = String(e && e.message || e); }
+      return { err: err, dialog: document.querySelectorAll('dialog').length, state: window.__view.getState().previewSession, inv: !!document.querySelector('[data-mg-error="preview-invalidated"]') }; }""")
+    check("R3-P1-2b", "[P1-2] invalidatePreview(reason, Layer A 가이드) 직접 호출 — throw 없음 · 대화상자 0 · 미리보기 세션 null · 오류 패널",
+          r_p12b["err"] is None and r_p12b["dialog"] == 0 and r_p12b["state"] is None and r_p12b["inv"], (r_p12b, errs[:3]))
+
+    # ---------- P1-3: 재검증 시점 최신 모임 상태(종료) 반영 — loadRoom · adapter.gatherings.list 두 경로 ----------
+    for label, opt_flag in [("loadRoom", {"useRoomLoader": True}), ("adapter.gatherings.list", {"useAdapterRoom": True})]:
+        page.evaluate("() => { window.__room = { slug: 'fixture', status: 'active' }; }")
+        mount_fixture(page, fixture_cards_withdrawal(), opt_flag)
+        page.locator('[data-mg-action="preview"]').click()
+        page.wait_for_timeout(100)
+        page.evaluate("() => { window.__room.status = 'closed'; }")
+        r_p13 = page.evaluate("""async () => { let err = null; let r = null; try { r = await window.__view.copy(); } catch (e) { err = String(e && e.message || e); }
+          const g = window.__view.getGuide();
+          return { err: err, r: r, gate: g ? g.view.gate.id : null, layerA: (document.querySelector('[data-mg-layer-a]') || {}).getAttribute ? document.querySelector('[data-mg-layer-a]').getAttribute('data-mg-layer-a') : null,
+            inv: !!document.querySelector('[data-mg-error="preview-invalidated"]'), dialog: document.querySelectorAll('dialog').length,
+            writes: window.__view.getState().clipboardWrites, domText: document.querySelector('#fixture').innerText, toasts: window.__toasts }; }""")
+        tid = "R3-P1-3a" if opt_flag.get("useRoomLoader") else "R3-P1-3b"
+        check(tid, "[P1-3] " + label + " — 미리보기 후 모임 종료 → 재검증 시 최신 모임 상태로 게이트 A2 차단 · Layer A 패널 · 대화상자 0 · 클립보드 0 · 토스트",
+              r_p13["err"] is None and r_p13["r"] and (r_p13["r"].get("ok") is False) and r_p13["r"].get("reason") == "gathering_closed"
+              and r_p13["gate"] == "A2" and r_p13["layerA"] == "A2" and r_p13["inv"] and r_p13["dialog"] == 0 and r_p13["writes"] == 0
+              and "종료된 모임" in r_p13["domText"] and "새우" not in r_p13["domText"]
+              and any("모임이 종료되어" in t[0] for t in r_p13["toasts"]) and len(errs) == 0, (label, r_p13, errs[:3]))
+        page.wait_for_timeout(40)
+
+    # ---------- P1-4: 다른 탭·기기 권한 상실 화면 갱신(focus · 주기 재조회 · 구독 신호) + fail-closed ----------
+    # (a) focus 이벤트
+    mount_fixture(page, fixture_cards_withdrawal())
+    page.evaluate("() => { window.__cards[0].allergy = { state: 'not_disclosed' }; }")
+    page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
+    page.wait_for_timeout(320)
+    r_p14a = page.evaluate("""() => { const g = window.__view.getGuide(); return { must: g ? g.internal.mustAvoid.filter(x => x.sources.indexOf('allergy') >= 0).map(x => x.label) : null,
+      dom: document.querySelector('#fixture').innerText, reason: window.__view.getState().lastRefreshReason, refetch: window.__view.getState().refetchCount }; }""")
+    check("R3-P1-4a", "[P1-4] 창 focus 이벤트 → 최신 상태 재조회 · 철회된 알레르기 화면에서 제거(fresh Must Avoid 0 · DOM 새우 0)",
+          r_p14a["must"] == [] and "새우" not in r_p14a["dom"] and r_p14a["reason"] == "focus" and r_p14a["refetch"] >= 2, r_p14a)
+
+    # (b) 주기 재조회(pollIntervalMs 60) — 카드 0장(공유 철회) → Layer A 로 fail-closed
+    mount_fixture(page, fixture_cards_withdrawal(), {"pollIntervalMs": 60})
+    page.evaluate("() => { window.__cards = []; }")
+    page.wait_for_timeout(420)
+    r_p14b = page.evaluate("""() => ({ gate: window.__view.getGuide() ? window.__view.getGuide().view.gate.id : null, layerA: (document.querySelector('[data-mg-layer-a]') || {}).getAttribute ? document.querySelector('[data-mg-layer-a]').getAttribute('data-mg-layer-a') : null,
+      dom: document.querySelector('#fixture').innerText, polls: window.__view.getState().pollCount, dialog: document.querySelectorAll('dialog').length })""")
+    check("R3-P1-4b", "[P1-4] 주기 재조회(pollIntervalMs) — 다른 기기에서 명함 공유 철회(카드 0장) → 자동으로 Layer A A4 로 전환 · 새우 0 · pollCount ≥ 1",
+          r_p14b["gate"] == "A4" and r_p14b["layerA"] == "A4" and "새우" not in r_p14b["dom"] and r_p14b["polls"] >= 1 and r_p14b["dialog"] == 0, r_p14b)
+
+    # (c) 주기 재조회 — 최신 조회 실패 → fail-closed
+    mount_fixture(page, fixture_cards_withdrawal(), {"pollIntervalMs": 60})
+    page.evaluate("() => { window.__failFetch = true; }")
+    page.wait_for_timeout(320)
+    r_p14c = page.evaluate("""() => ({ guide: window.__view.getGuide(), err: window.__view.getState().error, panel: !!document.querySelector('[data-mg-error=\"fetch\"]'), dom: document.querySelector('#fixture').innerText })""")
+    check("R3-P1-4c", "[P1-4] 주기 재조회 중 최신 조회 실패 → 기존 민감정보 계속 표시 금지(fail-closed) · guide null · fetch 오류 패널 · 새우 0",
+          r_p14c["guide"] is None and r_p14c["err"] == "fetch" and r_p14c["panel"] and "새우" not in r_p14c["dom"], r_p14c)
+
+    # (d) 주기 재조회 — 세션 무효 → fail-closed
+    mount_fixture(page, fixture_cards_withdrawal(), {"pollIntervalMs": 60})
+    page.evaluate("() => { window.__sessionOk = false; }")
+    page.wait_for_timeout(320)
+    r_p14d = page.evaluate("""() => ({ guide: window.__view.getGuide(), err: window.__view.getState().error, panel: !!document.querySelector('[data-mg-error=\"auth\"]'), sections: document.querySelectorAll('[data-mg-section]').length, dom: document.querySelector('#fixture').innerText })""")
+    check("R3-P1-4d", "[P1-4] 주기 재조회 중 세션 무효 → fail-closed · guide null · auth 오류 패널 · 섹션 0 · 새우 0",
+          r_p14d["guide"] is None and r_p14d["err"] == "auth" and r_p14d["panel"] and r_p14d["sections"] == 0 and "새우" not in r_p14d["dom"], r_p14d)
+
+    # (e) 변화 없는 주기 재조회은 열린 미리보기 대화상자를 방해하지 않는다
+    mount_fixture(page, fixture_cards_withdrawal(), {"pollIntervalMs": 60})
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(260)
+    r_p14e = page.evaluate("""() => ({ dialog: document.querySelectorAll('dialog').length, session: !!window.__view.getState().previewSession, polls: window.__view.getState().pollCount })""")
+    check("R3-P1-4e", "[P1-4] 변화 없는 주기 재조회 — 불필요한 재렌더 없음 · 열린 미리보기 대화상자 유지 · pollCount ≥ 1",
+          r_p14e["dialog"] == 1 and r_p14e["session"] and r_p14e["polls"] >= 1, r_p14e)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(40)
+
+    # (f) adapter.subscribe 신호 → 같은 재조회 실행 · destroy 시 구독 해제
+    mount_fixture(page, fixture_cards_withdrawal(), {"useAdapterSignal": True})
+    has_sig = page.evaluate("() => typeof window.__adapterSignal === 'function'")
+    page.evaluate("() => { window.__cards[0].allergy = { state: 'not_disclosed' }; if (window.__adapterSignal) window.__adapterSignal({ table: 'network', event: 'invalidate' }); }")
+    page.wait_for_timeout(300)
+    r_p14f = page.evaluate("""() => { const g = window.__view.getGuide(); return { must: g ? g.internal.mustAvoid.filter(x => x.sources.indexOf('allergy') >= 0).map(x => x.label) : null, dom: document.querySelector('#fixture').innerText, polls: window.__view.getState().pollCount }; }""")
+    page.evaluate("() => { window.__view.destroy(); }")
+    unsub = page.evaluate("() => window.__adapterSignalUnsubscribed === true && window.__adapterSignal === null")
+    check("R3-P1-4f", "[P1-4] 앱 구독(subscribe) 신호 → 같은 경량 재조회 · 철회 알레르기 화면 제거 · destroy 시 구독 해제",
+          has_sig and r_p14f["must"] == [] and "새우" not in r_p14f["dom"] and r_p14f["polls"] >= 1 and unsub, (has_sig, r_p14f, unsub))
+
+    # ---------- QA-22 (DOM): 알레르기 미확인 → Drink Guide 가 '확인 필요 후보' ----------
+    def q22_cards(u1_state):
+        return [
+            {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": ["와인"], "notes": []}, "allergy": u1_state},
+            {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": [], "drinkPrefs": ["사케"], "notes": []}, "allergy": {"state": "explicit_none"}},
+        ]
+    def drink_text(): return page.evaluate("""() => { const b = document.querySelector('[data-mg-section="drink-guide"] .mg-acc'); if (b && b.getAttribute('aria-expanded') !== 'true') b.click(); return (document.querySelector('[data-mg-section="drink-guide"]') || {}).innerText || ''; }""")
+    mount_fixture(page, q22_cards({"state": "not_disclosed"}))
+    dt_unconf = drink_text()
+    mount_fixture(page, q22_cards({"state": "explicit_none"}))
+    dt_none = drink_text()
+    check("R3-22-B1", "[QA-22] 알레르기 미확인(비공개) → Drink Guide '확인 필요 후보(주류/논알코올)' + 안내 · '추천 주류:' 0 / 명시적 없음 → 일반 추천 유지",
+          ("확인 필요 후보(주류):" in dt_unconf) and ("확인 필요 후보(논알코올):" in dt_unconf) and ("추천 주류:" not in dt_unconf) and ("추천 논알코올:" not in dt_unconf)
+          and ("알레르기 미확인 참석자가 있어" in dt_unconf) and ("추천 주류:" in dt_none) and ("추천 논알코올:" in dt_none) and ("확인 필요 후보" not in dt_none),
+          (dt_unconf[-420:], dt_none[-420:]))
+
+    # ---------- QA-23 (DOM · 클립보드 · 공유 인자): 외부 요약에서 알레르기 사전 재료명 제외 — 상태 무관 ----------
+    def q23_cards(al):
+        return [
+            {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치", "새우"], "avoids": ["새우", "고수"], "drinkPrefs": ["와인"], "notes": ["조용한 자리"]}, "allergy": al.get("u1", {"state": "explicit_none"})},
+            {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": ["사케"], "notes": []}, "allergy": al.get("u2", {"state": "explicit_none"})},
+        ]
+    q23_states = [
+        ("explicit_none", {"state": "explicit_none"}),
+        ("not_disclosed", {"state": "not_disclosed"}),
+        ("disclosed_shrimp", {"state": "disclosed", "items": ["새우"]}),
+        ("disclosed_peanut", {"state": "disclosed", "items": ["땅콩"]}),
+        ("unclassified_b1", {"state": "disclosed", "items": ["모름"]}),
+    ]
+    q23_snaps = {}
+    for nm, st in q23_states:
+        mount_fixture(page, q23_cards({"u1": st}))
+        page.locator('[data-mg-action="preview"]').click()
+        page.wait_for_timeout(120)
+        q23_snaps[nm] = page.evaluate("""async () => { const g = window.__view.getGuide(); const d = document.querySelector('[data-mg-preview]');
+          const M = TasteCardV3.MenuGuideModel;
+          window.__sharedText = null; navigator.share = async function (o) { window.__sharedText = o.text; };
+          const r = await window.__view.share();
+          let clip = ''; try { clip = await navigator.clipboard.readText(); } catch (e) { clip = '__ERR__'; }
+          return { html: d ? d.innerHTML : '', text: d ? d.innerText : '', previewText: (document.querySelector('[data-mg-preview-text]') || {}).textContent || '',
+            canonical: g ? M.canonicalJSON(g.share) : null, shareText: g ? g.shareText : null, shared: window.__sharedText, clip: clip,
+            share: g ? g.share : null, r: r, guidance: (document.querySelector('[data-mg-guidance="allergen-dictionary"]') || {}).textContent || '',
+            viewBlob: g ? JSON.stringify(g.view) : '', innerText: document.querySelector('#fixture').innerText }; }""")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(40)
+    base23 = q23_snaps["explicit_none"]
+    same23 = all(s["html"] == base23["html"] and s["text"] == base23["text"] and s["previewText"] == base23["previewText"] and s["canonical"] == base23["canonical"]
+                 and s["shareText"] == base23["shareText"] and s["shared"] == base23["shared"] and s["clip"] == base23["clip"] for s in q23_snaps.values())
+    check("R3-23-B1", "[QA-23] 공개/비공개/공개(새우·땅콩)/미분류(B1) — 미리보기 DOM·텍스트·canonicalJSON·클립보드·navigator.share 인자 완전 동일",
+          same23 and all(s["share"]["avoidLabels"] == ["고수"] for s in q23_snaps.values()) and all("새우" not in (s["previewText"] + s["clip"] + str(s["shared"])) for s in q23_snaps.values()),
+          [n for n, s in q23_snaps.items() if s["html"] != base23["html"] or s["clip"] != base23["clip"] or s["shared"] != base23["shared"]])
+    check("R3-23-B2", "[QA-23] 외부 요약 미리보기 — 알레르기 사전 재료명(새우·우유 등) 제외 · 남은 회피만(고수) · 중립 안내(실제 알레르기라면 별도 알레르기 항목에 등록) · 내부 화면 회피 표현 유지",
+          all(s["share"]["likeLabels"].count("새우") == 0 for s in q23_snaps.values())
+          and all("실제 알레르기라면 별도 알레르기 항목에 등록" in s["guidance"] for s in q23_snaps.values())
+          and all("피해 주실 재료: 고수" in s["previewText"] for s in q23_snaps.values())
+          and "피해 주실 재료: 고수, 새우" in base23["viewBlob"] and "새우" in base23["viewBlob"],
+          (base23["share"], base23["guidance"][:80], base23["previewText"][:200]))
+
+    # ---------- QA-24 (DOM): Taste Match 제목·설명·안내·레시피 미검증 배지 ----------
+    mount_fixture(page, fixture_cards_french_none())
+    q24 = page.evaluate("""() => { const sec = document.querySelector('[data-mg-section="good-match"]');
+      const cards = Array.from(sec.querySelectorAll('[data-mg-candidate]'));
+      return { title: (sec.querySelector('.mg-sec-title') || {}).textContent || '', text: sec.innerText,
+        desc: (sec.querySelector('.mg-cand-desc') || {}).textContent || '', safety: (sec.querySelector('.mg-cand-safety') || {}).textContent || '',
+        n: cards.length, unverified: cards.filter(c => c.querySelector('[data-mg-card-badge="unverified"]') && c.querySelector('[data-mg-card-badge="unverified"]').textContent === '레시피 미검증').length,
+        summary: (document.querySelector('[data-mg-summary]') || {}).textContent || '' }; }""")
+    q1b_text = page.evaluate("() => document.querySelector('.mg-root').innerText")
+    check("R3-24-B1", "[QA-24] DOM — 섹션 제목 'Taste Match' · 설명 '참석자의 취향에 맞는 메뉴 후보' · 안전 안내 '주문 전 실제 재료와 조리 환경을 확인해 주세요.' · 전 카드 '레시피 미검증' 배지 · Good Match 문구 0",
+          q24["title"] == "Taste Match" and "참석자의 취향에 맞는 메뉴 후보" in q24["desc"] and "주문 전 실제 재료와 조리 환경을 확인해 주세요." in q24["safety"]
+          and q24["n"] > 0 and q24["unverified"] == q24["n"] and "Taste Match 후보" in q24["summary"]
+          and "Good Match" not in q1b_text and "재료가 모두 확인된" not in q1b_text, (q24, q1b_text[:160]))
+
+    # 빈 상태 DOM 문구
+    mount_fixture(page, fixture_cards_goodmatch())
+    q24b = page.evaluate("() => ({ empty: (document.querySelector('[data-mg-section=\"good-match\"] [data-mg-empty]') || {}).textContent || '', note: (document.querySelector('.mg-cand-note') || {}).textContent || '', cn: document.querySelectorAll('[data-mg-section=\"check-needed-candidates\"] [data-mg-card-badge=\"unverified\"]').length })")
+    check("R3-24-B2", "[QA-24] 확인 필요 후보만 있을 때 Taste Match 빈 상태 '현재 조건에서 표시할 수 있는 취향 맞춤 메뉴 후보가 없어요.' · 오인 문구 0 · 확인 필요 후보 카드에 레시피 미검증 배지 공존",
+          q24b["empty"] == "현재 조건에서 표시할 수 있는 취향 맞춤 메뉴 후보가 없어요." and "재료가 모두 확인된" not in q24b["empty"]
+          and "Taste Match 가 아닙니다" in q24b["note"] and q24b["cn"] == 5, q24b)
+
+    context.close()
+    print("  QA round3 UI 오류:", len(errs))
+    return True
+
+
 def shots(browser):
     print("\n== 스크린샷 저장: " + SHOTS)
     context = new_context(browser, 390, 844)
@@ -932,6 +1182,50 @@ def shots(browser):
     print("  저장:", sorted(os.listdir(SHOTS)))
 
 
+def shots_round3(browser):
+    """QA round 3 스크린샷 — Taste Match 라이트·다크 · 음료 확인 필요 · 빈 상태 · 레시피 미검증."""
+    print("\n== QA round 3 스크린샷 저장: " + SHOTS)
+    context = new_context(browser, 390, 844)
+    page = context.new_page()
+    page.goto(BASE + "/__mg_fixture.html")
+    page.wait_for_function("window.__mountFixture !== undefined", timeout=10000)
+
+    def scroll_to(sec_id):
+        y = page.evaluate("(id) => { const e = document.querySelector('[data-mg-section=\"' + id + '\"]'); return e ? e.getBoundingClientRect().top + window.scrollY - 8 : 0; }", sec_id)
+        page.evaluate("(y) => window.scrollTo(0, y)", y)
+        page.wait_for_timeout(140)
+
+    # 01 Taste Match 라이트 (프렌치 선호 · 알레르기 없음 · 레시피 미검증 배지)
+    mount_fixture(page, fixture_cards_french_none())
+    scroll_to("good-match")
+    page.screenshot(path=os.path.join(SHOTS, "R3_01_taste-match_light_390x844.png"))
+    # 02 Taste Match 다크 (Obsidian)
+    page.evaluate("() => TasteCardV3.Theme.applyAppTheme('Obsidian')")
+    mount_fixture(page, fixture_cards_french_none())
+    scroll_to("good-match")
+    page.screenshot(path=os.path.join(SHOTS, "R3_02_taste-match_dark_390x844.png"))
+    page.evaluate("() => TasteCardV3.Theme.applyAppTheme('Deep Teal')")
+    # 03 빈 상태 (확인 필요 후보만 있음)
+    mount_fixture(page, fixture_cards_goodmatch())
+    scroll_to("good-match")
+    page.screenshot(path=os.path.join(SHOTS, "R3_03_taste-match_empty_light_390x844.png"))
+    # 04 음료 확인 필요 후보 (알레르기 미확인 참석자)
+    priv = [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": ["와인"], "notes": []}, "allergy": {"state": "not_disclosed"}},
+        {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": [], "drinkPrefs": ["사케"], "notes": []}, "allergy": {"state": "explicit_none"}},
+    ]
+    mount_fixture(page, priv)
+    page.evaluate("() => { const b = document.querySelector('[data-mg-section=\"drink-guide\"] .mg-acc'); if (b && b.getAttribute('aria-expanded') !== 'true') b.click(); }")
+    page.wait_for_timeout(120)
+    scroll_to("drink-guide")
+    page.screenshot(path=os.path.join(SHOTS, "R3_04_drink-check-needed_light_390x844.png"))
+    # 05 확인 필요 후보 카드의 레시피 미검증 배지 공존
+    scroll_to("check-needed-candidates")
+    page.screenshot(path=os.path.join(SHOTS, "R3_05_check-needed-unverified_light_390x844.png"))
+    context.close()
+    print("  R3 저장:", [f for f in sorted(os.listdir(SHOTS)) if f.startswith("R3_")])
+
+
 def check_docs():
     print("\n== 문서(R08·R01 출처) 확인")
     doc = os.path.join(ROOT, "v3", "docs", "MENU-GUIDE-V2.1.md")
@@ -948,7 +1242,9 @@ def main():
         run_ui(browser)
         run_qa_round1(browser)
         run_qa_round2(browser)
+        run_qa_round3(browser)
         shots(browser)
+        shots_round3(browser)
         browser.close()
     check_docs()
     passed = sum(1 for r in RESULTS if r["ok"])
