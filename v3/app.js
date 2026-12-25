@@ -372,6 +372,16 @@
         var note = doc.querySelector('.demo-note');
         if (note) note.textContent = '실제 서버 연결 · 테스트 데이터 전용';
         host.auth = conn.auth || null;
+        // QA round 1 — 로그아웃 뒤 host.session() 이 실제 세션을 따르도록(서버 모드: conn.session).
+        // 세션이 비면 Menu Guide 등이 세션 없음으로 보고 보호 데이터를 즉시 제거한다.
+        if (conn && (typeof conn.session === 'function' || (conn.session && typeof conn.session === 'object'))) {
+          host.session = function () {
+            var s = null;
+            try { s = typeof conn.session === 'function' ? conn.session() : conn.session; } catch (eS) { s = null; }
+            if (s && s.userId) return { userId: s.userId, isPermanent: s.isPermanent === true, handle: s.handle || null };
+            return { userId: null, isPermanent: false, handle: null };
+          };
+        }
         host.flags.cardColorSource = 'server';
         host.flags.auth = conn.auth ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
         host.version = '5.3';

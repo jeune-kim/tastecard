@@ -75,7 +75,11 @@
         try { return opts.sessionStillValid() === true; } catch (e) { return false; }
       }
       if (host && typeof host.session === 'function') {
-        try { return !!host.session(); } catch (e) { return false; }
+        try {
+          var sess = host.session();
+          if (sess && typeof sess === 'object') return !!(sess.userId || sess.id); // 로그아웃 후 userId 가 비면 세션 없음
+          return !!sess;
+        } catch (e) { return false; }
       }
       return true;
     }
@@ -148,8 +152,8 @@
       var banner = el('section', 'panel warn mg-banner');
       banner.setAttribute('role', 'note');
       banner.setAttribute('data-mg-banner', 'true');
+      // QA-04 — 반복 경고 축소: 스크린 배너 문구는 데이터로 유지하되 화면에는 표준 고지 한 번만 보여 준다.
       banner.appendChild(el('p', 'mg-banner-standard', view.banner.standard));
-      banner.appendChild(el('p', 'mg-banner-screen', view.banner.screen));
       banner.appendChild(el('p', 'muted', view.banner.cardNote));
       if (view.banner.badges && view.banner.badges.length) {
         var badges = el('div', 'mg-badges');
@@ -170,6 +174,41 @@
 
       // ③~⑩ 섹션
       var secs = view.sections || [];
+      function cardNode(c) {
+        var card = el('article', 'mg-card' + (c.tier === 'check_needed' ? ' mg-card-check' : ''));
+        card.setAttribute('data-mg-candidate', c.id);
+        card.setAttribute('data-mg-tier', c.tier || 'good_match');
+        var head = el('div', 'mg-card-head');
+        head.appendChild(el('h3', '', c.name));
+        if (c.courseLabel) {
+          var chip = el('span', 'mg-course-chip', c.courseLabel);
+          chip.setAttribute('data-mg-course', c.courseRole || '');
+          head.appendChild(chip);
+        }
+        card.appendChild(head);
+        if (c.scopeNotes && c.scopeNotes.length) {
+          var ul0 = el('ul', 'mg-scope');
+          c.scopeNotes.forEach(function (r) { ul0.appendChild(el('li', '', r)); });
+          card.appendChild(ul0);
+        }
+        if (c.reason && c.reason.length) {
+          var ul = el('ul', 'mg-reason');
+          c.reason.forEach(function (r) { ul.appendChild(el('li', '', r)); });
+          card.appendChild(ul);
+        }
+        if (c.checkItems && c.checkItems.length) {
+          var ul2 = el('ul', 'mg-check');
+          c.checkItems.forEach(function (r) { ul2.appendChild(el('li', '', r)); });
+          card.appendChild(ul2);
+        }
+        if (c.dataNote) card.appendChild(el('p', 'muted', c.dataNote));
+        if (c.tier === 'check_needed') {
+          var b = el('span', 'mg-badge mg-badge-check', '확인 필요');
+          b.setAttribute('data-mg-card-badge', 'check-needed');
+          card.appendChild(b);
+        }
+        return card;
+      }
       function sectionNode(sec) {
         var wrap = el('section', 'panel mg-section');
         wrap.setAttribute('data-mg-section', sec.id);
@@ -225,36 +264,16 @@
             if (it.note && it.note !== it.label) row.appendChild(el('span', 'mg-item-note', it.note));
             body.appendChild(row);
           });
-        } else if (sec.id === 'good-match') {
+        } else if (sec.id === 'good-match' || sec.id === 'check-needed-candidates') {
+          if (sec.note) body.appendChild(el('p', 'mg-cand-note', sec.note));
           if (sec.cards && sec.cards.length) {
             var grid = el('div', 'mg-grid');
-            sec.cards.forEach(function (c) {
-              var card = el('article', 'mg-card');
-              card.setAttribute('data-mg-candidate', c.id);
-              card.appendChild(el('h3', '', c.name));
-              if (c.reason && c.reason.length) {
-                var ul = el('ul', 'mg-reason');
-                c.reason.forEach(function (r) { ul.appendChild(el('li', '', r)); });
-                card.appendChild(ul);
-              }
-              if (c.checkItems && c.checkItems.length) {
-                var ul2 = el('ul', 'mg-check');
-                c.checkItems.forEach(function (r) { ul2.appendChild(el('li', '', r)); });
-                card.appendChild(ul2);
-              }
-              if (c.dataNote) card.appendChild(el('p', 'muted', c.dataNote));
-              if (view.flags.allergyUnconfirmed) {
-                var b = el('span', 'mg-badge mg-badge-allergy', '직접 확인 필요');
-                b.setAttribute('data-mg-card-badge', 'direct-check');
-                card.appendChild(b);
-              }
-              grid.appendChild(card);
-            });
+            sec.cards.forEach(function (c) { grid.appendChild(cardNode(c)); });
             body.appendChild(grid);
           } else {
             var em = el('p', 'mg-empty-msg', sec.empty || '');
-            em.setAttribute('data-mg-empty', 'good-match');
-            em.setAttribute('data-mg-d4-reason', sec.d4Reason || '');
+            em.setAttribute('data-mg-empty', sec.id);
+            if (sec.id === 'good-match') em.setAttribute('data-mg-d4-reason', sec.d4Reason || '');
             body.appendChild(em);
           }
         } else if (sec.id === 'conflicts') {

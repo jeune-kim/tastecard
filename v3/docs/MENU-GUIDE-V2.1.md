@@ -1,6 +1,6 @@
 # TasteCard v3 — Menu Guide v2.1 구현 문서 (2026-12-24)
 
-- 브랜치: `feat/menu-guide-v2.1` (기준 `feat/v3.0` `e96d942`)
+- 브랜치: `feat/menu-guide-v2.1` (기준 `feat/v3.0` `e96d942`) → QA round 1 보완: `fix/menu-guide-qa-round1` (`53b237b` 분기, §6)
 - 기준 설계: `tastecard-menu-guide-design-v2-2026-12-24.md` + `tastecard-menu-guide-v2.1-errata-2026-12-24.md` (v2.1 우선) + 추가 수용 기준 R01~R08 (PO 승인 `[#43059]`)
 - 비용 ₩0 · 외부 AI 0 · 외부 서비스 0 · 신규 DB/RPC 0 · 참석자 개인정보 외부 전송 0
 - 단일 출처: 기존 RLS 필터 `cards_view` 결과(`adapter.demoRoom.cards(slug)`)만 사용. 새 조회 경로 없음.
@@ -107,3 +107,44 @@
 - 금지 표현 검사(v2.1 §5-4): 문장 분리([. \n ·]) 후 긍정 단정 패턴 검사, 부정형 문장(`보장하지 않습니다` 등) 허용, 승인 상수 5종 오탐 0.
 - 음식과 모든 음료(주류·논알코올)에 같은 `judge()`·같은 상태 enum·같은 우선순위. B1(미분류 알레르기)이면 음식·음료 맞춤 추천 0.
 - 유당은 허용량 비판단(문구 `유당 함유 가능 — 허용량은 본인이 확인` 하나). 아황산류 농도 판단 없음.
+
+## 6. QA round 1 반영 (2026-12-25 · 브랜치 `fix/menu-guide-qa-round1` · 기준 `53b237b`)
+
+짚희 독립 QA 1차 보완 요청(알레르기 안전성·미공개/동의 철회·개인정보 보호·추천 품질/UX·Stage 5.5 대조) 반영. 모든 데이터는 가상 데이터(`MemoryAdapter`)만 사용한다.
+
+### 6-1. QA-01 · QA-08 — 알레르기 판정 범위 분리(완성 요리 ↔ 구성요소) · 음식/음료 동일 원칙
+- 원재료(term)의 `confirmedAbsent` 를 완성 요리 전체에 적용하지 않는다. 일반 식당 메뉴·음료에는 실제 레시피 확인 전 완성 요리 단위 `confirmedAbsent` 를 두지 않는다 — 카탈로그 메뉴 28종·음료 11종의 완성 요리 `confirmedAbsent` 를 비우고 `dataCompleteness: 'partial'`(chef special·cocktail 은 `insufficient`), `recipeVerified: false` 로 표시. **LEX-21** 이 이 규칙(완성 요리 `confirmedAbsent` 0 · `recipeVerified` 전 `verified` 금지 · components 구조)을 검증한다.
+- `judge()` 는 `components` 가 있는 항목을 **구성요소별로 판정**(`judgeScope`)하고, 하나라도 불확실(possible·insufficient)하면 확인 필요로 올린다. 결과에는 `scopes: [{scope, scopeLabel, status}]` 가 붙는다. `components` 가 없는 원재료·테스트 평면 item·일반 음료는 단일 범위로 판정한다.
+- **쌀국수 대표 케이스** — `menu-rice-noodle.components`: `noodle`(면 · 쌀면 `noodle_rice`: 밀 확인된 없음) / `broth`(육수 · `broth_unknown` + 쇠고기: 정보 부족) / `sauce`(소스 · `soy_sauce`: 밀 함유 가능성) / `garnish`(고명 · 양파·고수: 대표 재료만 등재) / `cooking`(조리 환경 · steam 조리 위험 + 부분 정보). 밀 알레르기 시 → `possible`(확인 필요). 면 scope 는 `not_found_in_catalog`(확인된 없음), 육수는 `insufficient_ingredient_data`, 소스·고명·조리 환경은 확인 필요로 **구성요소별 내역이 화면(카드 범위 안내·구성 줄)에 그대로 표시된다**.
+- 음료도 같은 원칙: 탄산수·차는 `base`(제품 원료 정보 — verified + confirmedAbsent) 와 `serving`(잔·고명·제공 방식 — partial) 구성요소로 나눠, 밀 알레르기 시 "제품 원료는 확인된 없음이나 제공 방식이 불확실 → 확인 필요" 로 판정한다. 맥주·칵테일 등은 음식과 같은 `judge`·같은 상태 enum·같은 우선순위를 쓴다.
+- 미분류 알레르기(B1) 추천 보류는 그대로 유지.
+
+### 6-2. QA-07 — 유당 · 식이 제한 · 식이 선호 자동 다운그레이드 금지
+- **알레르기 칸**에 `유당·글루텐·비건·채식` 이 입력되면 더 이상 `dietary(lactose·gluten)` / `dietaryPrefs` 로 자동 전환하지 않는다. `unclassified.code = 'dietary_term_in_allergy_field'` 로 두고 **B1 보류 + 확인 필요 사항 안내**(`알레르기 칸에 식이 관련 항목(유당)이 입력되었어요 — 알레르기인지 식이 제한·선호인지 확인해 주세요. 확인 전에는 맞춤 추천을 보류합니다.`).
+- 식이 제한·선호는 사용자가 **식이 의미로 직접 입력**한 경우(예: `likes: '유당 빼고' · '글루텐 프리' · '비건'`)에만 종전대로 적용한다.
+
+### 6-3. QA-02 — 미공개·미확인·동의 철회
+- 미공개(private)·이상(anomaly)·확인 필요 후보 상태를 알레르기 없음으로 간주하지 않는다. 후보는 두 단계로 나뉜다.
+  - **Good Match**: 모든 알레르기 씨드가 모든 구성요소에서 확인된 없음이고, 미확인 참석자·확인 필요 사유가 없을 때만.
+  - **확인 필요 후보 (식당에 재료 확인 후 주문)**: 가능성·부분 정보·미확인 참석자 때문에 안전이 확인되지 않은 후보. Good Match 와 다른 섹션·다른 tier(`check_needed`)·`확인 필요` 배지로 표시하고, 카드마다 범위별 확인 사항(`새우 — 소스: 함유 가능성 · 확인 필요`)과 구성 내역을 보여 준다.
+- 동의 철회(또는 미공개 전환)는 다음 조회·`refresh()` 즉시 계산에서 빠지고(Must Avoid·후보·요약에서 0), 화면도 다시 그린다.
+- **외부 요약 제한(안전 기본값)**: 외부 공유 요약의 `추천 메뉴` 에는 **확인된 Good Match 만** 넣고, 확인 필요 후보가 있거나 미확인 참석자가 있으면 추천 메뉴를 빼고 안내 상수 `※ 알레르기·재료 확인이 필요한 메뉴는 이 요약에서 뺐습니다. 식당에 직접 확인해 주세요.` 를 붙인다.
+
+### 6-4. QA-04 · QA-06 — 차분 추론(differential inference) · 소규모 모임 간접 식별
+- 알레르기 **변경** A→B, **철회**(disclosed→private) 전후 외부 요약 `ShareDTO` 는 canonicalJSON 기준 **완전 동일**하다(추천 메뉴 0·같은 안내 상수·숫자 0).
+- 1인·2인·3인 모임에서 인원수만 다른 경우 외부 요약이 동일하고(`canonicalJSON`), 숫자(명·장·건) 0, 단일 카드 경고(`NOTICE_SINGLE_CARD`)는 미리보기 내부에만 있다.
+- 남는 위험(문서화): 알레르기가 **새로 공개**(none→disclosed)되면 추천 메뉴가 요약에서 빠지므로 "추천 메뉴 유무" 차이는 관찰 가능하다. 이는 "미확인 상태의 맞춤 메뉴 노출 제한" 안전 기본값의 대가이며 알레르기 **내용**은 드러나지 않는다(R08-A/E 갱신).
+- 화이트리스트(9키)·숫자 0·알레르기 원문 0·Dining Note 원문 제외(승인 라벨만)·공유 직전 재조회·미리보기 signature 불일치 시 무효화·재확인 절차 유지.
+
+### 6-5. QA-04 — 추천 품질·UX
+- **스타일(Cuisine/Style)과 개별 메뉴(Dish) 분리**: 후보 이유를 `프렌치 스타일 · 2명` / `프렌치 코스 메뉴 좋아함 · 1명` 처럼 구분해 표기한다(`likeReasonText`).
+- **식사 구성·다양성**: 카탈로그 메뉴에 `courseRole`(main·appetizer·other·dessert)을 부여하고, 후보 선택은 메인 → 전채 → 기타 → 디저트 순으로 고르며 **메인이 있으면 디저트는 최대 1개**(메인이 없으면 2개). 카드에 역할 칩(`메인`·`전채`·`사이드·기타`·`디저트`)을 표시한다. 프렌치 선호가 디저트 위주로 흐르던 문제를 막는다.
+- **추천 수를 채우기 위해 안전 기준을 완화하지 않는다**: 후보는 안전 차단(`contains`)·회피·충돌을 제외한 eligible 안에서만 고르고, 5개가 안 되면 있는 만큼만 표시한다. 확인 필요 후보는 Good Match 로 승격하지 않는다.
+- **Must Avoid 먼저**: 섹션 순서 ③ Must Avoid → ⑤ Better Avoid → ⑥ Good Match → ⑥-2 확인 필요 후보 → ⑦~⑩, 한 줄 요약도 `Must Avoid: … · 추천 후보 N개 · 확인 필요 후보 M개` 순.
+- **중첩 테두리·반복 경고 축소**: 섹션 패널과 아코디언 버튼의 이중 테두리 제거(`.mg-root .mg-acc` border 0), 카드 테두리 제거(배경으로 구분), 스크린 배너의 중복 경고 문단 제거(표준 고지 1회 · 중립 문구는 확인 필요 사항에 1회).
+- **모바일 최상위 내비게이션**: 승인안 `내 카드 · 내 모임 · 명함첩`(design-final 하단 내비) 대비 현 구현 최상위 탭은 `내 카드 · 내 모임 · 네트워크` 이고 `명함첩` 은 하위 탭이다. Stage 4B.3 승인 IA·234 회귀 체크가 `네트워크` 를 잠그고 있어 이번 라운드에서는 바꾸지 않고 **불일치 사유·권고를 보고**한다(Q1-B8 기록). 권고: PO 결정 후 별도 커밋으로 (a) 최상위 라벨 `네트워크` → `명함첩` + 하위 탭 명칭 조정, 또는 (b) 승인안을 최상위 3탭 구조로 문서 정정.
+
+### 6-6. Stage 5.5 대조 (QA-02·03·09~13·15~17)
+- 개별 QA 번호 문구는 전달문에 정의가 없어, Stage 5.5 미결 위험 10건(`working/tastecard-stage55-report-2026-12-24.md` §5-5)과 단일 매트릭스로 정리한다 — `working/tastecard-menu-guide-qa-round1-report-2026-12-25.md` §5.
+- 이번 라운드에서 재현·보강한 항목: **로그아웃 후 보호 데이터 잔존** — Menu Guide 모듈은 localStorage/sessionStorage/IndexedDB/cookie 사용 0(메모리 상태만), `invalidate()`/`destroy()` 가 DOM·guide·previewSession·dialog 제거, `MenuGuideView.sessionStillValid` 가 **세션 객체의 userId 빈 값**을 로그아웃으로 인식, 서버 모드 `app.js host.session` 이 `conn.session` 을 따르도록 보강. 브라우저 테스트 Q1-B5·B6·B7 로 실측.
+- 그대로 유지(미결): 실제 OTP 메일 본문(SMTP), 민감 작업 재인증, 초대 QR, CAPTCHA/Turnstile, v3 CI 편입, 실기기 검수.
