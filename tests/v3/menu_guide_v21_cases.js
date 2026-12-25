@@ -463,8 +463,11 @@
     A.eq(g.view.gate.id, 'B1');
     A.eq(g.internal.candidates.length, 0);
     A.eq(g.internal.drinkGuide.recommendedAlcohol.length, 0); A.eq(g.internal.drinkGuide.recommendedNoAlcohol.length, 0);
-    A.eq(g.share.menuNames.length, 0); A.eq(g.share.likeLabels.length, 0);
-    A.ok(g.share.notices.indexOf(M.NOTICE_B1_SHARE) >= 0);
+    A.eq(g.share.menuNames.length, 0);
+    // QA round 2: B1 게이트여도 비민감 선호 라벨은 그대로 · 외부 요약 안내는 상태 무관 고정 목록
+    A.deep(g.share.likeLabels, ['프렌치']);
+    A.ok(g.share.notices.indexOf(M.SHARE_MENUS_OMITTED_NOTICE) >= 0);
+    A.eq(g.share.notices.indexOf(M.NOTICE_B1_SHARE), -1);
     A.ok(g.view.sections.find(function (s) { return s.id === 'must-avoid'; }).items.some(function (i) { return i.label === '새우'; }));
   });
   C('MG-03-06', '공개 카드 1장 + private 1명 → D1·D2 동시 표시', function (A, M, ctx) {
@@ -600,7 +603,7 @@
     ['고수', '프렌치', '조용한 자리 선호', '논알코올 옵션 요청 있음'].forEach(function (w) { A.ok(g.shareText.indexOf(w) >= 0, w); });
     ['고수 3명', '프렌치 3명', '선호 3명', '(2명)', '논알코올 1명', '조용한 자리(2명)'].forEach(function (w) { A.eq(g.shareText.indexOf(w), -1, w); });
   });
-  C('MG-04-06', 'avoids+알레르기 합산 라벨(새우) / possible 유래 라벨(굴) → 라벨 전체 제외 · 고수(avoids만) 포함', function (A, M, ctx) {
+  C('MG-04-06', '[QA round 2 개정] avoids 입력만으로 외부 피해 재료 라벨 계산 — avoids+알레르기 합산 라벨(새우)도 포함 · 알레르기 유래 possible(굴)은 제외 · 고수 포함', function (A, M, ctx) {
     var cards = [
       card('u1', { avoids: ['새우', '고수'] }),
       card('u2', { allergyState: 'disclosed', allergies: ['새우'] }),
@@ -608,10 +611,15 @@
       card('u4', { likes: ['프렌치'] })
     ];
     var g = guide(M, ctx, cards);
-    A.eq(g.share.avoidLabels.indexOf('새우'), -1); A.eq(g.share.avoidLabels.indexOf('굴'), -1);
+    // QA round 2: 회피 입력(avoids)만 반영 → 알레르기 공개 여부가 라벨 집합을 바꾸지 않는다(차분 추론 0).
+    A.ok(g.share.avoidLabels.indexOf('새우') >= 0); A.eq(g.share.avoidLabels.indexOf('굴'), -1);
     A.ok(g.share.avoidLabels.indexOf('고수') >= 0);
-    A.eq(g.shareText.indexOf('새우'), -1); A.eq(g.shareText.indexOf('굴'), -1);
+    A.eq(g.shareText.indexOf('굴'), -1);
+    A.ok(g.shareText.indexOf('피해 주실 재료:') >= 0); A.ok(g.shareText.indexOf('새우') >= 0); A.ok(g.shareText.indexOf('고수') >= 0);
     A.eq(g.internal.betterAvoid.some(function (x) { return x.label === '굴' && x.sources.indexOf('possible') >= 0; }), true);
+    // 같은 avoids 입력에서 u2·u3 의 알레르기 공개를 없애도 외부 요약은 동일
+    var g2 = guide(M, ctx, cards.map(function (c) { return c.userId === 'u2' ? card('u2', {}) : (c.userId === 'u3' ? card('u3', {}) : c); }));
+    A.eq(M.canonicalJSON(g.share), M.canonicalJSON(g2.share));
   });
   C('MG-04-07', 'avoids 에만 있는 내장 1명 → "피해 주실 재료: …, 내장" 포함(인원수 없이)', function (A, M, ctx) {
     var g = guide(M, ctx, [card('u1', { avoids: ['내장'], likes: ['프렌치'] }), card('u2', { avoids: ['고수'], likes: ['프렌치'] })]);
@@ -705,7 +713,7 @@
     A.eq(ga.internal.mustAvoid.some(function (x) { return x.label === '새우'; }), false); // 철회 즉시 계산 제외
     A.eq(M.canonicalJSON(gb.share), M.canonicalJSON(ga.share)); // 전후 외부 요약 동일
     A.eq(ga.shareText.indexOf('새우'), -1); A.eq(ga.shareText.indexOf('미확인'), -1);
-    A.eq(ga.share.menuNames.length, 0); A.ok(ga.share.notices.indexOf(M.NOTICE_CHECK_NEEDED_SHARE) >= 0);
+    A.eq(ga.share.menuNames.length, 0); A.ok(ga.share.notices.indexOf(M.SHARE_MENUS_OMITTED_NOTICE) >= 0); A.eq(ga.share.notices.indexOf(M.NOTICE_CHECK_NEEDED_SHARE), -1);
     A.eq(ga.view.flags.allergyUnconfirmed, true);
     A.eq(ga.internal.candidates.length, 0); A.ok(ga.internal.checkNeededCandidates.length > 0);
   });
@@ -983,12 +991,14 @@
     A.eq(JSON.stringify(g.share).indexOf(M.NOTICE_SINGLE_CARD), -1);
     A.eq(guide(M, ctx, baseCards4).view.preview.singleCardNotice, null);
   });
-  C('R08-03', 'R08 추천 메뉴 이름만 노출 — 선정 근거 인원수·좋아함 표기 0건', function (A, M, ctx) {
+  C('R08-03', '[QA round 2 개정] 외부 요약은 추천 메뉴를 항상 생략(menuNames 0) — 추천 이름·근거 인원수·좋아함 표기 0건', function (A, M, ctx) {
     var g = guide(M, ctx, [card('u1', { likes: ['프렌치', '일식'] }), card('u2', { likes: ['프렌치'] })]);
-    A.ok(g.share.menuNames.length > 0);
-    A.ok(g.share.menuNames.every(function (n) { return typeof n === 'string' && !/\d/.test(n) && n.indexOf('명') < 0; }));
-    var menuLine = g.shareText.split('\n').find(function (l) { return l.indexOf('추천 메뉴:') === 0; }) || '';
-    A.ok(menuLine.indexOf('명') < 0 && menuLine.indexOf('좋아함') < 0);
+    A.eq(g.share.menuNames.length, 0);
+    A.eq(g.shareText.indexOf('추천 메뉴:'), -1);
+    A.ok(g.shareText.indexOf(M.SHARE_MENUS_OMITTED_NOTICE) >= 0);
+    A.ok(g.shareText.indexOf('좋아함') < 0);
+    // 내부 화면의 추천은 그대로 유지(생략은 외부 요약에만)
+    A.ok(g.internal.candidates.length > 0);
   });
   C('R08-04', 'R08 간접 추론 완화 — summary 에 알레르기 유무 변화가 라벨에 새지 않음(요약 라벨 집합 불변)', function (A, M, ctx) {
     var noAllergy = [card('u1', { likes: ['프렌치'], avoids: ['고수'] }), card('u2', { likes: ['프렌치'], avoids: ['고수'] }), card('u3', { likes: ['일식'] })];
@@ -1156,7 +1166,8 @@
     var chk = g.view.sections.filter(function (s) { return s.id === 'check-needed'; })[0];
     A.ok(chk.items.some(function (i) { return i.label.indexOf('식이 관련 항목(유당)') >= 0 && i.label.indexOf('확인') >= 0; }));
     A.eq((JSON.stringify(g.view) + g.shareText).indexOf('허용량은 본인이 확인'), -1);
-    A.ok(g.share.notices.indexOf(M.NOTICE_B1_SHARE) >= 0);
+    A.ok(g.share.notices.indexOf(M.SHARE_MENUS_OMITTED_NOTICE) >= 0);
+    A.eq(g.share.notices.indexOf(M.NOTICE_B1_SHARE), -1);
   });
 
   // ---------- QA-02: 미공개 · 미확인 · 동의 철회 ----------
@@ -1175,16 +1186,20 @@
     A.eq(disclosed.internal.candidates.length, 0); A.eq(hidden.internal.candidates.length, 0);
     A.ok(hidden.internal.checkNeededCandidates.every(function (c) { return c.tier === 'check_needed'; }));
   });
-  C('Q1-19', '[QA-02] 미확인 상태 외부 요약 제한 — none 은 노출 / private·anomaly·확인 필요 후보 존재 시 추천 메뉴 0 + 안내 상수', function (A, M, ctx) {
+  C('Q1-19', '[QA-02 · QA round 2 개정] 외부 요약은 알레르기 상태와 무관 — none·private·anomaly·공개 모두 추천 메뉴 0 · 고정 안내 문구 · canonicalJSON 동일', function (A, M, ctx) {
     var gNone = guide(M, ctx, [card('u1', { likes: ['프렌치'] }), card('u2', { likes: ['프렌치'] })]);
-    A.ok(gNone.share.menuNames.length > 0);
     var gPriv = guide(M, ctx, [card('u1', { likes: ['프렌치'] }), card('u2', { likes: ['프렌치'], allergyState: 'private' })]);
-    A.eq(gPriv.share.menuNames.length, 0); A.ok(gPriv.share.notices.indexOf(M.NOTICE_CHECK_NEEDED_SHARE) >= 0);
     var gAnom = guide(M, ctx, [card('u1', { likes: ['프렌치'] }), card('u2', { likes: ['프렌치'], allergyState: 'disclosed', allergies: [] })]);
-    A.eq(gAnom.share.menuNames.length, 0); A.ok(gAnom.share.notices.indexOf(M.NOTICE_CHECK_NEEDED_SHARE) >= 0);
     var gAll = guide(M, ctx, [card('u1', { allergyState: 'disclosed', allergies: ['새우'], likes: ['프렌치'] }), card('u2', { likes: ['프렌치'] })]);
-    A.eq(gAll.share.menuNames.length, 0); A.ok(gAll.share.notices.indexOf(M.NOTICE_CHECK_NEEDED_SHARE) >= 0);
-    A.ok(M.checkForbidden(gAll.shareText).ok);
+    [gNone, gPriv, gAnom, gAll].forEach(function (g) {
+      A.eq(g.share.menuNames.length, 0);
+      A.deep(g.share.notices, [M.SHARE_RESERVATION_NOTICE, M.SHARE_ALLERGY_NOTICE, M.SHARE_MENUS_OMITTED_NOTICE]);
+      A.ok(M.checkForbidden(g.shareText).ok);
+    });
+    A.eq(M.canonicalJSON(gNone.share), M.canonicalJSON(gPriv.share));
+    A.eq(M.canonicalJSON(gPriv.share), M.canonicalJSON(gAnom.share));
+    A.eq(M.canonicalJSON(gAnom.share), M.canonicalJSON(gAll.share));
+    A.eq(gNone.shareText, gAll.shareText);
   });
 
   // ---------- QA-04 · QA-06: 차분 추론(differential inference) · 소규모 모임 간접 식별 ----------
@@ -1205,15 +1220,18 @@
     A.eq(g1.shareText.indexOf('한 사람의 취향'), -1);
     A.eq(g1.view.preview.singleCardNotice, M.NOTICE_SINGLE_CARD); A.eq(g2.view.preview.singleCardNotice, null);
   });
-  C('Q1-22', '[QA-04] 알레르기 신규 공개(none→disclosed) → 외부 요약에서 추천 메뉴 제거 · 알레르기 원문 0 · 잔여 위험(메뉴 유무 차이)만 문서화', function (A, M, ctx) {
+  C('Q1-22', '[QA round 2 개정] 알레르기 신규 공개(none→disclosed) → 외부 요약 canonicalJSON·shareText 완전 동일 · 추천 메뉴 0 · 알레르기 원문 0 · 미리보기 서명 동일', function (A, M, ctx) {
     var none = guide(M, ctx, [card('u1', { likes: ['프렌치'] }), card('u2', { likes: ['프렌치'] })]);
     var added = guide(M, ctx, [card('u1', { allergyState: 'disclosed', allergies: ['새우', '땅콩'], likes: ['프렌치'] }), card('u2', { likes: ['프렌치'] })]);
-    A.ok(none.share.menuNames.length > 0); A.eq(added.share.menuNames.length, 0);
+    A.eq(none.share.menuNames.length, 0); A.eq(added.share.menuNames.length, 0);
+    A.eq(M.canonicalJSON(none.share), M.canonicalJSON(added.share));
+    A.eq(none.shareText, added.shareText);
     A.eq(added.shareText.indexOf('새우'), -1); A.eq(added.shareText.indexOf('땅콩'), -1);
     A.deep(scanNumbers(added.share, []), []);
-    A.ok(added.share.notices.indexOf(M.NOTICE_CHECK_NEEDED_SHARE) >= 0);
-    // 내용이 바뀌면 미리보기 서명 불일치 → 재확인 필요
-    A.eq(M.verifyPreview(none.view.preview.signature, added.share).ok, false);
+    A.ok(added.share.notices.indexOf(M.SHARE_MENUS_OMITTED_NOTICE) >= 0);
+    // 요약 내용이 바뀌지 않으므로 서명 동일 — 내부 화면(DOM)은 새 알레르기를 반영해 달라진다(의도된 차이).
+    A.eq(M.verifyPreview(none.view.preview.signature, added.share).ok, true);
+    A.ok(added.view.sections.filter(function (s) { return s.id === 'must-avoid'; })[0].items.some(function (i) { return i.label === '새우'; }));
   });
   C('Q1-23', '[QA-06] 외부 공유 화이트리스트 유지 — 금지 키 0 · 숫자 0 · Dining Note 원문 제외(승인 라벨만)', function (A, M, ctx) {
     var cards = [card('u1', { allergyState: 'disclosed', allergies: ['새우'], likes: ['프렌치'], avoids: ['고수'], notes: ['조용한 자리', '제 비밀 메모 원문입니다 010-0000-0000'] }), card('u2', { likes: ['프렌치'], avoids: ['고수'], notes: ['조용한 자리'] })];
@@ -1279,6 +1297,190 @@
     A.ok(cn.length > 0);
     A.ok(cn.every(function (c) { return c.tier === 'check_needed' && c.checkItems.length > 0; }));
     A.ok(g.view.sections.filter(function (s) { return s.id === 'good-match'; })[0].cards.every(function (c) { return c.tier === 'good_match'; }));
+  });
+
+  /* ================================================================ QA round 2 (2026-12-25) — 차분 추론 2차 보강 Q2 */
+  function q2Base() {
+    return [
+      card('u1', { likes: ['프렌치', '일식'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'] }),
+      card('u2', { likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['사케'], notes: ['코스 요리 선호'] }),
+      card('u3', { likes: ['프렌치', '이탈리안'], avoids: ['내장'], noAlcohol: true })
+    ];
+  }
+  function q2With(base, idx, allergy) {
+    return base.map(function (c, i) {
+      if (i !== idx) return c;
+      return card(c.userId, { likes: c.likes, avoids: c.avoids, drinkPrefs: c.drinkPrefs, notes: c.notes, noAlcohol: c.noAlcohol, allergyState: allergy.state || 'none', allergies: allergy.allergies || [] });
+    });
+  }
+  function q2Diff(A, M, ga, gb, label) {
+    A.eq(M.canonicalJSON(ga.share), M.canonicalJSON(gb.share), label + ' canonicalJSON');
+    A.eq(JSON.stringify(ga.share), JSON.stringify(gb.share), label + ' JSON');
+    A.eq(ga.shareText, gb.shareText, label + ' shareText');
+    A.eq(ga.view.preview.previewText, gb.view.preview.previewText, label + ' previewText');
+    A.eq(ga.view.preview.signature, gb.view.preview.signature, label + ' signature');
+    A.eq(ga.share.menuNames.length, 0); A.eq(gb.share.menuNames.length, 0);
+    A.deep(ga.share.notices, gb.share.notices);
+    A.ok(M.checkForbidden(ga.shareText).ok);
+  }
+
+  C('Q2-01', '[QA round 2] 반례① 알레르기 미입력 → 신규 공개 — 외부 요약 canonicalJSON·shareText 완전 동일(메뉴 0 · 고정 고지) · 내부 화면은 달라짐(안전 유지)', function (A, M, ctx) {
+    var base = q2Base();
+    var gNone = guide(M, ctx, base);
+    var gDis = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우', '땅콩'] }));
+    q2Diff(A, M, gNone, gDis, 'none→disclosed');
+    A.eq(gDis.shareText.indexOf('새우'), -1); A.eq(gDis.shareText.indexOf('땅콩'), -1);
+    A.ok(gDis.internal.mustAvoid.some(function (x) { return x.label === '새우'; }));
+    A.ok(gNone.internal.mustAvoid.every(function (x) { return x.sources.indexOf('allergy') < 0; }));
+    A.ok(gNone.internal.candidates.length > 0);
+  });
+  C('Q2-02', '[QA round 2] 반례② 비공개 → 공개 — 외부 요약 완전 동일 · 알레르기 원문 0 · 미리보기 서명 동일', function (A, M, ctx) {
+    var base = q2Base();
+    var gPriv = guide(M, ctx, q2With(base, 1, { state: 'private' }));
+    var gDis = guide(M, ctx, q2With(base, 1, { state: 'disclosed', allergies: ['새우'] }));
+    A.eq(gPriv.view.flags.allergyUnconfirmed, true); A.eq(gDis.view.flags.allergyUnconfirmed, false);
+    q2Diff(A, M, gPriv, gDis, 'private→disclosed');
+    A.eq(gDis.shareText.indexOf('새우'), -1);
+  });
+  C('Q2-03', '[QA round 2] 반례③ 공개 A → 공개 B(새우→땅콩) — 외부 요약 완전 동일', function (A, M, ctx) {
+    var base = q2Base();
+    var ga = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }));
+    var gb = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['땅콩'] }));
+    q2Diff(A, M, ga, gb, 'A→B');
+    A.eq((ga.shareText + gb.shareText).indexOf('새우'), -1); A.eq((ga.shareText + gb.shareText).indexOf('땅콩'), -1);
+  });
+  C('Q2-04', '[QA round 2] 반례④ 공개 → 동의 철회 — 외부 요약 완전 동일 · 철회 즉시 내부 계산에서는 Must Avoid 제거', function (A, M, ctx) {
+    var base = q2Base();
+    var gDis = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }));
+    var gPriv = guide(M, ctx, q2With(base, 0, { state: 'private' }));
+    q2Diff(A, M, gDis, gPriv, 'disclosed→private');
+    A.eq(gDis.internal.mustAvoid.some(function (x) { return x.label === '새우'; }), true);
+    A.eq(gPriv.internal.mustAvoid.some(function (x) { return x.label === '새우'; }), false);
+  });
+  C('Q2-05', '[QA round 2] 반례⑤ 동의 철회 → 재동의 — 직전 공개·미입력·재동의 모두 외부 요약 동일', function (A, M, ctx) {
+    var base = q2Base();
+    var gNone = guide(M, ctx, base);
+    var gPriv = guide(M, ctx, q2With(base, 1, { state: 'private' }));
+    var gAgain = guide(M, ctx, q2With(base, 1, { state: 'disclosed', allergies: ['새우'] }));
+    q2Diff(A, M, gPriv, gAgain, 'withdraw→reconsent');
+    q2Diff(A, M, gNone, gAgain, 'none→reconsent');
+  });
+  C('Q2-06', '[QA round 2] 반례⑥ 미분류 알레르기(B1) → 분류된 알레르기 — 게이트·상태와 무관하게 외부 요약 완전 동일 · likeLabels 유지', function (A, M, ctx) {
+    var base = q2Base();
+    var gNone = guide(M, ctx, base);
+    var gUnc = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['모름'] }));
+    var gCls = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }));
+    A.eq(gUnc.view.gate.id, 'B1'); A.eq(gCls.view.gate.id !== 'B1', true);
+    q2Diff(A, M, gNone, gUnc, 'none→unclassified');
+    q2Diff(A, M, gUnc, gCls, 'unclassified→classified');
+    A.ok(gUnc.share.likeLabels.length > 0); A.deep(gUnc.share.likeLabels, gNone.share.likeLabels);
+    A.deep(gUnc.share.drinkLabels, gNone.share.drinkLabels);
+  });
+  C('Q2-07', '[QA round 2] 반례⑦ 1인·2인·3인 및 일반 규모(8인) 모임 — 동일 비민감 입력이면 외부 요약 동일 · 숫자 0 · 단일 카드 경고는 내부 미리보기 전용', function (A, M, ctx) {
+    function grp(n) {
+      var arr = [];
+      for (var i = 1; i <= n; i++) arr.push(card('u' + i, { likes: ['프렌치', '일식'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'], allergyState: 'disclosed', allergies: ['새우'] }));
+      return arr;
+    }
+    var gs = [1, 2, 3, 8].map(function (n) { return guide(M, ctx, grp(n)); });
+    gs.forEach(function (g) {
+      A.eq(M.canonicalJSON(g.share), M.canonicalJSON(gs[0].share));
+      A.eq(g.shareText, gs[0].shareText);
+      A.deep(scanNumbers(g.share, []), []);
+      A.ok(!/\d+\s*(명|장|건)/.test(g.shareText));
+      A.eq(g.shareText.indexOf('명함'), -1);
+    });
+    A.eq(gs[0].view.preview.singleCardNotice, M.NOTICE_SINGLE_CARD);
+    A.eq(gs[1].view.preview.singleCardNotice, null);
+    A.eq(gs[3].view.preview.singleCardNotice, null);
+  });
+  C('Q2-08', '[QA round 2] 반례⑧ 복수 참석자의 알레르기 공개·변경·철회 — 세 상태의 외부 요약 완전 동일', function (A, M, ctx) {
+    var base = q2Base();
+    var sA = q2With(q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }), 1, { state: 'disclosed', allergies: ['땅콩'] });
+    var sB = q2With(q2With(base, 0, { state: 'private' }), 1, { state: 'disclosed', allergies: ['밀'] });
+    sB = q2With(sB, 2, { state: 'disclosed', allergies: ['우유'] });
+    var sC = base;
+    var ga = guide(M, ctx, sA), gb = guide(M, ctx, sB), gc = guide(M, ctx, sC);
+    q2Diff(A, M, ga, gb, 'multi-A→B');
+    q2Diff(A, M, gb, gc, 'multi-B→C');
+    ['새우', '땅콩', '우유'].forEach(function (w) { A.eq((ga.shareText + gb.shareText + gc.shareText).indexOf(w), -1, w); });
+  });
+  C('Q2-09', '[QA round 2] 반례⑨ 미리보기 생성 후 권한 변경(공개→비공개·미입력→공개) — 미리보기 서명·텍스트·교체 요약 동일(재현 가능한 변경 없음)', function (A, M, ctx) {
+    var base = q2Base();
+    var gDis = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }));
+    var gPriv = guide(M, ctx, q2With(base, 0, { state: 'private' }));
+    var gNone = guide(M, ctx, base);
+    var gDis2 = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우', '땅콩'] }));
+    A.eq(M.verifyPreview(gDis.view.preview.signature, gPriv.share).ok, true);
+    A.eq(M.verifyPreview(gNone.view.preview.signature, gDis2.share).ok, true);
+    A.eq(gDis.view.preview.previewText, gPriv.shareText);
+    A.eq(gDis.view.preview.previewText, gDis2.shareText);
+    // 비교 기준: 비민감 내용이 바뀌면(선호 추가) 서명 불일치 → 무효화·재확인 경로가 살아 있음
+    var gLikes = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }).map(function (c) { return c.userId === 'u1' ? card('u1', { likes: ['프렌치', '일식', '스페인'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'], allergyState: 'disclosed', allergies: ['새우'] }) : c; }));
+    A.eq(M.verifyPreview(gDis.view.preview.signature, gLikes.share).ok, false);
+    A.ok(gLikes.shareText !== gDis.shareText);
+  });
+  C('Q2-10', '[QA round 2] 반례⑩ 공유/복사 직전 권한 변경 — 복사 대상 텍스트가 변경 전 미리보기와 같은 민감정보 0 텍스트', function (A, M, ctx) {
+    var base = q2Base();
+    var gPreview = guide(M, ctx, q2With(base, 0, { state: 'private' }));
+    var fresh = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['새우'] }));
+    var v = M.verifyPreview(gPreview.view.preview.signature, fresh.share);
+    A.eq(v.ok, true);
+    A.eq(fresh.shareText, gPreview.view.preview.previewText);
+    ['새우', '알레르기 보유', '미확인'].forEach(function (w) { A.eq(fresh.shareText.indexOf(w), -1, w); });
+    A.eq(fresh.share.menuNames.length, 0);
+  });
+  C('Q2-11', '[QA round 2] 외부 요약 화이트리스트·고정 문구 — 키 9종 · notices 고정 3종 · 숫자 0 · 금지 키 0 · 금지 표현 0', function (A, M, ctx) {
+    var g = guide(M, ctx, q2With(q2Base(), 0, { state: 'disclosed', allergies: ['새우'] }));
+    A.eq(Object.keys(g.share).sort().join(','), 'avoidLabels,diningLabels,drinkLabels,footer,header,likeLabels,menuNames,noAlcohol,notices');
+    A.deep(g.share.notices, [M.SHARE_RESERVATION_NOTICE, M.SHARE_ALLERGY_NOTICE, M.SHARE_MENUS_OMITTED_NOTICE]);
+    A.deep(scanNumbers(g.share, []), []);
+    A.deep(scanKeys(g.share, ['userId', 'uniqueUsers', 'rawKey', 'rawKeys', 'handle', 'sources', 'allergies', 'allergyItems'], []), []);
+    A.eq(JSON.stringify(g.share).indexOf('allerg'), -1);
+    A.ok(M.checkForbidden(g.shareText).ok); A.ok(M.checkGuaranteePhrases(g.shareText).ok);
+    A.ok(g.shareText.indexOf(M.NOTICE_IRREVOCABLE) >= 0 || g.shareText.indexOf('철회할 수 없습니다') >= 0);
+    A.ok(g.shareText.split('\n').length <= 15);
+  });
+  C('Q2-12', '[QA round 2] 외부 메뉴 생략은 안전 완화가 아님 — 내부 Must Avoid·확인 필요 후보 판정은 그대로 유지', function (A, M, ctx) {
+    var g = guide(M, ctx, q2With(q2Base(), 0, { state: 'disclosed', allergies: ['새우'] }));
+    A.eq(g.view.sections[0].id, 'must-avoid');
+    A.ok(g.view.sections[0].items.some(function (i) { return i.label === '새우'; }));
+    A.eq(g.internal.candidates.length, 0);
+    A.ok(g.internal.checkNeededCandidates.length > 0);
+    A.ok(g.internal.checkNeededCandidates.every(function (c) { return c.tier === 'check_needed'; }));
+    A.eq(g.share.menuNames.length, 0);
+    // 쌀국수×밀 — 구성요소별 확인 필요 후보 유지(QA-01)
+    var gRice = guide(M, ctx, [card('u1', { allergyState: 'disclosed', allergies: ['밀'], likes: ['중식'] })]);
+    A.eq(gRice.internal.candidates.some(function (c) { return c.name === '쌀국수'; }), false);
+    A.ok(gRice.internal.checkNeededCandidates.some(function (c) { return c.name === '쌀국수' && c.scopeNotes && c.scopeNotes.length > 0; }));
+  });
+  C('Q2-13', '[QA round 2] avoidLabels 는 avoids 입력만 반영 — 알레르기 공개가 회피 라벨을 추가·삭제하지 않음', function (A, M, ctx) {
+    var base = q2Base();
+    var g1 = guide(M, ctx, q2With(base, 1, { state: 'none' }));
+    var g2 = guide(M, ctx, q2With(base, 1, { state: 'disclosed', allergies: ['새우', '땅콩'] }));
+    A.deep(g1.share.avoidLabels, g2.share.avoidLabels);
+    A.ok(g2.share.avoidLabels.indexOf('고수') >= 0); A.ok(g2.share.avoidLabels.indexOf('내장') >= 0);
+    A.eq(g2.share.avoidLabels.indexOf('새우'), -1); A.eq(g2.share.avoidLabels.indexOf('땅콩'), -1);
+    // 회피 입력에 새우가 있으면 알레르기 공개 여부와 무관하게 새우가 그대로 남는다
+    var c1 = [card('u1', { likes: ['프렌치'], avoids: ['새우'] }), card('u2', { likes: ['프렌치'] })];
+    var c2 = [card('u1', { likes: ['프렌치'], avoids: ['새우'] }), card('u2', { likes: ['프렌치'], allergyState: 'disclosed', allergies: ['새우'] })];
+    var ga = guide(M, ctx, c1), gb = guide(M, ctx, c2);
+    A.ok(ga.share.avoidLabels.indexOf('새우') >= 0); A.deep(ga.share.avoidLabels, gb.share.avoidLabels);
+    A.eq(M.canonicalJSON(ga.share), M.canonicalJSON(gb.share));
+  });
+  C('Q2-14', '[QA round 2] likeLabels·drinkLabels·diningLabels·noAlcohol 는 게이트(B1)·알레르기 상태와 무관하게 동일', function (A, M, ctx) {
+    var base = q2Base();
+    var gNone = guide(M, ctx, base);
+    var gB1 = guide(M, ctx, q2With(base, 0, { state: 'disclosed', allergies: ['모름'] }));
+    var gPriv = guide(M, ctx, q2With(base, 0, { state: 'private' }));
+    [gB1, gPriv].forEach(function (g) {
+      A.deep(g.share.likeLabels, gNone.share.likeLabels);
+      A.deep(g.share.drinkLabels, gNone.share.drinkLabels);
+      A.deep(g.share.diningLabels, gNone.share.diningLabels);
+      A.eq(g.share.noAlcohol, gNone.share.noAlcohol);
+    });
+    A.ok(gNone.share.likeLabels.length > 0); A.ok(gNone.share.drinkLabels.length > 0); A.ok(gNone.share.diningLabels.length > 0);
+    A.eq(gNone.share.noAlcohol, true);
   });
 
   global.MenuGuideCases = { cases: LIST };

@@ -164,6 +164,36 @@ def fixture_cards_withdrawal():
     ]
 
 
+def fixture_cards_q2(allergy=None):
+    """QA round 2 차분 추론 — 비민감 입력(선호·회피·음료·Dining Note·noAlcohol) 고정, 알레르기 상태만 바꾼다.
+    allergy: {'u1': {'state': 'disclosed', 'items': ['새우']}, ...} — 없는 사람은 explicit_none(알레르기 미입력 = none)."""
+    allergy = allergy or {}
+    base = [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치", "일식"], "avoids": ["고수"], "drinkPrefs": ["와인"], "notes": ["조용한 자리"]}},
+        {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": ["사케"], "notes": ["코스 요리 선호"]}},
+        {"userId": "u3", "card": {"nameKo": "가상 C", "likes": ["프렌치", "이탈리안"], "avoids": ["내장"], "drinkPrefs": [], "noAlcohol": True, "notes": []}},
+    ]
+    out = []
+    for c in base:
+        a = allergy.get(c["userId"], {"state": "explicit_none"})
+        if a.get("state") == "none":
+            a = {"state": "explicit_none"}
+        out.append({"userId": c["userId"], "card": dict(c["card"]),
+                    "allergy": {"state": a.get("state", "explicit_none"), "items": list(a.get("items", []))}})
+    return out
+
+
+def fixture_cards_q2_group(n, allergy=None):
+    """1인·2인·3인·8인 모임 — 모든 참석자 비민감 입력 동일."""
+    allergy = allergy or {"state": "disclosed", "items": ["새우"]}
+    people = []
+    for i in range(n):
+        people.append({"userId": "g%d" % (i + 1),
+                       "card": {"nameKo": "가상 %d" % (i + 1), "likes": ["프렌치", "일식"], "avoids": ["고수"], "drinkPrefs": ["와인"], "notes": ["조용한 자리"]},
+                       "allergy": {"state": allergy.get("state", "explicit_none"), "items": list(allergy.get("items", []))}})
+    return people
+
+
 QA_APP_PAGE = """<!doctype html>
 <html lang="ko" data-app-theme="Deep Teal">
 <head>
@@ -556,16 +586,19 @@ def run_qa_round1(browser):
     check("Q1-B7", "[Stage 5.5 대조] 코드 스캔 — menu-guide-model/view 에 localStorage·sessionStorage·indexedDB·cookie 사용 0 (상태는 메모리뿐)",
           len(hits) == 0, hits[:5])
 
-    # Q1-B8 최상위 내비게이션 정합성 확인 (승인안: 내 카드 · 내 모임 · 명함첩)
+    # Q1-B8 최상위 내비게이션 정합성 확인 — QA round 2 PO 확정: 최상위 [내 카드 · 내 모임 · 명함첩], 하위 [저장한 명함 · 검색 · 팔로워 · 요청]
     page2 = context.new_page()
     page2.goto(BASE + "/v3/index.html")
     page2.wait_for_function("window.__tc3Ready === true", timeout=15000)
     page2.evaluate("window.__tc3App.show('following', {})")
     page2.wait_for_timeout(250)
     nav = page2.evaluate("""() => ({ top: Array.from(document.querySelectorAll('#top button')).map(b => b.textContent),
-      sub: Array.from(document.querySelectorAll('#sub button')).map(b => b.textContent) })""")
-    check("Q1-B8", "[QA-04] 최상위 내비게이션 정합성 — 현황: 최상위 [내 카드·내 모임·네트워크] · 명함첩은 하위 탭 → 승인안 [내 카드·내 모임·명함첩] 과 불일치(사유·권고 보고, 미수정)",
-          nav["top"] == ["내 카드", "내 모임", "네트워크"] and "명함첩" in nav["sub"], nav)
+      sub: Array.from(document.querySelectorAll('#sub button')).map(b => b.textContent),
+      topAria: document.querySelector('#top').getAttribute('aria-label'), subAria: document.querySelector('#sub').getAttribute('aria-label'),
+      pressed: Array.from(document.querySelectorAll('#top button[aria-pressed="true"]')).map(b => b.textContent) })""")
+    check("Q1-B8", "[QA round 2 반영] 최상위 내비게이션 정합성 — 최상위 [내 카드·내 모임·명함첩] · 하위 [저장한 명함·검색·팔로워·요청] · '네트워크' 라벨 0 · 하위 중복 '명함첩' 0 · aria-label 유지",
+          nav["top"] == ["내 카드", "내 모임", "명함첩"] and nav["sub"][:4] == ["저장한 명함", "검색", "팔로워", "요청"] and "네트워크" not in nav["top"] and "명함첩" not in nav["sub"]
+          and nav["topAria"] == "주요 메뉴" and nav["subAria"] == "하위 메뉴" and nav["pressed"] == ["명함첩"], nav)
     page2.close()
 
     # Q1-B9 실제 앱(가상 모임) — 확인 필요 후보 렌더 · 콘솔 오류 0
@@ -594,6 +627,187 @@ def run_qa_round1(browser):
     print("  QA round1 UI 오류:", len(errs))
 
 
+Q2_SNAPSHOT_JS = """() => {
+  const g = window.__view.getGuide();
+  const d = document.querySelector('[data-mg-preview]');
+  const M = TasteCardV3.MenuGuideModel;
+  return {
+    html: d ? d.innerHTML : '', text: d ? d.innerText : '',
+    previewText: (document.querySelector('[data-mg-preview-text]') || {}).textContent || '',
+    notices: Array.from(document.querySelectorAll('[data-mg-notice]')).map(e => e.getAttribute('data-mg-notice') + '=' + e.textContent),
+    canonical: g ? M.canonicalJSON(g.share) : null,
+    shareText: g ? g.shareText : null,
+    menuNames: g ? g.share.menuNames : null,
+    sig: g ? g.view.preview.signature : null
+  };
+}"""
+
+
+def q2_open_and_copy(page):
+    """미리보기 열기 → 렌더 DOM·텍스트 스냅샷 → 복사 실행 → 실제 클립보드 읽기."""
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(120)
+    snap = page.evaluate(Q2_SNAPSHOT_JS)
+    res = page.evaluate("""async () => { const r = await window.__view.copy(); let clip = '';
+      try { clip = await navigator.clipboard.readText(); } catch (e) { clip = '__ERR__' + e.message; }
+      return { r: r, clip: clip, writes: window.__view.getState().clipboardWrites }; }""")
+    page.wait_for_timeout(60)
+    snap["copyResult"] = res.get("r")
+    snap["clip"] = res.get("clip")
+    snap["writes"] = res.get("writes")
+    return snap
+
+
+def run_qa_round2(browser):
+    print("\n== QA round 2 UI/DOM (차분 추론 렌더 DOM·클립보드 출력 · 명함첩 내비게이션)")
+    context = new_context(browser)
+    page = context.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+    page.on("console", lambda m: errs.append("console." + m.type + ": " + m.text) if m.type == "error" else None)
+    page.goto(BASE + "/__mg_fixture.html")
+    page.wait_for_function("window.__mountFixture !== undefined", timeout=10000)
+
+    states = [
+        ("none", {}),
+        ("private", {"u1": {"state": "not_disclosed"}}),
+        ("disclosed_shrimp", {"u1": {"state": "disclosed", "items": ["새우"]}}),
+        ("disclosed_peanut", {"u1": {"state": "disclosed", "items": ["땅콩"]}}),
+        ("disclosed_both", {"u1": {"state": "disclosed", "items": ["새우", "땅콩"]}}),
+        ("unclassified", {"u1": {"state": "disclosed", "items": ["모름"]}}),
+        ("multi", {"u1": {"state": "disclosed", "items": ["새우"]}, "u2": {"state": "disclosed", "items": ["땅콩"]}, "u3": {"state": "disclosed", "items": ["밀"]}}),
+        ("multi_withdraw", {"u1": {"state": "not_disclosed"}, "u2": {"state": "disclosed", "items": ["땅콩"]}}),
+    ]
+    snaps = {}
+    for name, al in states:
+        mount_fixture(page, fixture_cards_q2(al))
+        snaps[name] = q2_open_and_copy(page)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(40)
+
+    base = snaps["none"]
+    clip_ok = all(not str(s["clip"]).startswith("__ERR__") for s in snaps.values())
+    check("Q2-B0", "[QA round 2] 실제 클립보드 읽기 가능 · 복사 성공 · 클립보드 출력은 공유 요약 텍스트와 글자 단위 일치",
+          clip_ok and all(s["copyResult"].get("ok") and s["copyResult"].get("copied") for s in snaps.values())
+          and all(s["clip"] == s["shareText"] for s in snaps.values()) and base["clip"].startswith("[모임 메뉴 참고사항"), (base["copyResult"], repr(str(base["clip"])[:120])))
+
+    # 1~6 · 8: 상태만 다른 7개 시나리오 — 렌더 DOM(innerHTML·innerText)·미리보기 텍스트·클립보드·canonicalJSON 모두 동일
+    same = all(s["html"] == base["html"] and s["text"] == base["text"] and s["previewText"] == base["previewText"]
+               and s["clip"] == base["clip"] and s["canonical"] == base["canonical"] and s["shareText"] == base["shareText"]
+               for s in snaps.values())
+    diffs = [n for n, s in snaps.items() if s["html"] != base["html"] or s["clip"] != base["clip"] or s["canonical"] != base["canonical"]]
+    check("Q2-B1", "[QA round 2] 반례①~⑥·⑧ — 미입력·비공개·공개(새우/땅콩/둘)·미분류(모름)·복수 참석자 공개·철회·재공개: 렌더 DOM·미리보기 텍스트·클립보드·canonicalJSON 완전 동일",
+          same and not diffs, diffs)
+    check("Q2-B2", "[QA round 2] 외부 요약 미리보기 — 추천 메뉴 줄 0 · 고정 안내 3종(예약 인원·알레르기 미포함·추천 메뉴 생략) · 알레르기 원문 0 · 숫자 인원 표기 0",
+          all(s["menuNames"] == [] for s in snaps.values())
+          and all(("추천 메뉴:" not in s["previewText"]) and ("새우" not in s["previewText"]) and ("땅콩" not in s["previewText"]) and ("밀" not in s["previewText"])
+                  and all(n in s["previewText"] for n in ["실제 예약 인원은 따로 확인해 주세요", "이 요약에는 알레르기 정보가 포함되지 않았습니다", "추천 메뉴와 알레르기 정보가 담겨 있지 않습니다"])
+                  and ("명함" not in s["previewText"]) for s in snaps.values()),
+          (base["previewText"][:160],))
+
+    # ⑦ 1인·2인·3인·8인 모임 — 동일 비민감 입력 → 요약 텍스트·클립보드·canonicalJSON 동일 · 단일 카드 경고만 내부 미리보기(공개 카드 수 안내)
+    group = {}
+    for n in [1, 2, 3, 8]:
+        mount_fixture(page, fixture_cards_q2_group(n))
+        group[n] = q2_open_and_copy(page)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(40)
+    g_ok = all(group[n]["previewText"] == group[1]["previewText"] and group[n]["clip"] == group[1]["clip"]
+               and group[n]["canonical"] == group[1]["canonical"] for n in [2, 3, 8])
+    g_notice = (any("single-card" in x for x in group[1]["notices"])) and all(not any("single-card" in x for x in group[n]["notices"]) for n in [2, 3, 8])
+    check("Q2-B3", "[QA round 2] 반례⑦ 1인·2인·3인·8인 모임 — 미리보기 요약 텍스트·클립보드·canonicalJSON 동일 · 차이는 내부 미리보기 전용 단일 카드 경고(공개 카드 수 안내, 알레르기 무관)뿐",
+          g_ok and g_notice and all(group[n]["menuNames"] == [] for n in group), (g_ok, g_notice, [group[n]["notices"] for n in [1, 2]]))
+
+    # ⑨ 미리보기 생성 후 권한 변경 (공개 → 비공개): 재조회 후 서명 동일 → 복사 성공 · 클립보드 = 변경 전 미리보기 텍스트
+    mount_fixture(page, fixture_cards_q2({"u1": {"state": "disclosed", "items": ["새우"]}}))
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(120)
+    pre9 = page.evaluate(Q2_SNAPSHOT_JS)
+    page.evaluate("() => { window.__cards[0].allergy = { state: 'not_disclosed' }; }")
+    r9 = page.evaluate("""async () => { const r = await window.__view.copy(); let clip = ''; try { clip = await navigator.clipboard.readText(); } catch (e) { clip = '__ERR__'; }
+      return { r: r, clip: clip, err: !!document.querySelector('[data-mg-error="preview-invalidated"]'), dialog: document.querySelectorAll('dialog').length,
+               now: (document.querySelector('[data-mg-preview-text]') || {}).textContent || '' }; }""")
+    check("Q2-B4", "[QA round 2] 반례⑨ 미리보기 생성 후 권한 변경(공개→비공개) — 재조회 시 요약 내용 동일 → 복사 성공 · 클립보드·미리보기 텍스트 변경 전과 글자 단위 동일 · 알레르기 원문 0",
+          r9["r"].get("ok") and r9["r"].get("copied") and r9["clip"] == pre9["previewText"] and r9["now"] == pre9["previewText"]
+          and not r9["err"] and r9["dialog"] == 1 and ("새우" not in r9["clip"]), (r9["r"], repr(r9["clip"][:80])))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(40)
+
+    # ⑩ 공유 직전 권한 변경 (미입력 → 공개): 공유 출력 = 변경 전 미리보기 텍스트
+    mount_fixture(page, fixture_cards_q2({}))
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(120)
+    pre10 = page.evaluate(Q2_SNAPSHOT_JS)
+    r10 = page.evaluate("""async () => { window.__sharedText = null;
+      navigator.share = async function (d) { window.__sharedText = d.text; };
+      window.__cards[0].allergy = { state: 'disclosed', items: ['새우', '땅콩'] };
+      const r = await window.__view.share();
+      return { r: r, shared: window.__sharedText, sig: window.__view.getState().previewSession ? window.__view.getState().previewSession.signature : null }; }""")
+    check("Q2-B5", "[QA round 2] 반례⑩ 공유 직전 권한 변경(미입력→공개) — 재조회·재검증 후 공유 출력 = 변경 전 미리보기 텍스트와 완전 동일 · 알레르기 원문 0 · 추천 메뉴 0",
+          r10["r"].get("ok") and r10["r"].get("shared") and r10["shared"] == pre10["previewText"]
+          and ("새우" not in r10["shared"]) and ("땅콩" not in r10["shared"]) and ("추천 메뉴:" not in r10["shared"]), (r10["r"], repr(str(r10["shared"])[:80])))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(40)
+
+    # 명함첩 내비게이션 — 모바일·태블릿·데스크톱 라벨 일관성 · 라우팅·링크 호환 유지
+    page2 = context.new_page()
+    page2.goto(BASE + "/v3/index.html")
+    page2.wait_for_function("window.__tc3Ready === true", timeout=15000)
+    navs = {}
+    for w, h in [(390, 844), (768, 1024), (1280, 800)]:
+        page2.set_viewport_size({"width": w, "height": h})
+        page2.wait_for_timeout(120)
+        page2.locator('#top button[data-mode="following"]').click()
+        page2.wait_for_timeout(180)
+        navs["%dx%d" % (w, h)] = page2.evaluate("""() => ({ top: Array.from(document.querySelectorAll('#top button')).map(b => b.textContent),
+          sub: Array.from(document.querySelectorAll('#sub button')).map(b => b.textContent),
+          topVis: Array.from(document.querySelectorAll('#top button')).every(b => b.getBoundingClientRect().width > 0),
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth })""")
+        page2.locator('#top button[data-mode="card"]').click()
+        page2.wait_for_timeout(180)
+    page2.set_viewport_size({"width": 390, "height": 844})
+    nav_ok = all(v["top"] == ["내 카드", "내 모임", "명함첩"] and v["sub"][:4] == ["저장한 명함", "검색", "팔로워", "요청"] and v["topVis"] and v["overflow"] <= 0 for v in navs.values())
+    # 내부 라우팅·링크 호환: 최상위 명함첩 클릭 → following, 하위 검색 클릭 → search · 기존 직접 호출 유지
+    page2.locator('#top button[data-mode="following"]').click()
+    page2.wait_for_timeout(200)
+    m1 = page2.evaluate("window.__tc3App.state.mode")
+    h1 = page2.evaluate("document.querySelector('#root h1') ? document.querySelector('#root h1').textContent : ''")
+    page2.locator('#sub button[data-sub="search"]').click()
+    page2.wait_for_timeout(200)
+    m2 = page2.evaluate("window.__tc3App.state.mode")
+    page2.evaluate("window.__tc3App.show('following', {})")
+    page2.wait_for_timeout(200)
+    m3 = page2.evaluate("window.__tc3App.state.mode")
+    check("Q2-B6", "[QA round 2] 최상위 '명함첩' 내비게이션 — 390·768·1280 모두 동일 라벨 · 최상위 클릭 → following(저장한 명함 h1) · 하위 검색 → search · 기존 라우트 호출 유지 · 가로 넘침 0",
+          nav_ok and m1 == "following" and h1 == "저장한 명함" and m2 == "search" and m3 == "following", (navs, m1, h1, m2, m3))
+    page2.close()
+
+    # 실제 v3 앱(가상 모임 qa-r1-room) — 외부 요약 미리보기: 추천 메뉴 0 · 알레르기 원문 0 · 고정 안내 3종 · 콘솔 오류 0
+    page3 = context.new_page()
+    app_errs = []
+    page3.on("pageerror", lambda e: app_errs.append(str(e)))
+    page3.on("console", lambda m: app_errs.append(m.text) if m.type == "error" else None)
+    page3.goto(BASE + "/__mg_qa_app.html")
+    page3.wait_for_function("window.__tc3Ready === true", timeout=15000)
+    page3.evaluate("window.__tc3App.show('room', {slug:'qa-r1-room'})")
+    page3.wait_for_timeout(300)
+    page3.locator('#root [data-room-tab="taste"]').click()
+    page3.wait_for_timeout(220)
+    page3.locator('#root [data-taste-view="menu-guide"]').click()
+    page3.wait_for_timeout(900)
+    page3.locator('#root [data-mg-action="preview"]').click()
+    page3.wait_for_timeout(150)
+    pt = page3.evaluate("() => { const e = document.querySelector('[data-mg-preview-text]'); return { t: e ? e.textContent : '', notices: document.querySelectorAll('[data-mg-notice]').length, hasAllergy: !!document.querySelector('#root [data-mg-section=\"must-avoid\"] .badge-allergy') }; }")
+    check("Q2-B7", "[QA round 2] 실제 v3 앱(가상 모임) 외부 요약 미리보기 — 추천 메뉴 줄 0 · 알레르기 원문 0 · 고정 안내 3종 · 내부 화면 Must Avoid 유지 · 콘솔 오류 0",
+          ("새우" not in pt["t"]) and ("추천 메뉴:" not in pt["t"]) and pt["hasAllergy"]
+          and all(n in pt["t"] for n in ["실제 예약 인원은 따로 확인해 주세요", "이 요약에는 알레르기 정보가 포함되지 않았습니다", "추천 메뉴와 알레르기 정보가 담겨 있지 않습니다"])
+          and pt["notices"] == 3 and len(app_errs) == 0, (pt["t"][:160], pt["notices"], pt["hasAllergy"], app_errs[:3]))
+    page3.keyboard.press("Escape")
+    page3.close()
+    context.close()
+    print("  QA round2 UI 오류:", len(errs))
+
+
 def shots(browser):
     print("\n== 스크린샷 저장: " + SHOTS)
     context = new_context(browser, 390, 844)
@@ -620,11 +834,30 @@ def shots(browser):
     mount_fixture(page, fixture_cards_french_none())
     scroll_to("good-match")
     page.screenshot(path=os.path.join(SHOTS, "04_good-match_french-balanced_390x844.png"))
-    # 05 미리보기 요약
+    # 05 미리보기 요약 (QA round 2: 상태 무관 고정 요약)
     mount_fixture(page, fixture_cards_goodmatch())
     page.locator('[data-mg-action="preview"]').click()
     page.wait_for_timeout(150)
     page.screenshot(path=os.path.join(SHOTS, "05_preview-summary_390x844.png"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(80)
+    # 12/13 차분 추론 보완 — 미입력(none) vs 공개(disclosed) vs 미분류(B1) 외부 요약 미리보기(대화상자만 캡처 → 픽셀 동일 확인)
+    mount_fixture(page, fixture_cards_q2({}))
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(150)
+    page.locator('[data-mg-preview]').screenshot(path=os.path.join(SHOTS, "12_preview-diff-none_390x844.png"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(60)
+    mount_fixture(page, fixture_cards_q2({"u1": {"state": "disclosed", "items": ["새우"]}}))
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(150)
+    page.locator('[data-mg-preview]').screenshot(path=os.path.join(SHOTS, "13_preview-diff-disclosed_390x844.png"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(60)
+    mount_fixture(page, fixture_cards_q2({"u1": {"state": "disclosed", "items": ["모름"]}}))
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(150)
+    page.locator('[data-mg-preview]').screenshot(path=os.path.join(SHOTS, "13b_preview-diff-unclassified-b1_390x844.png"))
     page.keyboard.press("Escape")
     page.wait_for_timeout(80)
     # 06 B1 미분류 보류
@@ -671,6 +904,31 @@ def shots(browser):
     page3.wait_for_timeout(120)
     page3.screenshot(path=os.path.join(SHOTS, "11_real-app_check-needed-candidates_390x844.png"))
     context3.close()
+
+    # 14/15 최상위 명함첩 내비게이션 — 실제 v3 앱(가상 데이터) 모바일
+    context4 = new_context(browser, 390, 844)
+    page4 = context4.new_page()
+    page4.goto(BASE + "/v3/index.html")
+    page4.wait_for_function("window.__tc3Ready === true", timeout=15000)
+    page4.wait_for_timeout(200)
+    page4.screenshot(path=os.path.join(SHOTS, "14_nav-top-mycard_390x844.png"))
+    page4.locator('#top button[data-mode="following"]').click()
+    page4.wait_for_timeout(250)
+    page4.screenshot(path=os.path.join(SHOTS, "15_nav-following-saved-cards_390x844.png"))
+    page4.locator('#top button[data-mode="gatherings"]').click()
+    page4.wait_for_timeout(250)
+    page4.screenshot(path=os.path.join(SHOTS, "15b_nav-gatherings_390x844.png"))
+    context4.close()
+
+    # 16 태블릿 768×1024 — 최상위 명함첩 + 차분 추론 미리보기
+    context5 = new_context(browser, 768, 1024)
+    page5 = context5.new_page()
+    page5.goto(BASE + "/v3/index.html")
+    page5.wait_for_function("window.__tc3Ready === true", timeout=15000)
+    page5.locator('#top button[data-mode="following"]').click()
+    page5.wait_for_timeout(250)
+    page5.screenshot(path=os.path.join(SHOTS, "16_nav-tablet-768x1024.png"))
+    context5.close()
     print("  저장:", sorted(os.listdir(SHOTS)))
 
 
@@ -689,6 +947,7 @@ def main():
         pure = run_pure(browser)
         run_ui(browser)
         run_qa_round1(browser)
+        run_qa_round2(browser)
         shots(browser)
         browser.close()
     check_docs()

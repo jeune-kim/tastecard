@@ -3,7 +3,8 @@
    ------------------------------------------------------------
    Stage 4A.7 의 18 라우트 · 19 화면을 모두 유지하고,
    Stage 4B.3 디자인 프로토타입의 '명함 컬러(theme)' · '공유 미리보기(share)' 라우트를 더합니다.
-   최상위 3탭: 내 카드 / 내 모임 / 네트워크 (4A.7 유지 · 하단 탭은 표시용).
+   최상위 3탭: 내 카드 / 내 모임 / 명함첩 (QA round 2 PO 확정 — 기존 '네트워크' 라벨만 변경 · 라우트 키·데이터 경로 유지).
+   하위 탭: 최상위 '명함첩' 과 중복을 피하기 위해 기존 하위 '명함첩' 라벨을 '저장한 명함' 으로 조정.
    ============================================================ */
 (function (global, factory) {
   var api = factory(global);
@@ -15,12 +16,12 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (global) {
   'use strict';
 
-  var top = [['card', '내 카드'], ['gatherings', '내 모임'], ['following', '네트워크']];
+  var top = [['card', '내 카드'], ['gatherings', '내 모임'], ['following', '명함첩']];
 
   var branches = {
     card: [['card', '내 명함'], ['theme', '명함 컬러'], ['share', '공유 미리보기'], ['settings', '개인정보 설정'], ['account', '계정 설정'], ['blocks', '차단 목록']],
     gatherings: [],
-    following: [['following', '명함첩'], ['search', '검색'], ['followers', '팔로워'], ['inbox', '요청']]
+    following: [['following', '저장한 명함'], ['search', '검색'], ['followers', '팔로워'], ['inbox', '요청']]
   };
 
   /* 4A.7 18 라우트: card settings blocks gatherings room roomForm roomPerson following archive records view search person send followers permissions inbox sent

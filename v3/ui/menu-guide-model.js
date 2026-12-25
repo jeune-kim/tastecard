@@ -5,6 +5,7 @@
    · 입력: cards_view 결과(RLS 필터된 배열) + 정적 시드 JSON(menu-guide-lexicon.json · menu-catalog.ko.json).
    · 기준: tastecard-menu-guide-design-v2-2026-12-24.md + v2.1 정오표(우선) + 추가 수용 기준 R01~R08.
    · 출력 계층: Internal(계산 전용 · Set/rawKey 포함) → ViewModel(화면용 · count:number) → ShareDTO(외부 공유 · 숫자 없음)
+   · QA round 2: ShareDTO 는 알레르기 상태에 의존하지 않는 비민감 정보만 담는다(추천 메뉴 항상 생략 · 고정 안내 문구 · 회피 라벨은 avoids 입력만).
    · 금지 표현 검사(부정형 고지 허용) 확인 함수 포함.
    · Stage 5.4.3: 새 RPC·새 조회 경로 없음 — cards_view 결과만 소비.
    ============================================================ */
@@ -36,6 +37,10 @@
   var SHARE_FOOTER = '※ 이 요약은 복사 시점 기준입니다. 이미 복사·공유된 외부 사본은 철회할 수 없습니다.';
   var SHARE_RESERVATION_NOTICE = '※ 실제 예약 인원은 따로 확인해 주세요.';
   var SHARE_ALLERGY_NOTICE = '※ 이 요약에는 알레르기 정보가 포함되지 않았습니다. ' + NOTICE_ALLERGY_NEUTRAL;
+  /* QA round 2 (2026-12-25) — 차분 추론 0: 외부 요약은 알레르기 상태(미입력·비공개·공개·철회·재동의·미분류·공개 인원)에
+     의존하지 않는다. 추천 메뉴(알레르기 의존 계산)는 모든 외부 요약에서 생략하고, 안내 문구는 고정 목록만 출력한다.
+     (안전성 ↔ 개인정보 충돌 시 외부 추천 메뉴 생략 우선 — 내부 안전 판정은 그대로.) */
+  var SHARE_MENUS_OMITTED_NOTICE = '※ 이 요약에는 추천 메뉴와 알레르기 정보가 담겨 있지 않습니다. 메뉴와 재료는 식당 및 모임 화면에서 직접 확인해 주세요.';
 
   var STATUS = {
     CONTAINS: 'contains',
@@ -98,6 +103,7 @@
 
   var APPROVED_CONSTANTS = [NOTICE_STANDARD, NOTICE_ALLERGY_NEUTRAL, NOTICE_SCREEN_BANNER, NOTICE_IRREVOCABLE, NOTICE_RESIDUAL, NOTICE_SINGLE_CARD];
   var APPROVED_CONSTANTS_R1 = [NOTICE_CHECK_NEEDED_SHARE, NOTICE_CHECK_NEEDED_CANDIDATES];
+  var APPROVED_CONSTANTS_R2 = [SHARE_MENUS_OMITTED_NOTICE];
 
   /* ---------------------------------------------------------------- 문자열 정규화 */
   function nfc(s) { s = String(s == null ? '' : s); return typeof s.normalize === 'function' ? s.normalize('NFC') : s; }
@@ -1212,18 +1218,18 @@
     // ---- 외부 요약 재료 (내부 계산) ----
     internal.reservation.noAlcohol = noAlcUsers.length > 0;
     internal.reservation.noAlcoholCount = noAlcUsers.length;
-    // 피해 주실 재료: sourceTags ⊆ {'avoid'} 인 항목만
+    // 피해 주실 재료(외부 요약용) — QA round 2: '회피(avoids)' 입력에서만 계산한다.
+    //   알레르기·가능성·식이 출처를 섞지 않으므로 알레르기 공개/변경/철회/미분류가 외부 요약 라벨을 바꾸지 않는다(차분 추론 0).
     internal.shareAvoid = [];
-    var labelSources = {};
-    internal.mustAvoid.concat(internal.betterAvoid).forEach(function (it) {
-      it.sources.forEach(function (s) { if (!labelSources[it.label]) labelSources[it.label] = {}; labelSources[it.label][s] = true; });
+    var shareAvoidMap = {};
+    people.forEach(function (p) {
+      p.avoidTerms.forEach(function (av) {
+        var k = av.type + ':' + av.key;
+        if (!shareAvoidMap[k]) shareAvoidMap[k] = { label: av.label, users: {} };
+        shareAvoidMap[k].users[p.userId] = true;
+      });
     });
-    internal.betterAvoid.forEach(function (it) {
-      if (it.sources.indexOf('avoid') < 0) return;
-      var srcs = Object.keys(labelSources[it.label] || { avoid: true });
-      // 출처가 avoid 뿐인 라벨만 외부 요약에 — 알레르기·가능성·식이 출처가 하나라도 섞이면 라벨 전체 제외(§4-3-2)
-      if (srcs.length === 1 && srcs[0] === 'avoid') internal.shareAvoid.push({ label: it.label, count: it.count });
-    });
+    internal.shareAvoid = Object.keys(shareAvoidMap).map(function (k) { return { label: shareAvoidMap[k].label, count: Object.keys(shareAvoidMap[k].users).length }; });
     internal.shareAvoid.sort(function (a, b) { return b.count - a.count || sortKo(a.label, b.label); });
     const shareLabelMap = [
       { key: 'quiet', label: '조용한 자리 선호' }, { key: 'course', label: '코스 요리 선호' }, { key: 'quick', label: '빠른 식사 선호' },
@@ -1441,31 +1447,25 @@
 
   function toShareDTO(internal) {
     // 화이트리스트 필드만 조립한다(스프레드·Object.assign 금지) — 숫자·알레르기 필드 없음.
+    // QA round 2 (차분 추론 0): 아래 규칙은 알레르기 상태(none/private/disclosed/철회/재동의/미분류/공개 인원)와 무관하다.
+    //   · 추천 메뉴(menuNames)는 항상 빈 배열 — 알레르기·재료 판정에 의존하는 계산 결과이므로 외부 요약에서 일관되게 생략.
+    //   · notices 는 상태와 무관한 고정 목록(예약 인원 · 알레르기 미포함 · 추천 메뉴 생략).
+    //   · avoidLabels = avoids 입력만, likeLabels/drinkLabels = likes·음료 선호, diningLabels = 승인 라벨, noAlcohol = 입력값.
+    //   · B1(미분류 알레르기) 게이트여도 likeLabels·drinkLabels 를 그대로 담는다(게이트 유무가 요약에 새지 않게).
     var header = SHARE_HEADER;
-    var notices = [SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE];
-    var avoidLabels = [];
-    var likeLabels = [];
-    var menuNames = [];
-    var diningLabels = [];
-    var drinkLabels = [];
-    var noAlcohol = false;
     if (internal.layer === 'A') {
       return { header: header, notices: [layerAMessage(internal.gateId)], avoidLabels: [], likeLabels: [], menuNames: [], diningLabels: [], drinkLabels: [], noAlcohol: false, footer: SHARE_FOOTER };
     }
-    noAlcohol = internal.reservation.noAlcohol === true;
+    var notices = [SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE, SHARE_MENUS_OMITTED_NOTICE];
+    var avoidLabels = [];
+    var likeLabels = [];
+    var diningLabels = [];
+    var drinkLabels = [];
     internal.shareAvoid.forEach(function (x) { avoidLabels.push(String(x.label)); });
-    if (internal.gateId === 'B1') {
-      notices.push(NOTICE_B1_SHARE);
-    } else {
-      internal.reservation.likeLabels.forEach(function (l) { likeLabels.push(String(l)); });
-      // QA-02·04 — 외부 요약에는 확인된 Good Match 만 넣는다. 확인 필요 후보·미확인 상태의 맞춤 메뉴는 뺀다(안전 기본값).
-      internal.candidates.forEach(function (c) { menuNames.push(String(c.name)); });
-      if (internal.flags.noPreferenceSignal || internal.flags.noCandidates) notices.push(NOTICE_NO_MENU_SHARE);
-      else if ((internal.checkNeededCandidates && internal.checkNeededCandidates.length > 0) || internal.flags.allergyUnconfirmed) notices.push(NOTICE_CHECK_NEEDED_SHARE);
-      internal.reservation.drinkLabels.forEach(function (l) { drinkLabels.push(String(l)); });
-    }
+    internal.reservation.likeLabels.forEach(function (l) { likeLabels.push(String(l)); });
+    internal.reservation.drinkLabels.forEach(function (l) { drinkLabels.push(String(l)); });
     internal.shareDining.forEach(function (l) { diningLabels.push(String(l)); });
-    return { header: header, notices: notices, avoidLabels: avoidLabels, likeLabels: likeLabels, menuNames: menuNames, diningLabels: diningLabels, drinkLabels: drinkLabels, noAlcohol: noAlcohol, footer: SHARE_FOOTER };
+    return { header: header, notices: notices, avoidLabels: avoidLabels, likeLabels: likeLabels, menuNames: [], diningLabels: diningLabels, drinkLabels: drinkLabels, noAlcohol: internal.reservation.noAlcohol === true, footer: SHARE_FOOTER };
   }
 
   function formatShareText(dto) {
@@ -1826,7 +1826,8 @@
     NOTICE_CHECK_NEEDED_SHARE: NOTICE_CHECK_NEEDED_SHARE, NOTICE_CHECK_NEEDED_CANDIDATES: NOTICE_CHECK_NEEDED_CANDIDATES,
     COURSE_ROLE_LABELS: COURSE_ROLE_LABELS, COURSE_ROLE_ORDER: COURSE_ROLE_ORDER.slice(),
     SHARE_HEADER: SHARE_HEADER, SHARE_FOOTER: SHARE_FOOTER, SHARE_RESERVATION_NOTICE: SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE: SHARE_ALLERGY_NOTICE,
-    APPROVED_CONSTANTS: APPROVED_CONSTANTS.slice(), APPROVED_CONSTANTS_R1: APPROVED_CONSTANTS_R1.slice(),
+    SHARE_MENUS_OMITTED_NOTICE: SHARE_MENUS_OMITTED_NOTICE,
+    APPROVED_CONSTANTS: APPROVED_CONSTANTS.slice(), APPROVED_CONSTANTS_R1: APPROVED_CONSTANTS_R1.slice(), APPROVED_CONSTANTS_R2: APPROVED_CONSTANTS_R2.slice(),
     DINING_LABELS: DINING_LABELS, DRINK_LABELS: DRINK_LABELS,
     STATUS: STATUS, REASON_TEXT: REASON_TEXT, MAY_REASON_LABEL: MAY_REASON_LABEL,
     normText: normText, compactKey: compactKey, stripParticle: stripParticle, seedKey: seedKey, seedLabel: seedLabel,

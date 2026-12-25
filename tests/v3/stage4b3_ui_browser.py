@@ -133,17 +133,18 @@ def sec_a(browser):
     c = Ctx(browser)
     pg = c.page
     check("A1 부트 성공(__tc3Ready) · 콘솔 오류 0", pg.evaluate("window.__tc3Ready === true") and len(c.errors) == 0, c.errors[:2])
-    check("A2 기본 화면은 내 카드 · 상위 3탭(내 카드/내 모임/네트워크)", c.text().startswith("MY CARD") and [pg.locator("#top button").nth(i).inner_text() for i in range(3)] == ["내 카드", "내 모임", "네트워크"])
+    check("A2 기본 화면은 내 카드 · 상위 3탭(내 카드/내 모임/명함첩 — QA round 2 PO 확정)", c.text().startswith("MY CARD") and [pg.locator("#top button").nth(i).inner_text() for i in range(3)] == ["내 카드", "내 모임", "명함첩"])
 
     meta = pg.evaluate("""() => {
       const M = TasteCardV3.MenuConfig;
-      return { routes: Object.keys(M.routes), a7: M.STAGE4A7_ROUTES, top: M.top.map(x => x[0]), branches: Object.fromEntries(Object.entries(M.branches).map(([k, v]) => [k, v.map(x => x[0])])) };
+      return { routes: Object.keys(M.routes), a7: M.STAGE4A7_ROUTES, top: M.top.map(x => x[0]), topLabels: M.top.map(x => x[1]), branches: Object.fromEntries(Object.entries(M.branches).map(([k, v]) => [k, v.map(x => x[0])])), followingLabels: M.branches.following.map(x => x[1]) };
     }""")
     check("A3 4A.7 18 라우트 모두 보존", all(r in meta["routes"] for r in meta["a7"]) and len(meta["a7"]) == 18, meta["a7"])
     check("A4 Stage 4B.3 라우트 theme·share + Stage 5.3 account 추가(총 21)", "theme" in meta["routes"] and "share" in meta["routes"] and "account" in meta["routes"] and len(meta["routes"]) == 21, len(meta["routes"]))
-    check("A5 최상위는 내 카드/내 모임/네트워크 3개 유지", meta["top"] == ["card", "gatherings", "following"])
-    check("A6 하위 메뉴: 내 카드=명함·컬러·공유·설정·계정 설정·차단 / 네트워크=명함첩·검색·팔로워·요청",
-          meta["branches"]["card"] == ["card", "theme", "share", "settings", "account", "blocks"] and meta["branches"]["following"] == ["following", "search", "followers", "inbox"])
+    check("A5 최상위는 내 카드/내 모임/명함첩 3개 유지(라우트 키 card/gatherings/following 유지)", meta["top"] == ["card", "gatherings", "following"])
+    check("A6 하위 메뉴 라벨: 내 카드=명함·컬러·공유·설정·계정 설정·차단 / 명함첩=저장한 명함·검색·팔로워·요청",
+          meta["branches"]["card"] == ["card", "theme", "share", "settings", "account", "blocks"] and meta["branches"]["following"] == ["following", "search", "followers", "inbox"]
+          and meta["topLabels"] == ["내 카드", "내 모임", "명함첩"] and meta["followingLabels"][:4] == ["저장한 명함", "검색", "팔로워", "요청"], (meta["topLabels"], meta["followingLabels"]))
 
     # 쇼룸 잔재 제거
     html = pg.content()
@@ -443,7 +444,7 @@ def sec_d(browser):
     pg.locator('#top button[data-mode="following"]').click()
     pg.wait_for_timeout(200)
     badge = pg.locator('#top button[data-mode="following"]').inner_text()
-    check("D10 받은 요청 배지: d 의 네트워크 (1) · 요청 (1)", "네트워크 (1)" in badge and "(1)" in pg.locator('#sub button[data-sub="inbox"]').inner_text(), badge)
+    check("D10 받은 요청 배지: d 의 명함첩 (1) · 요청 (1)", "명함첩 (1)" in badge and "(1)" in pg.locator('#sub button[data-sub="inbox"]').inner_text(), badge)
     pg.locator('#sub button[data-sub="inbox"]').click()
     pg.wait_for_timeout(200)
     inb = c.text()
@@ -581,7 +582,7 @@ def sec_e(browser):
     pg.wait_for_timeout(200)
     t0 = c.text()
     minis = pg.evaluate("Array.from(document.querySelectorAll('#root .mini-card')).map(m => [m.getAttribute('data-card-color'), getComputedStyle(m).backgroundColor])")
-    check("E1 명함첩 목록(팔로잉 1명) · b 의 저장 색(Navy) 견본", "명함첩" in t0 and "1명" in t0 and "홍길동" in t0 and minis == [["Navy", "rgb(22, 35, 61)"]], (t0[:120], minis))
+    check("E1 저장한 명함 목록(팔로잉 1명) · b 의 저장 색(Navy) 견본", "저장한 명함" in t0 and "1명" in t0 and "홍길동" in t0 and minis == [["Navy", "rgb(22, 35, 61)"]], (t0[:120], minis))
     # 팔로워 탭
     pg.locator('#root .tabs').get_by_role("button", name="팔로워", exact=True).click()
     pg.wait_for_timeout(200)
