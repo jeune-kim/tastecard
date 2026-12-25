@@ -389,26 +389,34 @@ dialog p { margin: 0 0 12px; }
 }
 .mg-badge.mg-badge-allergy { background: var(--allergy-bg); color: var(--allergy-ink); border-color: var(--allergy-bg); }
 .mg-summary { font-size: 14px; font-weight: 700; margin: 10px 0 4px; overflow-wrap: anywhere; }
+.mg-section { padding: 0; } /* QA-04 — 섹션 패널과 아코디언의 중첩 테두리 제거 */
 .mg-section h2.mg-sec-h { margin: 0; font-size: 15px; }
-.mg-acc {
+.mg-root .mg-acc { /* .tc3-network button(0,1,1) 보다 높은 특이성으로 테두리 제거 */
   width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px;
-  text-align: left; min-height: 44px; margin: 0; background: transparent; border: 1px solid var(--line);
-  border-radius: 10px; padding: 10px 12px; font-weight: 700;
+  text-align: left; min-height: 44px; margin: 0; background: transparent; border: 0;
+  border-radius: var(--r) var(--r) 0 0; padding: 12px 14px; font-weight: 700;
 }
-.mg-acc[aria-expanded="true"] { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .mg-sec-title { flex: 1 1 auto; }
-.mg-sec-hint { font-size: 12px; font-weight: 500; color: var(--sub); text-align: right; }
-.mg-sec-body { padding-top: 10px; }
+.mg-sec-hint { font-size: 12px; font-weight: 500; color: var(--sub); text-align: right; white-space: nowrap; }
+.mg-sec-body { padding: 0 14px 12px; }
 .mg-item { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 4px 0; font-size: 14px; }
 .mg-item-count { font-size: 13px; font-weight: 600; }
 .mg-item-note { color: var(--sub); font-size: 12px; }
 .mg-check-item, .mg-res-item { font-size: 14px; margin: 4px 0; overflow-wrap: anywhere; }
 .mg-empty-msg { font-size: 14px; font-weight: 600; margin: 6px 0; }
 .mg-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
-.mg-card { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0; background: var(--bg); min-width: 0; }
-.mg-card h3 { margin: 0 0 6px; font-size: 16px; }
-.mg-card ul { margin: 4px 0 6px; padding-left: 18px; font-size: 13px; }
+.mg-card { border: 0; border-radius: 10px; padding: 12px; margin: 0; background: var(--bg); min-width: 0; }
+.mg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.mg-card h3 { margin: 0; font-size: 16px; }
+.mg-card ul { margin: 4px 0 6px; padding-left: 18px; font-size: 13px; overflow-wrap: anywhere; }
+.mg-card .mg-scope { color: var(--sub); font-size: 12px; }
 .mg-card .mg-badge { margin-top: 4px; }
+.mg-course-chip {
+  display: inline-block; flex: 0 0 auto; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 600;
+  color: var(--sub); border: 1px solid var(--line); background: var(--paper);
+}
+.mg-badge.mg-badge-check { background: var(--paper); border-color: var(--warn-border); color: var(--ink); }
+.mg-cand-note { font-size: 13px; color: var(--sub); margin: 0 0 8px; overflow-wrap: anywhere; }
 .mg-bottom-bar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));

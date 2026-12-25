@@ -5,6 +5,7 @@
    · 입력: cards_view 결과(RLS 필터된 배열) + 정적 시드 JSON(menu-guide-lexicon.json · menu-catalog.ko.json).
    · 기준: tastecard-menu-guide-design-v2-2026-12-24.md + v2.1 정오표(우선) + 추가 수용 기준 R01~R08.
    · 출력 계층: Internal(계산 전용 · Set/rawKey 포함) → ViewModel(화면용 · count:number) → ShareDTO(외부 공유 · 숫자 없음)
+   · QA round 2: ShareDTO 는 알레르기 상태에 의존하지 않는 비민감 정보만 담는다(추천 메뉴 항상 생략 · 고정 안내 문구 · 회피 라벨은 avoids 입력만).
    · 금지 표현 검사(부정형 고지 허용) 확인 함수 포함.
    · Stage 5.4.3: 새 RPC·새 조회 경로 없음 — cards_view 결과만 소비.
    ============================================================ */
@@ -25,12 +26,21 @@
   var NOTICE_IRREVOCABLE = '이미 복사·공유된 외부 사본은 철회할 수 없습니다. 보내기 전에 미리보기를 확인해 주세요.';
   var NOTICE_RESIDUAL = '권한이 바뀌어도 화면 갱신에는 시차가 있을 수 있어요. 복사·공유 직전에 최신 상태를 다시 확인합니다.';
   var NOTICE_SINGLE_CARD = '공개 명함이 1장이라 이 요약은 한 사람의 취향만 반영합니다.';
+  /* QA round 1 (2026-12-25) — 미확인·확인 필요 메뉴는 외부 요약에서 뺀다(안전 기본값). */
+  var NOTICE_CHECK_NEEDED_SHARE = '※ 알레르기·재료 확인이 필요한 메뉴는 이 요약에서 뺐습니다. 식당에 직접 확인해 주세요.';
+  var NOTICE_CHECK_NEEDED_CANDIDATES = '아래 후보는 알레르기·재료가 모두 확인되지 않아 Good Match 가 아닙니다. 식당에 재료를 확인한 뒤 주문하세요.';
+  var COURSE_ROLE_LABELS = { main: '메인', appetizer: '전채', other: '사이드·기타', dessert: '디저트' };
+  var COURSE_ROLE_ORDER = ['main', 'appetizer', 'other', 'dessert'];
   var NOTICE_B1_SHARE = '※ 알레르기 정보 확인이 필요해 맞춤 추천은 생략했습니다.';
   var NOTICE_NO_MENU_SHARE = '※ 조건을 만족하는 추천 메뉴가 없습니다.';
   var SHARE_HEADER = '[모임 메뉴 참고사항 — 참고용, 안전 보장 아님]';
   var SHARE_FOOTER = '※ 이 요약은 복사 시점 기준입니다. 이미 복사·공유된 외부 사본은 철회할 수 없습니다.';
   var SHARE_RESERVATION_NOTICE = '※ 실제 예약 인원은 따로 확인해 주세요.';
   var SHARE_ALLERGY_NOTICE = '※ 이 요약에는 알레르기 정보가 포함되지 않았습니다. ' + NOTICE_ALLERGY_NEUTRAL;
+  /* QA round 2 (2026-12-25) — 차분 추론 0: 외부 요약은 알레르기 상태(미입력·비공개·공개·철회·재동의·미분류·공개 인원)에
+     의존하지 않는다. 추천 메뉴(알레르기 의존 계산)는 모든 외부 요약에서 생략하고, 안내 문구는 고정 목록만 출력한다.
+     (안전성 ↔ 개인정보 충돌 시 외부 추천 메뉴 생략 우선 — 내부 안전 판정은 그대로.) */
+  var SHARE_MENUS_OMITTED_NOTICE = '※ 이 요약에는 추천 메뉴와 알레르기 정보가 담겨 있지 않습니다. 메뉴와 재료는 식당 및 모임 화면에서 직접 확인해 주세요.';
 
   var STATUS = {
     CONTAINS: 'contains',
@@ -92,6 +102,8 @@
   var GUARANTEE_FORBIDDEN = [/완전한 즉시 철회/, /즉시 철회를 보장/, /어디서도 볼 수 없습니다/, /철회는 즉시 반영됩니다/];
 
   var APPROVED_CONSTANTS = [NOTICE_STANDARD, NOTICE_ALLERGY_NEUTRAL, NOTICE_SCREEN_BANNER, NOTICE_IRREVOCABLE, NOTICE_RESIDUAL, NOTICE_SINGLE_CARD];
+  var APPROVED_CONSTANTS_R1 = [NOTICE_CHECK_NEEDED_SHARE, NOTICE_CHECK_NEEDED_CANDIDATES];
+  var APPROVED_CONSTANTS_R2 = [SHARE_MENUS_OMITTED_NOTICE];
 
   /* ---------------------------------------------------------------- 문자열 정규화 */
   function nfc(s) { s = String(s == null ? '' : s); return typeof s.normalize === 'function' ? s.normalize('NFC') : s; }
@@ -229,8 +241,9 @@
       if (hit && hit.kind === 'term') {
         var t = hit.term;
         if (t.kind === 'dietary_term') {
-          if (t.dietary) return { dietary: t.dietary, label: t.labelKo };
-          if (t.dietaryPreference) return { dietaryPref: t.dietaryPreference, label: t.labelKo };
+          // QA-07 — 알레르기 칸에 입력된 유당·식이 제한·식이 선호를 사용자 확인 없이 낮은 위험 수준으로
+          // 자동 전환(다운그레이드)하지 않는다. 확인 필요(미분류)로 두고 B1 보류 + 안내 문구를 낸다.
+          return { unclassified: { code: 'dietary_term_in_allergy_field', rawKey: piece, dietaryKind: t.dietary ? 'dietary_restriction' : 'dietary_preference', dietaryKey: t.dietary || t.dietaryPreference || null, label: t.labelKo } };
         }
         if (t.kind === 'taste') return { unclassified: { code: 'not_in_allergen_lexicon', rawKey: piece } };
         if (t.kind === 'ingredient') {
@@ -453,7 +466,7 @@
           (r.fromMay || []).forEach(function (s) { addSeed({ group: s.group, subtype: s.subtype || null, subgroup: s.subgroup || null, scope: s.scope || null, rawKey: raw, fromMay: true }); });
           r.dietary.forEach(function (d) { if (person.dietary.indexOf(d.dietary) < 0) person.dietary.push(d.dietary); });
           r.dietaryPrefs.forEach(function (d) { if (person.dietaryPrefs.indexOf(d.pref) < 0) person.dietaryPrefs.push(d.pref); });
-          r.unclassified.forEach(function (u) { person.unclassifiedAllergy.push({ code: u.code, rawKey: u.rawKey, ambiguous: u.ambiguous || null, guide: u.guide || null }); person.rawKeysAllergy.push(u.rawKey); });
+          r.unclassified.forEach(function (u) { person.unclassifiedAllergy.push({ code: u.code, rawKey: u.rawKey, ambiguous: u.ambiguous || null, guide: u.guide || null, dietaryKind: u.dietaryKind || null, dietaryKey: u.dietaryKey || null, label: u.label || null }); person.rawKeysAllergy.push(u.rawKey); });
         });
         if (classifiedAny === 0 && person.unclassifiedAllergy.length) person.allAllergyUnclassified = true;
       }
@@ -499,7 +512,7 @@
   /* ---------------------------------------------------------------- 재료 선언 확장 */
   function expandContains(item, idx) {
     var entries = [], terms = [], confirmedAbsent = [], unknownComposite = false, partialTerm = false, seen = {};
-    function addTerm(key, stack) {
+    function addTerm(key) {
       if (seen[key]) return;
       var t = idx.terms[key];
       if (!t) return;
@@ -513,29 +526,69 @@
       }
       if (t.allergen) entries.push({ group: t.allergen, subtype: t.subtype || null, termKey: key });
       (t.containsAllergens || []).forEach(function (c) {
-        if (c.termKey) addTerm(c.termKey, stack);
+        if (c.termKey) addTerm(c.termKey);
         else entries.push({ group: c.group, subtype: c.subtype || null, termKey: key });
       });
     }
-    (item && item.contains || []).forEach(function (e) {
-      if (e.termKey) addTerm(e.termKey);
-      else entries.push({ group: e.group, subtype: e.subtype || null, subgroup: e.subgroup || null });
-    });
+    function addList(list) {
+      (list || []).forEach(function (e) {
+        if (e.termKey) addTerm(e.termKey);
+        else entries.push({ group: e.group, subtype: e.subtype || null, subgroup: e.subgroup || null });
+      });
+    }
+    addList(item && item.contains);
+    // QA-01·08 — 구성요소(면·육수·소스·고명·조리 환경)가 있으면 각 구성요소의 원재료도 이 요리의 재료로 본다.
+    if (item && Array.isArray(item.components)) item.components.forEach(function (c) { addList(c.contains); });
     return { entries: entries, terms: terms, confirmedAbsent: confirmedAbsent, unknownComposite: unknownComposite, partialTerm: partialTerm };
   }
 
   function expandMay(item, idx, contTerms) {
     var out = [];
-    (item.mayContain || []).concat(item.possibleIngredients || []).forEach(function (m) { out.push(m); });
-    (item.cookingMethods || []).forEach(function (cm) {
-      var cr = idx.cookingRisk && idx.cookingRisk[cm];
-      if (cr) (cr.possible || []).forEach(function (p) { out.push(p); });
-    });
+    function addMay(list) { (list || []).forEach(function (m) { out.push(m); }); }
+    function addCooking(cms) {
+      (cms || []).forEach(function (cm) {
+        var cr = idx.cookingRisk && idx.cookingRisk[cm];
+        if (cr) (cr.possible || []).forEach(function (p) { out.push(p); });
+      });
+    }
+    addMay((item.mayContain || []).concat(item.possibleIngredients || []));
+    addCooking(item.cookingMethods);
+    if (Array.isArray(item.components)) item.components.forEach(function (c) { addMay((c.mayContain || []).concat(c.possibleIngredients || [])); addCooking(c.cookingMethods); });
     contTerms.forEach(function (k) {
       var t = idx.terms[k];
       if (t) (t.mayContain || []).forEach(function (p) { out.push(Object.assign({ fromTerm: k }, p)); });
     });
     return out;
+  }
+
+  /* QA-01·08 — 판정 범위 분리. 완성 요리(레시피 미확인)는 구성요소별로 판정하고, 하나라도 불확실하면 확인 필요로 올린다.
+     components 가 없는(테스트용 평면 item · 원재료 term · 음료) 경우 단일 범위로 판정한다. */
+  function getComponents(item) {
+    item = item || {};
+    if (Array.isArray(item.components) && item.components.length) {
+      return item.components.map(function (c, i) {
+        return {
+          id: c.id || ('c' + (i + 1)),
+          labelKo: c.labelKo || c.id || ('구성 ' + (i + 1)),
+          contains: c.contains || [], mayContain: c.mayContain || [], possibleIngredients: c.possibleIngredients || [],
+          confirmedAbsent: c.confirmedAbsent || [], dataCompleteness: c.dataCompleteness || 'partial',
+          cookingMethods: c.cookingMethods || [], isComponent: true
+        };
+      });
+    }
+    return [{
+      id: 'dish', labelKo: '', contains: item.contains || [], mayContain: item.mayContain || [], possibleIngredients: item.possibleIngredients || [],
+      confirmedAbsent: item.confirmedAbsent || [], dataCompleteness: item.dataCompleteness, cookingMethods: item.cookingMethods || [], isComponent: false
+    }];
+  }
+  function scopeFlags(item) {
+    item = item || {};
+    var insuf = item.dataCompleteness === 'insufficient', partial = item.dataCompleteness === 'partial';
+    (item.components || []).forEach(function (c) {
+      if (c.dataCompleteness === 'insufficient') insuf = true;
+      if (c.dataCompleteness === 'partial') partial = true;
+    });
+    return { insufficient: insuf, partial: partial };
   }
 
   function strictMatch(seed, e, idx) {
@@ -566,9 +619,8 @@
     return false;
   }
 
-  /* 판정 상태 우선순위 (R06 통일): contains → possible → insufficient_ingredient_data → not_found_in_catalog */
-  function judge(seed, item, lex, idx) {
-    idx = idx || buildIndex(lex);
+  /* 단일 범위 판정 — 상태 우선순위 (R06 통일): contains → possible → insufficient_ingredient_data → not_found_in_catalog */
+  function judgeScope(seed, item, lex, idx) {
     item = item || {};
     var ex = expandContains(item, idx);
     var may = expandMay(item, idx, ex.terms);
@@ -596,6 +648,31 @@
     return { status: STATUS.NOT_FOUND, reasons: [] };
   }
 
+  function judge(seed, item, lex, idx) {
+    idx = idx || buildIndex(lex);
+    item = item || {};
+    var comps = getComponents(item);
+    if (comps.length === 1 && !comps[0].isComponent) return judgeScope(seed, item, lex, idx);
+    var containsScopes = [], possibleReasons = [], insufficientReasons = [], resolved = [], scopes = [];
+    comps.forEach(function (c) {
+      var j = judgeScope(seed, c, lex, idx);
+      scopes.push({ scope: c.id, scopeLabel: c.labelKo, status: j.status, reasons: j.reasons });
+      if (j.status === STATUS.CONTAINS) containsScopes.push(c);
+      else if (j.status === STATUS.POSSIBLE) j.reasons.forEach(function (r) { possibleReasons.push(Object.assign({}, r, { scope: c.id, scopeLabel: c.labelKo })); });
+      else if (j.status === STATUS.INSUFFICIENT) insufficientReasons.push({ code: 'insufficient_ingredient_data', scope: c.id, scopeLabel: c.labelKo, priority: 5 });
+      else resolved.push({ scope: c.id, scopeLabel: c.labelKo });
+    });
+    if (containsScopes.length) {
+      return { status: STATUS.CONTAINS, reasons: containsScopes.map(function (c) { return { code: 'contains', scope: c.id, scopeLabel: c.labelKo }; }), scopes: scopes, resolvedScopes: resolved };
+    }
+    if (possibleReasons.length || insufficientReasons.length) {
+      var all = possibleReasons.concat(insufficientReasons);
+      all.sort(function (a, b) { return (a.priority || 9) - (b.priority || 9); });
+      return { status: possibleReasons.length ? STATUS.POSSIBLE : STATUS.INSUFFICIENT, reasons: all, scopes: scopes, resolvedScopes: resolved };
+    }
+    return { status: STATUS.NOT_FOUND, reasons: [], scopes: scopes, resolvedScopes: resolved };
+  }
+
   function reasonText(r, idx) {
     if (!r) return '';
     if (r.code === 'subtype_unknown_group') return REASON_TEXT.subtype_unknown_group;
@@ -603,6 +680,24 @@
     if (r.code === 'partial_ingredient_data') return REASON_TEXT.partial_ingredient_data.replace('{label}', r.label || '');
     if (r.code === 'insufficient_ingredient_data') return REASON_TEXT.insufficient_ingredient_data;
     return '함유 가능성 · 확인 필요' + (MAY_REASON_LABEL[r.code] ? ' (' + MAY_REASON_LABEL[r.code] + ')' : '');
+  }
+  /* QA-01 — 구성요소(면·육수·소스·고명·조리 환경) 범위를 붙여 표시한다. */
+  function scopedReasonText(r, idx) {
+    var base = reasonText(r, idx);
+    return r && r.scopeLabel ? (r.scopeLabel + ': ' + base) : base;
+  }
+  /* QA-04 — 음식 스타일(Cuisine/Style)과 개별 메뉴(Dish)를 구분해 표기한다. */
+  function likeReasonText(r) {
+    if (!r) return '';
+    if (r.kind === 'style') return r.label + ' 스타일 · ' + r.count + '명';
+    if (r.kind === 'menu') return r.label + ' 메뉴 좋아함 · ' + r.count + '명';
+    return r.label + ' 좋아함 · ' + r.count + '명';
+  }
+  function scopeStatusText(status) {
+    if (status === STATUS.NOT_FOUND) return '확인된 없음';
+    if (status === STATUS.CONTAINS) return '함유';
+    if (status === STATUS.INSUFFICIENT) return '재료 정보 부족';
+    return '확인 필요';
   }
 
   /* ---------------------------------------------------------------- 식이 제한 · 식이 선호 판정 */
@@ -615,6 +710,7 @@
     var rule = lex.dietaryRestrictions.gluten;
     var ex = expandContains(item, idx);
     var may = expandMay(item, idx, ex.terms);
+    var sf = scopeFlags(item);
     if (ex.entries.some(function (e) { return e.group === 'wheat' || e.group === 'gluten'; }) || itemHasTerms(item, rule.excludesTerms || [], idx)) {
       return { status: STATUS.CONTAINS, reasons: [{ code: 'gluten_strict' }] };
     }
@@ -622,22 +718,23 @@
       if (may[i].group === 'wheat' || may[i].group === 'gluten') return { status: STATUS.POSSIBLE, reasons: [{ code: may[i].reason || 'possible_seasoning', group: 'wheat' }] };
     }
     var absent = (item.confirmedAbsent || []).concat(ex.confirmedAbsent || []).some(function (e) { return e.group === 'wheat' || e.group === 'gluten'; });
-    if (item.dataCompleteness === 'insufficient' || ex.unknownComposite) return { status: STATUS.INSUFFICIENT, reasons: [{ code: 'insufficient_ingredient_data' }] };
-    if ((item.dataCompleteness === 'partial' || ex.partialTerm) && !absent) return { status: STATUS.POSSIBLE, reasons: [{ code: 'partial_ingredient_data', label: '글루텐' }] };
+    if (sf.insufficient || item.dataCompleteness === 'insufficient' || ex.unknownComposite) return { status: STATUS.INSUFFICIENT, reasons: [{ code: 'insufficient_ingredient_data' }] };
+    if ((sf.partial || item.dataCompleteness === 'partial' || ex.partialTerm) && !absent) return { status: STATUS.POSSIBLE, reasons: [{ code: 'partial_ingredient_data', label: '글루텐' }] };
     return { status: STATUS.NOT_FOUND, reasons: [] };
   }
   function judgeLactose(item, lex, idx) {
     var rule = lex.dietaryRestrictions.lactose;
     var keys = rule.containsLactose || [];
     var ex = expandContains(item, idx);
+    var sf = scopeFlags(item);
     if (itemHasTerms(item, keys, idx) || ex.terms.some(function (k) { var t = idx.terms[k]; return t && t.containsLactose; })) {
       return { status: 'lactose_likely', reasons: [{ code: 'lactose_likely' }] };
     }
     var may = expandMay(item, idx, ex.terms);
     for (var i = 0; i < may.length; i++) if (may[i].group === 'milk') return { status: 'lactose_likely', reasons: [{ code: 'lactose_likely', reason: may[i].reason }] };
-    if (item.dataCompleteness === 'insufficient' || ex.unknownComposite) return { status: STATUS.INSUFFICIENT, reasons: [{ code: 'insufficient_ingredient_data' }] };
+    if (sf.insufficient || item.dataCompleteness === 'insufficient' || ex.unknownComposite) return { status: STATUS.INSUFFICIENT, reasons: [{ code: 'insufficient_ingredient_data' }] };
     var absent = (item.confirmedAbsent || []).concat(ex.confirmedAbsent || []).some(function (e) { return e.group === 'milk'; });
-    if ((item.dataCompleteness === 'partial' || ex.partialTerm) && !absent) return { status: STATUS.POSSIBLE, reasons: [{ code: 'partial_ingredient_data', label: '유당' }] };
+    if ((sf.partial || item.dataCompleteness === 'partial' || ex.partialTerm) && !absent) return { status: STATUS.POSSIBLE, reasons: [{ code: 'partial_ingredient_data', label: '유당' }] };
     return { status: STATUS.NOT_FOUND, reasons: [] };
   }
   function judgePreference(prefKey, item, lex, idx) {
@@ -645,6 +742,7 @@
     if (!rule) return { status: STATUS.NOT_FOUND, reasons: [] };
     var ex = expandContains(item, idx);
     var may = expandMay(item, idx, ex.terms);
+    var sf = scopeFlags(item);
     var groups = rule.excludesGroups || [];
     var terms = rule.excludesTerms || [];
     if (ex.entries.some(function (e) { return groups.indexOf(e.group) >= 0; }) || itemHasTerms(item, terms, idx)) {
@@ -652,8 +750,8 @@
     }
     for (var i = 0; i < may.length; i++) if (groups.indexOf(may[i].group) >= 0) return { status: STATUS.POSSIBLE, reasons: [{ code: may[i].reason || 'possible_ingredient', group: may[i].group }] };
     var absent = (item.confirmedAbsent || []).concat(ex.confirmedAbsent || []).some(function (e) { return groups.indexOf(e.group) >= 0; });
-    if (item.dataCompleteness === 'insufficient' || ex.unknownComposite) return { status: STATUS.INSUFFICIENT, reasons: [{ code: 'insufficient_ingredient_data' }] };
-    if ((item.dataCompleteness === 'partial' || ex.partialTerm) && !absent) return { status: STATUS.POSSIBLE, reasons: [{ code: 'partial_ingredient_data', label: rule.labelKo }] };
+    if (sf.insufficient || item.dataCompleteness === 'insufficient' || ex.unknownComposite) return { status: STATUS.INSUFFICIENT, reasons: [{ code: 'insufficient_ingredient_data' }] };
+    if ((sf.partial || item.dataCompleteness === 'partial' || ex.partialTerm) && !absent) return { status: STATUS.POSSIBLE, reasons: [{ code: 'partial_ingredient_data', label: rule.labelKo }] };
     return { status: STATUS.NOT_FOUND, reasons: [] };
   }
 
@@ -774,7 +872,7 @@
       flags: { singleCard: false, allergyUnconfirmed: false, noPreferenceSignal: false, noCandidates: false },
       people: [], publicCardCount: normalized.length,
       privateCount: 0, anomalyCount: 0, unclassifiedAllergyCount: 0, unclassifiedAllergyParticipants: 0,
-      mustAvoid: [], betterAvoid: [], conflicts: [], candidates: [], excluded: [],
+      mustAvoid: [], betterAvoid: [], conflicts: [], candidates: [], checkNeededCandidates: [], excluded: [],
       drinkGuide: { alcohol: [], noAlcohol: [], recommendedAlcohol: [], recommendedNoAlcohol: [], mustAvoid: [], possible: [], insufficient: [] },
       reservation: { noAlcohol: false, avoidLabels: [], likeLabels: [], diningLabels: [], drinkLabels: [] },
       d4Reason: null, banner: {}, messages: {}
@@ -832,37 +930,31 @@
     // ---- 메뉴별 판정 (알레르기 · 식이 · 선호 · 회피) ----
     var menuInfo = {};
     menus.forEach(function (m) {
-      var info = { menu: m, blockedSafety: false, blockedData: false, allergyHits: [], lactoseHit: false, glutenHit: null, prefHit: {}, likeUsers: {}, matchedLikeKeys: {}, avoidUsers: {}, freeUsers: {} };
-      // 알레르기
-      function markBlocked(j) {
-        if (j.status === STATUS.CONTAINS) { info.blockedSafety = true; return; }
-        if (j.status === STATUS.INSUFFICIENT) { info.blockedData = true; return; }
-        if (j.status === STATUS.POSSIBLE) {
-          var partialOnly = j.reasons.length > 0 && j.reasons.every(function (r) { return r.code === 'partial_ingredient_data'; });
-          if (partialOnly) info.blockedData = true; else info.blockedSafety = true;
-        }
-      }
+      var info = { menu: m, blockedSafety: false, blockedData: false, needsCheck: false, allergyHits: [], lactoseHit: false, glutenHit: null, prefHit: {}, likeUsers: {}, matchedLikeKeys: {}, avoidUsers: {}, freeUsers: {} };
+      // 알레르기 — QA-01·08: contains 는 차단(안전), possible·insufficient(부분 정보·구성요소 불확실)는 후보에서 빼지 않고 '확인 필요 후보'로 따로 표시한다.
       seedList.forEach(function (sl) {
         var j = judge(sl.seed, m, lex, idx);
-        markBlocked(j); // contains · possible(교차반응·부분정보·함유가능성) · insufficient 모두 후보 제외
-        if (j.status !== STATUS.NOT_FOUND) info.allergyHits.push({ seed: sl.seed, status: j.status, reasons: j.reasons });
+        if (j.status === STATUS.CONTAINS) info.blockedSafety = true;
+        else if (j.status === STATUS.POSSIBLE || j.status === STATUS.INSUFFICIENT) info.needsCheck = true;
+        if (j.status !== STATUS.NOT_FOUND) info.allergyHits.push({ seed: sl.seed, status: j.status, reasons: j.reasons, scopes: j.scopes || null });
       });
-      // 글루텐 (엄격)
+      // 글루텐 (엄격) — contains 만 차단, 부분·부족 정보는 확인 필요 후보
       if (Object.keys(glutenUsers).length) {
         var gj = judgeGluten(m, lex, idx);
         info.glutenHit = gj;
-        if (gj.status !== STATUS.NOT_FOUND) { if (gj.status === STATUS.INSUFFICIENT || (gj.status === STATUS.POSSIBLE && gj.reasons[0] && gj.reasons[0].code === 'partial_ingredient_data')) info.blockedData = true; else info.blockedSafety = true; }
+        if (gj.status === STATUS.CONTAINS) info.blockedSafety = true;
+        else if (gj.status !== STATUS.NOT_FOUND) info.needsCheck = true;
       }
-      // 유당 (완화)
+      // 유당 (사용자가 식이 필드에 직접 선언한 경우에만 — 소프트 확인 필요)
       if (Object.keys(lactoseUsers).length) {
         var lj = judgeLactose(m, lex, idx);
-        if (lj.status !== STATUS.NOT_FOUND) { info.lactoseHit = lj; info.blockedSafety = true; if (lj.status === STATUS.INSUFFICIENT || lj.status === STATUS.POSSIBLE) info.blockedData = true; }
+        if (lj.status !== STATUS.NOT_FOUND) { info.lactoseHit = lj; info.needsCheck = true; }
       }
-      // 식이 선호 (비건·채식)
+      // 식이 선호 (비건·채식) — 동물성 재료 포함은 차단, 가능성·부족 정보는 확인 필요 후보
       Object.keys(prefUsers).forEach(function (pf) {
         if (!Object.keys(prefUsers[pf]).length) return;
         var pj = judgePreference(pf, m, lex, idx);
-        if (pj.status !== STATUS.NOT_FOUND) { info.prefHit[pf] = pj; info.blockedSafety = true; if (pj.status !== 'dietary_preference_conflict') info.blockedData = true; }
+        if (pj.status !== STATUS.NOT_FOUND) { info.prefHit[pf] = pj; if (pj.status === 'dietary_preference_conflict') info.blockedSafety = true; else info.needsCheck = true; }
       });
       // 선호 매칭
       people.forEach(function (p) {
@@ -964,11 +1056,9 @@
       var info = menuInfo[m.id];
       var excludedReasons = [];
       if (info.blockedSafety) excludedReasons.push('safety');
-      if (info.blockedData) excludedReasons.push('data');
       if (info.uniqueMatchedUsers < 1) excludedReasons.push('no_match');
       if (info.avoidUsers && Object.keys(info.avoidUsers).length) excludedReasons.push('avoid');
       if (info.likeUsers && Object.keys(info.likeUsers).length && info.avoidUsers && Object.keys(info.avoidUsers).length) excludedReasons.push('conflict');
-      if (m.dataCompleteness === 'insufficient') excludedReasons.push('data');
       // 충돌 목록 (알레르기 차단은 충돌 구역에도 미노출 — §6-5 1)
       if (!info.blockedSafety && info.uniqueMatchedUsers > 0 && info.avoidUsers && Object.keys(info.avoidUsers).length) {
         internal.conflicts.push({ id: m.id, name: m.name, likeCount: info.uniqueMatchedUsers, avoidCount: Object.keys(info.avoidUsers).length, tag: '충돌' });
@@ -976,7 +1066,7 @@
       if (!B1 && !internal.flags.noPreferenceSignal && !excludedReasons.length) {
         eligible.push({ id: m.id, name: m.name, menu: m, info: info, uniqueMatchedUsers: info.uniqueMatchedUsers, distinctCommonLikeTerms: info.distinctCommonLikeTerms, drinkPairingMatch: info.drinkPairingMatch, styleCoverage: info.styleCoverage });
       } else {
-        internal.excluded.push({ id: m.id, reasons: excludedReasons, blockedData: info.blockedData, blockedSafety: info.blockedSafety });
+        internal.excluded.push({ id: m.id, reasons: excludedReasons, blockedData: info.needsCheck, blockedSafety: info.blockedSafety, needsCheck: info.needsCheck });
       }
     });
     eligible.sort(compareCandidates);
@@ -996,11 +1086,40 @@
       });
       return out;
     }
-    var picked = diverse(eligible, 2);
-    if (picked.length < 5) { var picked3 = diverse(eligible, 3); if (picked3.length > picked.length) picked = picked3; }
-    if (picked.length < 5) { var pickedAll = diverse(eligible, 999); if (pickedAll.length > picked.length) picked = pickedAll; }
+    /* QA-04 — 식사 구성(메인 → 전채 → 기타 → 디저트)을 고려해 고르고, 메인이 있으면 디저트는 1개로 제한한다
+       (프렌치 선호가 디저트 위주 추천으로 이어지는 문제 개선). 후보 수를 채우려고 안전 기준을 완화하지 않는다 —
+       eligible(안전 차단·회피·충돌 제외) 안에서만 고른다. */
+    function courseRoleOf(menu) { var r = (menu && menu.courseRole) || 'other'; return COURSE_ROLE_LABELS[r] ? r : 'other'; }
+    function roleInterleave(list) {
+      var buckets = { main: [], appetizer: [], other: [], dessert: [] };
+      list.forEach(function (cand) { var r = courseRoleOf(cand.menu); buckets[r].push(cand); });
+      var out = [];
+      var hasMain = buckets.main.length > 0;
+      // 메인이 있으면 메인·전채·사이드를 먼저 채우고 디저트는 뒤로 보낸다(디저트 위주 추천 방지).
+      var rounds = hasMain ? [['main', 'appetizer', 'other'], ['main', 'appetizer', 'other'], ['main', 'other', 'appetizer'], ['dessert']]
+                           : [['main', 'appetizer', 'other', 'dessert'], ['main', 'appetizer', 'other'], ['main', 'appetizer', 'other']];
+      rounds.forEach(function (round) { round.forEach(function (role) { if (buckets[role].length) out.push(buckets[role].shift()); }); });
+      ['main', 'appetizer', 'other', 'dessert'].forEach(function (role) { while (buckets[role].length) out.push(buckets[role].shift()); });
+      return out;
+    }
+    function pickCandidates(list) {
+      var hasMain = list.some(function (c) { return courseRoleOf(c.menu) === 'main'; });
+      var maxDessert = hasMain ? 1 : 2;
+      function limitDessert(arr) {
+        var out = [], d = 0;
+        arr.forEach(function (c) { if (courseRoleOf(c.menu) === 'dessert') { if (d >= maxDessert) return; d++; } out.push(c); });
+        return out;
+      }
+      var ordered = limitDessert(roleInterleave(list));
+      var picked = diverse(ordered, 2);
+      if (picked.length < 5) { var picked3 = diverse(ordered, 3); if (picked3.length > picked.length) picked = picked3; }
+      if (picked.length < 5) { var pickedAll = diverse(ordered, 999); if (pickedAll.length > picked.length) picked = pickedAll; }
+      return limitDessert(picked).slice(0, 5);
+    }
+
+    var picked = pickCandidates(eligible);
     // picked 은 eligible(compareCandidates 정렬) 안에서만 — 제외 메뉴 재진입 없음
-    internal.candidates = picked.slice(0, 5).map(function (cand) {
+    var builtCards = picked.map(function (cand) {
       var info = cand.info;
       var reasons = [];
       people.forEach(function (p) {
@@ -1015,11 +1134,16 @@
       reasons.forEach(function (r) { r.count = Object.keys(r.users).length; delete r.users; });
       reasons.sort(function (a, b) { return b.count - a.count || sortKo(a.label, b.label); });
       var checkItems = [];
+      var scopeNotes = [];
       info.allergyHits.forEach(function (h) {
         h.reasons.forEach(function (rr) {
           if (rr.code === 'cross_reactivity_sibling_subtype') checkItems.push('같은 ' + groupLabel(idx, h.seed.group) + ' 그룹의 다른 종류(' + (rr.label || subtypeLabel(idx, h.seed.group, rr.subtype)) + ')가 들어 있어 교차반응 가능성을 식당에 확인해 주세요.');
-          else if (h.status === STATUS.POSSIBLE) checkItems.push((seedLabel(idx, h.seed) + ': ' + reasonText(rr, idx)).trim());
+          else checkItems.push(seedLabel(idx, h.seed) + ' — ' + scopedReasonText(rr, idx));
         });
+        if (h.scopes && h.scopes.length > 1) {
+          var line = seedLabel(idx, h.seed) + ' 구성: ' + h.scopes.map(function (sc) { return sc.scopeLabel + ' ' + scopeStatusText(sc.status); }).join(' · ');
+          if (scopeNotes.indexOf(line) < 0) scopeNotes.push(line);
+        }
       });
       if (info.glutenHit && info.glutenHit.status !== STATUS.NOT_FOUND) checkItems.push('글루텐(엄격 회피): ' + reasonText(info.glutenHit.reasons[0], idx));
       if (info.lactoseHit) checkItems.push('유당 함유 가능 — 허용량은 본인이 확인');
@@ -1027,17 +1151,24 @@
         var j = info.prefHit[pf];
         if (j.status !== STATUS.NOT_FOUND) checkItems.push((lex.dietaryPreferences[pf].labelKo + ': ' + reasonText(j.reasons[0], idx)).trim());
       });
+      var role = courseRoleOf(cand.menu);
+      var needsCheck = info.needsCheck;
+      var tier = (!needsCheck && !internal.flags.allergyUnconfirmed) ? 'good_match' : 'check_needed';
+      var tail = tier === 'check_needed' ? '식당 레시피·교차접촉 확인 후 주문' : '식당 레시피·교차접촉 확인';
       return {
         id: cand.id, name: cand.menu.name, dataNote: cand.menu.dataNote,
-        reason: reasons, checkItems: uniq(checkItems),
-        tier: 'good_match', uniqueMatchedUsers: cand.uniqueMatchedUsers,
+        courseRole: role, courseLabel: COURSE_ROLE_LABELS[role],
+        reason: reasons, checkItems: uniq(checkItems.concat([tail])), scopeNotes: scopeNotes,
+        tier: tier, uniqueMatchedUsers: cand.uniqueMatchedUsers,
         distinctCommonLikeTerms: cand.distinctCommonLikeTerms, drinkPairingMatch: cand.drinkPairingMatch, styleCoverage: cand.styleCoverage,
         drinkPairing: (cand.menu.drinkPairing || []).slice()
       };
     });
+    internal.candidates = builtCards.filter(function (c) { return c.tier === 'good_match'; });
+    internal.checkNeededCandidates = builtCards.filter(function (c) { return c.tier === 'check_needed'; });
 
-    // ---- D4 후보 0 ----
-    if (!B1 && !internal.flags.noPreferenceSignal && internal.candidates.length === 0) {
+    // ---- D4 후보 0 (Good Match · 확인 필요 후보 둘 다 없음) ----
+    if (!B1 && !internal.flags.noPreferenceSignal && internal.candidates.length === 0 && internal.checkNeededCandidates.length === 0) {
       internal.flags.noCandidates = true;
       var anySafety = internal.excluded.some(function (e) { return e.blockedSafety || e.reasons.indexOf('safety') >= 0; });
       internal.d4Reason = anySafety ? 'all_blocked' : 'insufficient_data';
@@ -1087,18 +1218,18 @@
     // ---- 외부 요약 재료 (내부 계산) ----
     internal.reservation.noAlcohol = noAlcUsers.length > 0;
     internal.reservation.noAlcoholCount = noAlcUsers.length;
-    // 피해 주실 재료: sourceTags ⊆ {'avoid'} 인 항목만
+    // 피해 주실 재료(외부 요약용) — QA round 2: '회피(avoids)' 입력에서만 계산한다.
+    //   알레르기·가능성·식이 출처를 섞지 않으므로 알레르기 공개/변경/철회/미분류가 외부 요약 라벨을 바꾸지 않는다(차분 추론 0).
     internal.shareAvoid = [];
-    var labelSources = {};
-    internal.mustAvoid.concat(internal.betterAvoid).forEach(function (it) {
-      it.sources.forEach(function (s) { if (!labelSources[it.label]) labelSources[it.label] = {}; labelSources[it.label][s] = true; });
+    var shareAvoidMap = {};
+    people.forEach(function (p) {
+      p.avoidTerms.forEach(function (av) {
+        var k = av.type + ':' + av.key;
+        if (!shareAvoidMap[k]) shareAvoidMap[k] = { label: av.label, users: {} };
+        shareAvoidMap[k].users[p.userId] = true;
+      });
     });
-    internal.betterAvoid.forEach(function (it) {
-      if (it.sources.indexOf('avoid') < 0) return;
-      var srcs = Object.keys(labelSources[it.label] || { avoid: true });
-      // 출처가 avoid 뿐인 라벨만 외부 요약에 — 알레르기·가능성·식이 출처가 하나라도 섞이면 라벨 전체 제외(§4-3-2)
-      if (srcs.length === 1 && srcs[0] === 'avoid') internal.shareAvoid.push({ label: it.label, count: it.count });
-    });
+    internal.shareAvoid = Object.keys(shareAvoidMap).map(function (k) { return { label: shareAvoidMap[k].label, count: Object.keys(shareAvoidMap[k].users).length }; });
     internal.shareAvoid.sort(function (a, b) { return b.count - a.count || sortKo(a.label, b.label); });
     const shareLabelMap = [
       { key: 'quiet', label: '조용한 자리 선호' }, { key: 'course', label: '코스 요리 선호' }, { key: 'quick', label: '빠른 식사 선호' },
@@ -1197,7 +1328,11 @@
       var chk = [];
       if (internal.privateCount > 0) chk.push('알레르기 미확인 참석자 ' + internal.privateCount + '명 — 주문 전 직접 확인 필요');
       if (internal.anomalyCount > 0 || internal.unclassifiedAllergyParticipants > 0) chk.push('알레르기 정보 확인 필요 ' + (internal.anomalyCount + internal.unclassifiedAllergyParticipants) + '명 — 주문 전 직접 확인');
+      var dietaryTerms = [];
+      internal.people.forEach(function (p) { (p.unclassifiedAllergy || []).forEach(function (u) { if (u.code === 'dietary_term_in_allergy_field' && u.label && dietaryTerms.indexOf(u.label) < 0) dietaryTerms.push(u.label); }); });
+      if (dietaryTerms.length) chk.push('알레르기 칸에 식이 관련 항목(' + dietaryTerms.join(' · ') + ')이 입력되었어요 — 알레르기인지 식이 제한·선호인지 확인해 주세요. 확인 전에는 맞춤 추천을 보류합니다.');
       if (internal.unclassifiedAllergyCount > 0) chk.push('분류할 수 없는 알레르기 항목이 ' + internal.unclassifiedAllergyCount + '건 있어 맞춤 메뉴 추천을 보류했어요. 해당 참석자 명함에서 알레르기 항목을 목록에서 골라 다시 저장하거나, 식당 예약 전 직접 확인해 주세요.');
+      chk.push(NOTICE_ALLERGY_NEUTRAL);
       view.sections.push({
         id: 'check-needed', heading: '확인 필요 사항', defaultOpen: true,
         countHint: '확인 필요 ' + chk.length + '건',
@@ -1213,25 +1348,36 @@
       items: betterItems, empty: '가급적 피할 항목 없음'
     });
 
-    // Good Match (⑥)
-    var cards = internal.candidates.map(function (c) {
+    // Good Match (⑥) · 확인 필요 후보 (⑥-2) — QA-01·02: 미확인·부분 정보는 Good Match 와 구분한다.
+    function viewCard(c) {
       return {
-        id: c.id, name: c.name,
-        reason: c.reason.map(function (r) { return r.label + ' ' + r.count + '명 (좋아함)'; }),
-        checkItems: c.checkItems.concat([internal.flags.allergyUnconfirmed ? '직접 확인 필요' : '식당 레시피·교차접촉 확인']),
+        id: c.id, name: c.name, courseRole: c.courseRole, courseLabel: c.courseLabel, tier: c.tier,
+        reason: c.reason.map(likeReasonText),
+        checkItems: c.checkItems,
+        scopeNotes: c.scopeNotes || [],
         dataNote: c.dataNote,
         badges: []
       };
-    });
+    }
+    var cards = internal.candidates.map(viewCard);
+    var checkCards = (internal.checkNeededCandidates || []).map(viewCard);
     var gmEmpty = '';
     if (internal.gateId === 'B1') gmEmpty = '분류할 수 없는 알레르기 항목이 있어 맞춤 메뉴 추천을 보류했어요.';
     else if (flags.noPreferenceSignal) gmEmpty = '공통 선호 정보가 아직 없어 맞춤 추천을 만들 수 없어요.';
     else if (flags.noCandidates) gmEmpty = '조건을 모두 만족하는 메뉴 후보가 없습니다. ' + (internal.d4Reason === 'insufficient_data' ? '재료 정보가 충분한 메뉴가 없습니다 — 식당에 재료를 확인해 주세요.' : '알레르기·엄격 회피 조건을 모두 피할 수 있는 메뉴가 사전에 없습니다 — 식당과 직접 상의해 주세요.');
+    else if (!cards.length) gmEmpty = '재료가 모두 확인된 추천 메뉴는 없어요. 아래 확인 필요 후보를 식당에 재료를 확인한 뒤 이용해 주세요.';
     view.sections.push({
       id: 'good-match', heading: 'Good Match (추천 메뉴 후보)', defaultOpen: true,
       countHint: cards.length ? (cards.length + '개') : '0개',
       items: [], cards: cards, empty: gmEmpty, d4Reason: internal.d4Reason || null
     });
+    if (checkCards.length) {
+      view.sections.push({
+        id: 'check-needed-candidates', heading: '확인 필요 후보 (식당에 재료 확인 후 주문)', defaultOpen: true,
+        countHint: checkCards.length + '개',
+        note: NOTICE_CHECK_NEEDED_CANDIDATES, items: [], cards: checkCards, empty: ''
+      });
+    }
 
     // 취향 충돌 (⑦)
     view.sections.push({
@@ -1266,6 +1412,7 @@
     if (internal.shareAvoid.length) resItems.push({ label: '피해 주실 재료: ' + internal.shareAvoid.map(function (x) { return x.label; }).join(', '), count: null, note: '' });
     if (internal.reservation.likeLabels.length) resItems.push({ label: '선호: ' + internal.reservation.likeLabels.join(' · '), count: null, note: '' });
     if (cards.length) resItems.push({ label: '추천 메뉴: ' + cards.map(function (x) { return x.name; }).join(', '), count: null, note: '' });
+    if (checkCards.length) resItems.push({ label: '확인 필요 후보(식당 확인 후): ' + checkCards.map(function (x) { return x.name; }).join(', '), count: null, note: '확인 필요' });
     if (internal.shareDining.length) resItems.push({ label: '요청 사항: ' + internal.shareDining.join(', '), count: null, note: '' });
     if (internal.reservation.drinkLabels.length && internal.gateId !== 'B1') resItems.push({ label: '음료: ' + internal.reservation.drinkLabels.join(' · '), count: null, note: '' });
     if (internal.unclassifiedAllergyCount > 0 || flags.allergyUnconfirmed) resItems.push({ label: '알레르기 여부는 예약·주문 전에 별도로 확인해 주세요.', count: null, note: '' });
@@ -1275,6 +1422,7 @@
     var parts = [];
     if (mustItems.length) parts.push('Must Avoid: ' + mustItems.map(function (x) { return x.label; }).join(' · '));
     if (cards.length) parts.push('추천 후보 ' + cards.length + '개');
+    if (checkCards.length) parts.push('확인 필요 후보 ' + checkCards.length + '개');
     view.summaryLine = parts.length ? parts.join(' · ') : '';
     view.bottomButton = true;
     view.preview = {
@@ -1299,29 +1447,25 @@
 
   function toShareDTO(internal) {
     // 화이트리스트 필드만 조립한다(스프레드·Object.assign 금지) — 숫자·알레르기 필드 없음.
+    // QA round 2 (차분 추론 0): 아래 규칙은 알레르기 상태(none/private/disclosed/철회/재동의/미분류/공개 인원)와 무관하다.
+    //   · 추천 메뉴(menuNames)는 항상 빈 배열 — 알레르기·재료 판정에 의존하는 계산 결과이므로 외부 요약에서 일관되게 생략.
+    //   · notices 는 상태와 무관한 고정 목록(예약 인원 · 알레르기 미포함 · 추천 메뉴 생략).
+    //   · avoidLabels = avoids 입력만, likeLabels/drinkLabels = likes·음료 선호, diningLabels = 승인 라벨, noAlcohol = 입력값.
+    //   · B1(미분류 알레르기) 게이트여도 likeLabels·drinkLabels 를 그대로 담는다(게이트 유무가 요약에 새지 않게).
     var header = SHARE_HEADER;
-    var notices = [SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE];
-    var avoidLabels = [];
-    var likeLabels = [];
-    var menuNames = [];
-    var diningLabels = [];
-    var drinkLabels = [];
-    var noAlcohol = false;
     if (internal.layer === 'A') {
       return { header: header, notices: [layerAMessage(internal.gateId)], avoidLabels: [], likeLabels: [], menuNames: [], diningLabels: [], drinkLabels: [], noAlcohol: false, footer: SHARE_FOOTER };
     }
-    noAlcohol = internal.reservation.noAlcohol === true;
+    var notices = [SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE, SHARE_MENUS_OMITTED_NOTICE];
+    var avoidLabels = [];
+    var likeLabels = [];
+    var diningLabels = [];
+    var drinkLabels = [];
     internal.shareAvoid.forEach(function (x) { avoidLabels.push(String(x.label)); });
-    if (internal.gateId === 'B1') {
-      notices.push(NOTICE_B1_SHARE);
-    } else {
-      internal.reservation.likeLabels.forEach(function (l) { likeLabels.push(String(l)); });
-      internal.candidates.forEach(function (c) { menuNames.push(String(c.name)); });
-      if (internal.flags.noPreferenceSignal || internal.flags.noCandidates) notices.push(NOTICE_NO_MENU_SHARE);
-      internal.reservation.drinkLabels.forEach(function (l) { drinkLabels.push(String(l)); });
-    }
+    internal.reservation.likeLabels.forEach(function (l) { likeLabels.push(String(l)); });
+    internal.reservation.drinkLabels.forEach(function (l) { drinkLabels.push(String(l)); });
     internal.shareDining.forEach(function (l) { diningLabels.push(String(l)); });
-    return { header: header, notices: notices, avoidLabels: avoidLabels, likeLabels: likeLabels, menuNames: menuNames, diningLabels: diningLabels, drinkLabels: drinkLabels, noAlcohol: noAlcohol, footer: SHARE_FOOTER };
+    return { header: header, notices: notices, avoidLabels: avoidLabels, likeLabels: likeLabels, menuNames: [], diningLabels: diningLabels, drinkLabels: drinkLabels, noAlcohol: internal.reservation.noAlcohol === true, footer: SHARE_FOOTER };
   }
 
   function formatShareText(dto) {
@@ -1599,6 +1743,32 @@
     Object.keys(termByKey).forEach(dfsTerm);
     set('LEX-19', m19.length === 0, m19.join(', '));
 
+    // LEX-21 (QA-01·08) — 식당 메뉴·음료의 완성 요리 단위 confirmedAbsent 금지(레시피 확인 전) · components 구조 검증
+    var m21 = [];
+    function checkDishScope(item, label) {
+      if (item.recipeVerified === true) return;
+      if ((item.confirmedAbsent || []).length) m21.push(label + ' dish-level confirmedAbsent');
+      if (item.dataCompleteness === 'verified') m21.push(label + ' verified without recipeVerified');
+    }
+    ((catalog && catalog.menus) || []).forEach(function (m) { checkDishScope(m, 'menu:' + m.id); });
+    ((catalog && catalog.drinks) || []).forEach(function (d) { checkDishScope(d, 'drink:' + d.id); });
+    [].concat((catalog && catalog.menus) || [], (catalog && catalog.drinks) || []).forEach(function (it) {
+      if (it.components === undefined) return;
+      if (!Array.isArray(it.components) || !it.components.length) { m21.push(it.id + ' components empty'); return; }
+      var seenC = {};
+      it.components.forEach(function (c) {
+        if (!c.id || seenC[c.id]) m21.push(it.id + ' component id');
+        seenC[c.id] = true;
+        if (!c.labelKo) m21.push(it.id + ' component labelKo ' + c.id);
+        if (['verified', 'partial', 'insufficient'].indexOf(c.dataCompleteness) < 0) m21.push(it.id + ' component completeness ' + c.id);
+        (c.contains || []).concat(c.mayContain || []).forEach(function (e) {
+          if (e.termKey && !termByKey[e.termKey]) m21.push(it.id + ' component termKey ' + e.termKey);
+          if (e.group && !validGroupOrDiet[e.group]) m21.push(it.id + ' component group ' + e.group);
+        });
+      });
+    });
+    set('LEX-21', m21.length === 0, m21.join(', '));
+
     // LEX-20 v2 예시 회귀 — V-01~V-14 유형 주입 시 LEX-01~19 가 검출
     var detected = 0, total = 0, missed = [];
     if (opts.skipLex20) return res;
@@ -1653,8 +1823,11 @@
     NOTICE_STANDARD: NOTICE_STANDARD, NOTICE_ALLERGY_NEUTRAL: NOTICE_ALLERGY_NEUTRAL, NOTICE_SCREEN_BANNER: NOTICE_SCREEN_BANNER,
     NOTICE_IRREVOCABLE: NOTICE_IRREVOCABLE, NOTICE_RESIDUAL: NOTICE_RESIDUAL, NOTICE_SINGLE_CARD: NOTICE_SINGLE_CARD,
     NOTICE_B1_SHARE: NOTICE_B1_SHARE, NOTICE_NO_MENU_SHARE: NOTICE_NO_MENU_SHARE,
+    NOTICE_CHECK_NEEDED_SHARE: NOTICE_CHECK_NEEDED_SHARE, NOTICE_CHECK_NEEDED_CANDIDATES: NOTICE_CHECK_NEEDED_CANDIDATES,
+    COURSE_ROLE_LABELS: COURSE_ROLE_LABELS, COURSE_ROLE_ORDER: COURSE_ROLE_ORDER.slice(),
     SHARE_HEADER: SHARE_HEADER, SHARE_FOOTER: SHARE_FOOTER, SHARE_RESERVATION_NOTICE: SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE: SHARE_ALLERGY_NOTICE,
-    APPROVED_CONSTANTS: APPROVED_CONSTANTS.slice(),
+    SHARE_MENUS_OMITTED_NOTICE: SHARE_MENUS_OMITTED_NOTICE,
+    APPROVED_CONSTANTS: APPROVED_CONSTANTS.slice(), APPROVED_CONSTANTS_R1: APPROVED_CONSTANTS_R1.slice(), APPROVED_CONSTANTS_R2: APPROVED_CONSTANTS_R2.slice(),
     DINING_LABELS: DINING_LABELS, DRINK_LABELS: DRINK_LABELS,
     STATUS: STATUS, REASON_TEXT: REASON_TEXT, MAY_REASON_LABEL: MAY_REASON_LABEL,
     normText: normText, compactKey: compactKey, stripParticle: stripParticle, seedKey: seedKey, seedLabel: seedLabel,
@@ -1662,7 +1835,7 @@
     classifyAllergyString: classifyAllergyString, seedFromAllergyText: seedFromAllergyText,
     classifyLike: classifyLike, classifyAvoid: classifyAvoid, classifyDrinkPref: classifyDrinkPref, classifyDiningNote: classifyDiningNote,
     normalizeCard: normalizeCard, classifyCard: classifyCard,
-    expandContains: expandContains, judge: judge, reasonText: reasonText,
+    expandContains: expandContains, expandMay: expandMay, getComponents: getComponents, judgeScope: judgeScope, judge: judge, reasonText: reasonText, scopedReasonText: scopedReasonText, scopeStatusText: scopeStatusText,
     judgeGluten: judgeGluten, judgeLactose: judgeLactose, judgePreference: judgePreference,
     menuMatchesLike: menuMatchesLike, menuMatchesAvoid: menuMatchesAvoid, compareCandidates: compareCandidates,
     evaluate: evaluate, buildMenuGuide: buildMenuGuide, toViewModel: toViewModel, toShareDTO: toShareDTO, formatShareText: formatShareText,

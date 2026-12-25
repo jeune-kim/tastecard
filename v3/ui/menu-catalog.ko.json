@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "docVersion": "v2.1",
-  "retrievedAt": "2026-12-24",
+  "docVersion": "v2.1-qa-round1",
+  "retrievedAt": "2026-12-25",
   "dataNote": "카탈로그는 참고용 정적 데이터다 — 실제 식당 레시피·조리 환경을 보증하지 않는다.",
   "styles": [
     {
@@ -190,7 +190,9 @@
         "wine-red",
         "wine-white",
         "champagne"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-sashimi",
@@ -235,7 +237,9 @@
       "drinkPairing": [
         "sake",
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "appetizer"
     },
     {
       "id": "menu-vongole",
@@ -279,7 +283,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-steak",
@@ -315,7 +321,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-red"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-grilled-salmon",
@@ -352,11 +360,13 @@
       ],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-chicken-salad",
@@ -395,40 +405,14 @@
         }
       ],
       "possibleIngredients": [],
-      "confirmedAbsent": [
-        {
-          "group": "peanut"
-        },
-        {
-          "group": "treenut"
-        },
-        {
-          "group": "wheat"
-        },
-        {
-          "group": "soy"
-        },
-        {
-          "group": "fish"
-        },
-        {
-          "group": "crustacean"
-        },
-        {
-          "group": "mollusk"
-        },
-        {
-          "group": "buckwheat"
-        },
-        {
-          "group": "sesame"
-        }
-      ],
-      "dataCompleteness": "verified",
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "appetizer"
     },
     {
       "id": "menu-rice-noodle",
@@ -456,7 +440,19 @@
           "termKey": "noodle_rice"
         },
         {
+          "termKey": "broth_unknown"
+        },
+        {
           "termKey": "beef"
+        },
+        {
+          "termKey": "soy_sauce"
+        },
+        {
+          "termKey": "onion"
+        },
+        {
+          "termKey": "coriander"
         }
       ],
       "mayContain": [
@@ -465,39 +461,117 @@
           "reason": "possible_anchovy"
         },
         {
-          "group": "soy",
-          "reason": "possible_seasoning"
+          "group": "crustacean",
+          "reason": "possible_jeotgal"
+        },
+        {
+          "group": "peanut",
+          "reason": "possible_garnish"
+        },
+        {
+          "group": "sesame",
+          "reason": "possible_garnish"
         }
       ],
       "possibleIngredients": [],
-      "confirmedAbsent": [
-        {
-          "group": "wheat"
-        },
-        {
-          "group": "peanut"
-        },
-        {
-          "group": "treenut"
-        },
-        {
-          "group": "milk"
-        },
-        {
-          "group": "egg"
-        },
-        {
-          "group": "crustacean"
-        },
-        {
-          "group": "mollusk"
-        }
-      ],
-      "dataCompleteness": "verified",
-      "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "dataNote": "면·육수·소스·고명·조리 환경으로 나눠 정리 · 실제 식당 레시피 확인 필요",
       "drinkPairing": [
         "beer",
         "soju"
+      ],
+      "recipeVerified": false,
+      "courseRole": "main",
+      "components": [
+        {
+          "id": "noodle",
+          "labelKo": "면",
+          "contains": [
+            {
+              "termKey": "noodle_rice"
+            }
+          ],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "verified"
+        },
+        {
+          "id": "broth",
+          "labelKo": "육수",
+          "contains": [
+            {
+              "termKey": "broth_unknown"
+            },
+            {
+              "termKey": "beef"
+            }
+          ],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "insufficient"
+        },
+        {
+          "id": "sauce",
+          "labelKo": "소스",
+          "contains": [
+            {
+              "termKey": "soy_sauce"
+            }
+          ],
+          "mayContain": [
+            {
+              "group": "fish",
+              "reason": "possible_anchovy"
+            },
+            {
+              "group": "crustacean",
+              "reason": "possible_jeotgal"
+            }
+          ],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "partial"
+        },
+        {
+          "id": "garnish",
+          "labelKo": "고명",
+          "contains": [
+            {
+              "termKey": "onion"
+            },
+            {
+              "termKey": "coriander"
+            }
+          ],
+          "mayContain": [
+            {
+              "group": "peanut",
+              "reason": "possible_garnish"
+            },
+            {
+              "group": "sesame",
+              "reason": "possible_garnish"
+            }
+          ],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "partial"
+        },
+        {
+          "id": "cooking",
+          "labelKo": "조리 환경",
+          "contains": [],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "partial",
+          "cookingMethods": [
+            "steam"
+          ]
+        }
       ]
     },
     {
@@ -523,29 +597,15 @@
       "contains": [],
       "mayContain": [],
       "possibleIngredients": [],
-      "confirmedAbsent": [
-        {
-          "group": "peanut"
-        },
-        {
-          "group": "treenut"
-        },
-        {
-          "group": "milk"
-        },
-        {
-          "group": "soy"
-        },
-        {
-          "group": "buckwheat"
-        }
-      ],
-      "dataCompleteness": "verified",
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "beer",
         "sake"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "appetizer"
     },
     {
       "id": "menu-unknown-noodle",
@@ -570,9 +630,11 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
-      "drinkPairing": []
+      "drinkPairing": [],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-chef-special",
@@ -591,7 +653,9 @@
       "confirmedAbsent": [],
       "dataCompleteness": "insufficient",
       "dataNote": "메뉴 구성이 수시로 바뀌어 대표 재료를 등재할 수 없음",
-      "drinkPairing": []
+      "drinkPairing": [],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-pancake",
@@ -625,7 +689,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "other"
     },
     {
       "id": "menu-peanut-chicken",
@@ -662,7 +728,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "beer"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-shrimp-tempura",
@@ -696,7 +764,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "beer"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "appetizer"
     },
     {
       "id": "menu-tofu-salad",
@@ -730,37 +800,14 @@
         }
       ],
       "possibleIngredients": [],
-      "confirmedAbsent": [
-        {
-          "group": "wheat"
-        },
-        {
-          "group": "peanut"
-        },
-        {
-          "group": "treenut"
-        },
-        {
-          "group": "milk"
-        },
-        {
-          "group": "egg"
-        },
-        {
-          "group": "fish"
-        },
-        {
-          "group": "crustacean"
-        },
-        {
-          "group": "mollusk"
-        }
-      ],
-      "dataCompleteness": "verified",
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "appetizer"
     },
     {
       "id": "menu-butter-pasta",
@@ -797,7 +844,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-mushroom-risotto",
@@ -840,7 +889,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-grilled-mackerel",
@@ -869,37 +920,14 @@
       ],
       "mayContain": [],
       "possibleIngredients": [],
-      "confirmedAbsent": [
-        {
-          "group": "peanut"
-        },
-        {
-          "group": "treenut"
-        },
-        {
-          "group": "wheat"
-        },
-        {
-          "group": "milk"
-        },
-        {
-          "group": "egg"
-        },
-        {
-          "group": "soy"
-        },
-        {
-          "group": "crustacean"
-        },
-        {
-          "group": "mollusk"
-        }
-      ],
-      "dataCompleteness": "verified",
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-oyster-plate",
@@ -933,7 +961,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "appetizer"
     },
     {
       "id": "menu-abalone-butter",
@@ -970,7 +1000,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "sake"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-veggie-stirfry",
@@ -1005,11 +1037,13 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "other"
     },
     {
       "id": "menu-corn-cheese",
@@ -1043,7 +1077,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "beer"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "other"
     },
     {
       "id": "menu-gelatin-dessert",
@@ -1072,11 +1108,13 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "champagne"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "dessert"
     },
     {
       "id": "menu-honey-yogurt",
@@ -1109,9 +1147,11 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
-      "drinkPairing": []
+      "drinkPairing": [],
+      "recipeVerified": false,
+      "courseRole": "dessert"
     },
     {
       "id": "menu-grilled-veg",
@@ -1144,11 +1184,13 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-white"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "other"
     },
     {
       "id": "menu-chicken-broth",
@@ -1185,7 +1227,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-fried-rice",
@@ -1222,7 +1266,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "beer"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-pork-belly",
@@ -1251,12 +1297,14 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "verified",
+      "dataCompleteness": "partial",
       "dataNote": "대표 재료 정리됨 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "soju",
         "beer"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     },
     {
       "id": "menu-tomato-pasta",
@@ -1293,7 +1341,9 @@
       "dataNote": "대표 재료만 등재 · 실제 식당 레시피와 다를 수 있음",
       "drinkPairing": [
         "wine-red"
-      ]
+      ],
+      "recipeVerified": false,
+      "courseRole": "main"
     }
   ],
   "drinks": [
@@ -1315,7 +1365,8 @@
       ],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "wine-white",
@@ -1335,7 +1386,8 @@
       ],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "champagne",
@@ -1353,7 +1405,8 @@
       ],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "beer",
@@ -1377,7 +1430,8 @@
       ],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "zero-beer",
@@ -1399,7 +1453,8 @@
       ],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "sake",
@@ -1412,7 +1467,8 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "soju",
@@ -1425,7 +1481,8 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "highball",
@@ -1438,7 +1495,8 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "partial"
+      "dataCompleteness": "partial",
+      "recipeVerified": false
     },
     {
       "id": "cocktail",
@@ -1449,7 +1507,8 @@
       "mayContain": [],
       "possibleIngredients": [],
       "confirmedAbsent": [],
-      "dataCompleteness": "insufficient"
+      "dataCompleteness": "insufficient",
+      "recipeVerified": false
     },
     {
       "id": "sparkling-water",
@@ -1459,69 +1518,91 @@
       "contains": [],
       "mayContain": [],
       "possibleIngredients": [],
-      "confirmedAbsent": [
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "recipeVerified": false,
+      "components": [
         {
-          "group": "peanut"
+          "id": "base",
+          "labelKo": "원료(제품 정보)",
+          "contains": [],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [
+            {
+              "group": "peanut"
+            },
+            {
+              "group": "treenut"
+            },
+            {
+              "group": "crustacean"
+            },
+            {
+              "group": "mollusk"
+            },
+            {
+              "group": "fish"
+            },
+            {
+              "group": "wheat"
+            },
+            {
+              "group": "milk"
+            },
+            {
+              "group": "egg"
+            },
+            {
+              "group": "soy"
+            },
+            {
+              "group": "buckwheat"
+            },
+            {
+              "group": "peach"
+            },
+            {
+              "group": "tomato"
+            },
+            {
+              "group": "pork"
+            },
+            {
+              "group": "chicken"
+            },
+            {
+              "group": "beef"
+            },
+            {
+              "group": "sesame"
+            },
+            {
+              "group": "sulfite"
+            },
+            {
+              "group": "celery"
+            },
+            {
+              "group": "mustard"
+            },
+            {
+              "group": "lupin"
+            }
+          ],
+          "dataCompleteness": "verified"
         },
         {
-          "group": "treenut"
-        },
-        {
-          "group": "crustacean"
-        },
-        {
-          "group": "mollusk"
-        },
-        {
-          "group": "fish"
-        },
-        {
-          "group": "wheat"
-        },
-        {
-          "group": "milk"
-        },
-        {
-          "group": "egg"
-        },
-        {
-          "group": "soy"
-        },
-        {
-          "group": "buckwheat"
-        },
-        {
-          "group": "peach"
-        },
-        {
-          "group": "tomato"
-        },
-        {
-          "group": "pork"
-        },
-        {
-          "group": "chicken"
-        },
-        {
-          "group": "beef"
-        },
-        {
-          "group": "sesame"
-        },
-        {
-          "group": "sulfite"
-        },
-        {
-          "group": "celery"
-        },
-        {
-          "group": "mustard"
-        },
-        {
-          "group": "lupin"
+          "id": "serving",
+          "labelKo": "잔·고명·제공 방식",
+          "contains": [],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "partial"
         }
       ],
-      "dataCompleteness": "verified"
+      "dataNote": "제품 원료 정보와 식당 제공 방식(잔·고명)을 구분 · 실제 제공 방식 확인 필요"
     },
     {
       "id": "tea",
@@ -1531,69 +1612,91 @@
       "contains": [],
       "mayContain": [],
       "possibleIngredients": [],
-      "confirmedAbsent": [
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "recipeVerified": false,
+      "components": [
         {
-          "group": "peanut"
+          "id": "base",
+          "labelKo": "원료(제품 정보)",
+          "contains": [],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [
+            {
+              "group": "peanut"
+            },
+            {
+              "group": "treenut"
+            },
+            {
+              "group": "crustacean"
+            },
+            {
+              "group": "mollusk"
+            },
+            {
+              "group": "fish"
+            },
+            {
+              "group": "wheat"
+            },
+            {
+              "group": "milk"
+            },
+            {
+              "group": "egg"
+            },
+            {
+              "group": "soy"
+            },
+            {
+              "group": "buckwheat"
+            },
+            {
+              "group": "peach"
+            },
+            {
+              "group": "tomato"
+            },
+            {
+              "group": "pork"
+            },
+            {
+              "group": "chicken"
+            },
+            {
+              "group": "beef"
+            },
+            {
+              "group": "sesame"
+            },
+            {
+              "group": "sulfite"
+            },
+            {
+              "group": "celery"
+            },
+            {
+              "group": "mustard"
+            },
+            {
+              "group": "lupin"
+            }
+          ],
+          "dataCompleteness": "verified"
         },
         {
-          "group": "treenut"
-        },
-        {
-          "group": "crustacean"
-        },
-        {
-          "group": "mollusk"
-        },
-        {
-          "group": "fish"
-        },
-        {
-          "group": "wheat"
-        },
-        {
-          "group": "milk"
-        },
-        {
-          "group": "egg"
-        },
-        {
-          "group": "soy"
-        },
-        {
-          "group": "buckwheat"
-        },
-        {
-          "group": "peach"
-        },
-        {
-          "group": "tomato"
-        },
-        {
-          "group": "pork"
-        },
-        {
-          "group": "chicken"
-        },
-        {
-          "group": "beef"
-        },
-        {
-          "group": "sesame"
-        },
-        {
-          "group": "sulfite"
-        },
-        {
-          "group": "celery"
-        },
-        {
-          "group": "mustard"
-        },
-        {
-          "group": "lupin"
+          "id": "serving",
+          "labelKo": "잔·고명·제공 방식",
+          "contains": [],
+          "mayContain": [],
+          "possibleIngredients": [],
+          "confirmedAbsent": [],
+          "dataCompleteness": "partial"
         }
       ],
-      "dataCompleteness": "verified"
+      "dataNote": "제품 원료 정보와 식당 제공 방식(잔·고명)을 구분 · 실제 제공 방식 확인 필요"
     }
   ]
 }

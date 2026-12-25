@@ -50,7 +50,7 @@
         var entries = pair[0], groups = pair[1];
         if (!live()) return;
 
-        add(root, 'h1', tab === 'following' ? '명함첩' : '팔로워');
+        add(root, 'h1', tab === 'following' ? '저장한 명함' : '팔로워');
         var tabs = add(root, 'div');
         tabs.className = 'tabs';
         ['following', 'followers'].forEach(function (t) {
