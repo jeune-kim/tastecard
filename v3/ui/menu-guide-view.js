@@ -57,10 +57,30 @@
       lexicon: null, catalog: null, guide: null,
       previewSession: null, dialog: null, conflictsOpen: false, conflictTried: false,
       openSections: { 'must-avoid': true, 'check-needed': true, 'good-match': true },
-      lastAction: null, refetchCount: 0, clipboardWrites: 0, shareCalls: 0
+      lastAction: null, refetchCount: 0, clipboardWrites: 0, shareCalls: 0,
+      pollCount: 0, lastRefreshReason: null
     };
+    /* QA round 3 (2026-12-25) — P1-4: 주기 재조회(기본 20초 · opts.pollIntervalMs 로 조정 가능 · 0 이면 끔) */
+    var pollMs = (opts && typeof opts.pollIntervalMs === 'number') ? opts.pollIntervalMs : 20000;
+    var pollTimer = null, polling = false, unsubscribeSignal = null;
 
     function toast(msg, tone) { if (host && typeof host.toast === 'function') host.toast(msg, tone || 'ok'); }
+
+    function isLayerA(g) { return !!(g && g.view && g.view.gate && g.view.gate.layer === 'A'); }
+
+    /* QA Round 3 — P1-2: Layer A(비활성) 가이드에는 view.preview 가 없다. openPreview 대신 안전한 안내 문구만 돌려준다. */
+    function layerASafeText(g, fallback) {
+      var id = g && g.view && g.view.gate ? g.view.gate.id : '';
+      if (id === 'A1') return '세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.';
+      if (id === 'A2') return '모임이 종료되어 메뉴 가이드를 사용할 수 없어요.';
+      if (id === 'A3') return '정보를 불러오지 못했습니다 — 다시 시도';
+      if (id === 'A4') return '아직 공개된 명함이 없어 가이드를 만들 수 없어요.';
+      return fallback || (g && g.view && g.view.message) || '미리보기가 무효화되었습니다. 다시 시도해 주세요.';
+    }
+
+    function guideFingerprint(g) {
+      try { return g && g.view ? (M.canonicalJSON(g.view) + '|' + (g.shareText || '')) : ''; } catch (e) { return ''; }
+    }
 
     function loadCards() {
       state.refetchCount++;
@@ -84,12 +104,31 @@
       return true;
     }
 
-    function optsForGate() {
-      var room = opts.room || {};
+    /* QA Round 3 — P1-3: 옵션의 room 은 마운트 시점 값이다. 재검증·주기 재조회 시점에 최신 모임 상태를 다시 읽는다. */
+    function roomClosed(room) {
+      room = room || {};
+      return !!(room.status === 'closed' || room.active === false || room.closed === true);
+    }
+    function optsForGate(roomOverride) {
+      var room = roomOverride || opts.room || {};
       return {
-        gatheringClosed: !!(room.status === 'closed' || room.active === false || room.closed === true),
+        gatheringClosed: roomClosed(room),
         authInvalid: false, fetchFailed: false
       };
+    }
+    function loadLatestRoom() {
+      if (typeof opts.loadRoom === 'function') return Promise.resolve(opts.loadRoom());
+      var a = opts.adapter;
+      if (a && a.gatherings && typeof a.gatherings.list === 'function') {
+        return Promise.resolve(a.gatherings.list({ limit: 50 })).then(function (r) {
+          var items = (r && r.items) || [];
+          for (var i = 0; i < items.length; i++) {
+            if (items[i] && (items[i].slug === opts.slug || items[i].id === opts.slug)) return items[i];
+          }
+          return null;
+        });
+      }
+      return Promise.resolve(null);
     }
 
     function clearNode(n) { if (n && n.parentNode) n.parentNode.removeChild(n); }
@@ -110,9 +149,10 @@
     }
 
     /* ------------------------------------------------ 렌더 */
-    function render() {
+    function render(renderOpts) {
       if (state.destroyed) return;
-      closeDialog();
+      // P1-1: 재검증 통과 직후 가이드 본문만 갱신할 때는 열려 있는 미리보기 대화상자를 유지한다.
+      if (!(renderOpts && renderOpts.keepDialog)) closeDialog();
       container.replaceChildren();
       var root = el('div', 'mg-root');
       root.setAttribute('data-menu-guide', 'v2.1');
@@ -202,11 +242,13 @@
           card.appendChild(ul2);
         }
         if (c.dataNote) card.appendChild(el('p', 'muted', c.dataNote));
-        if (c.tier === 'check_needed') {
-          var b = el('span', 'mg-badge mg-badge-check', '확인 필요');
-          b.setAttribute('data-mg-card-badge', 'check-needed');
-          card.appendChild(b);
-        }
+        // QA-24: 모델이 내려준 카드 배지 — 레시피 미검증(recipeVerified:false) · 확인 필요(check_needed).
+        (c.badges || []).forEach(function (b) {
+          var cls = 'mg-badge' + (b.id === 'check-needed' ? ' mg-badge-check' : (b.id === 'unverified' ? ' mg-badge-unverified' : ''));
+          var bd = el('span', cls, b.label);
+          bd.setAttribute('data-mg-card-badge', b.id);
+          card.appendChild(bd);
+        });
         return card;
       }
       function sectionNode(sec) {
@@ -266,6 +308,9 @@
           });
         } else if (sec.id === 'good-match' || sec.id === 'check-needed-candidates') {
           if (sec.note) body.appendChild(el('p', 'mg-cand-note', sec.note));
+          // QA-24: Taste Match 설명 · 안전 안내(주문 전 실제 재료와 조리 환경을 확인해 주세요.)
+          if (sec.description) body.appendChild(el('p', 'mg-cand-desc', sec.description));
+          if (sec.safetyNote) body.appendChild(el('p', 'mg-cand-safety', sec.safetyNote));
           if (sec.cards && sec.cards.length) {
             var grid = el('div', 'mg-grid');
             sec.cards.forEach(function (c) { grid.appendChild(cardNode(c)); });
@@ -357,6 +402,12 @@
         var pSingle = el('p', 'mg-single-notice', view.preview.singleCardNotice); pSingle.setAttribute('data-mg-notice', 'single-card'); warn.appendChild(pSingle);
       }
       d.appendChild(warn);
+      // QA-23: 알레르기 사전 재료명은 외부 요약에서 제외된다는 중립 안내(특정 참석자·알레르기 상태와 무관한 고정 문구).
+      if (view.preview.allergenDictNotice) {
+        var pDict = el('p', 'mg-dict-notice', view.preview.allergenDictNotice);
+        pDict.setAttribute('data-mg-guidance', 'allergen-dictionary');
+        d.appendChild(pDict);
+      }
       var pre = el('pre', 'mg-preview-text', view.preview.previewText || g.shareText || '');
       pre.setAttribute('data-mg-preview-text', 'true');
       d.appendChild(pre);
@@ -402,18 +453,23 @@
       state.guide = freshGuide || null;
       state.lastAction = reasonText || 'invalidated';
       closeDialog();
-      if (freshGuide) {
+      // P1-2: fresh 가 Layer A(비활성)면 view.preview 가 없다 → openPreview(대화상자) 대신 Layer A 패널 + 오류 안내·토스트만 표시.
+      var layerA = isLayerA(freshGuide);
+      var canReopen = !!(freshGuide && !layerA && freshGuide.view && freshGuide.view.preview);
+      var toastText = layerA ? layerASafeText(freshGuide, reasonText) : (reasonText || '내용이 바뀌어 다시 확인이 필요해요');
+      if (canReopen) {
         // 새 내용으로 새 미리보기 세션을 열고 다시 확인을 요구
         render();
         openPreview(reasonText || '내용이 바뀌어 다시 확인이 필요해요');
       } else {
-        render(); // state.guide 가 null 이면 아무 것도 그리지 않는다(이전 데이터 0)
+        render(); // state.guide 가 null 이면 아무 것도 그리지 않는다(이전 데이터 0) · Layer A 면 Layer A 패널만
         var root = container.querySelector('.mg-root');
         if (root) {
           var panel = el('div', 'panel warn mg-error');
           panel.setAttribute('role', 'alert');
           panel.setAttribute('data-mg-error', 'preview-invalidated');
-          panel.appendChild(el('p', '', reasonText || '미리보기가 무효화되었습니다. 다시 시도해 주세요.'));
+          if (layerA) panel.setAttribute('data-mg-invalidated-layer-a', (freshGuide.view.gate && freshGuide.view.gate.id) || 'A');
+          panel.appendChild(el('p', '', layerA ? toastText : (reasonText || '미리보기가 무효화되었습니다. 다시 시도해 주세요.')));
           var again = el('button', 'primary', '다시 불러오기');
           again.type = 'button';
           again.setAttribute('data-mg-action', 'retry');
@@ -422,7 +478,7 @@
           root.insertBefore(panel, root.firstChild);
         }
       }
-      toast(reasonText || '내용이 바뀌어 다시 확인이 필요해요', 'error');
+      toast(toastText, 'error');
     }
 
     async function revalidateAndRun(mode) {
@@ -444,14 +500,37 @@
         invalidatePreview('세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.');
         return { ok: false, reason: 'auth_invalid' };
       }
+      // P1-3: 재검증 시점의 최신 모임 상태(종료 여부)를 게이트에 반영한다. 조회 실패 시 기존 화면을 유지한 채 복사·공유만 차단(fail-closed).
+      var latestRoom = null;
+      try {
+        latestRoom = await loadLatestRoom();
+      } catch (eRoom) {
+        if (gen !== state.gen || state.destroyed) return { ok: false, reason: 'stale' };
+        invalidatePreview('정보를 불러오지 못했습니다 — 다시 시도');
+        return { ok: false, reason: 'fetch_failed' };
+      }
+      if (gen !== state.gen || state.destroyed) return { ok: false, reason: 'stale' };
       var assets = { lexicon: state.lexicon, catalog: state.catalog };
-      var fresh = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, optsForGate());
+      var fresh = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, optsForGate(latestRoom || undefined));
+      // P1-2: fresh 가 Layer A(세션 무효·모임 종료·조회 실패·공개 명함 0)면 대화상자를 열지 않고 안전하게 무효화한다.
+      if (isLayerA(fresh)) {
+        state.guide = fresh;
+        var gateId = fresh.view.gate ? fresh.view.gate.id : 'A';
+        var reason = gateId === 'A1' ? 'auth_invalid' : gateId === 'A2' ? 'gathering_closed' : gateId === 'A3' ? 'fetch_failed' : 'changed';
+        invalidatePreview(layerASafeText(fresh, '내용이 바뀌어 다시 확인이 필요해요'), fresh);
+        return { ok: false, reason: reason, layerA: gateId };
+      }
       var check = M.verifyPreview(sig0, fresh.share);
       if (!check.ok) {
         state.guide = fresh;
         invalidatePreview('내용이 바뀌어 다시 확인이 필요해요', fresh);
         return { ok: false, reason: 'changed' };
       }
+      // P1-1: 서명 일치로 복사·공유를 계속하더라도 최신 가이드로 즉시 교체하고 화면을 다시 그린다
+      //   (철회된 알레르기가 Must Avoid·요약 줄·internal.mustAvoid 에 남지 않게). 미리보기 대화상자는 유지한다.
+      var changed = !state.guide || guideFingerprint(state.guide) !== guideFingerprint(fresh);
+      state.guide = fresh;
+      if (changed) render({ keepDialog: true });
       setDialogBusy(false);
       setDialogMsg('');
       return { ok: true, fresh: fresh, text: fresh.shareText };
@@ -501,6 +580,59 @@
     }
 
     /* ------------------------------------------------ 데이터 갱신 · 무효화 */
+    function failClosed(kind) {
+      // P1-4: 최신 조회 실패·세션 무효 → 기존 민감정보를 계속 표시하지 않는다.
+      state.gen++;
+      state.previewSession = null;
+      state.guide = null;
+      state.loading = false;
+      state.error = kind;
+      closeDialog();
+      render();
+    }
+
+    /* P1-4: 경량 주기 재조회 — 화면 지문이 달라진 경우에만 다시 그리고, 실패·세션 무효는 fail-closed. */
+    async function pollOnce() {
+      if (state.destroyed || polling) return { skipped: true };
+      if (doc && doc.hidden) return { skipped: true };
+      if (state.loading || state.error || !state.guide || !state.lexicon || !state.catalog) return { skipped: true };
+      polling = true;
+      var gen = state.gen;
+      state.pollCount++;
+      try {
+        var cards;
+        try {
+          cards = await loadCards();
+        } catch (eFetch) {
+          if (gen !== state.gen || state.destroyed) return { skipped: true };
+          failClosed('fetch');
+          return { changed: true, error: 'fetch' };
+        }
+        if (gen !== state.gen || state.destroyed) return { skipped: true };
+        if (!sessionStillValid()) { failClosed('auth'); return { changed: true, error: 'auth' }; }
+        var latestRoom = null;
+        try {
+          latestRoom = await loadLatestRoom();
+        } catch (eRoom) {
+          if (gen !== state.gen || state.destroyed) return { skipped: true };
+          failClosed('fetch');
+          return { changed: true, error: 'fetch' };
+        }
+        if (gen !== state.gen || state.destroyed) return { skipped: true };
+        var fresh = M.buildMenuGuide(cards, state.lexicon, state.catalog, optsForGate(latestRoom || undefined));
+        if (gen !== state.gen || state.destroyed) return { skipped: true };
+        if (guideFingerprint(fresh) === guideFingerprint(state.guide)) return { changed: false };
+        state.guide = fresh;
+        state.previewSession = null;
+        state.loading = false; state.error = null;
+        closeDialog();
+        render();
+        return { changed: true };
+      } finally {
+        polling = false;
+      }
+    }
+
     async function refresh() {
       if (state.destroyed) return;
       var gen = ++state.gen;
@@ -538,14 +670,23 @@
 
     var onVis = function () { if (!doc.hidden && !state.destroyed) refresh(); };
     var onPageShow = function () { if (!state.destroyed) refresh(); };
+    // P1-4: 다른 탭·기기에서 권한이 바뀐 뒤 창으로 돌아올 때(focus)도 즉시 최신 상태를 다시 읽는다.
+    var onFocus = function () { if (!state.destroyed) { state.lastRefreshReason = 'focus'; refresh(); } };
     if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', onVis);
-    if (global.addEventListener) global.addEventListener('pageshow', onPageShow);
+    if (global.addEventListener) { global.addEventListener('pageshow', onPageShow); global.addEventListener('focus', onFocus); }
+    // P1-4: 경량 주기 재조회(탭이 보이는 동안 · 기본 20초) + 앱 구독 신호가 오면 같은 재조회를 실행한다.
+    if (pollMs > 0 && global.setInterval) pollTimer = global.setInterval(function () { pollOnce(); }, pollMs);
+    if (opts.adapter && typeof opts.adapter.subscribe === 'function') {
+      try { unsubscribeSignal = opts.adapter.subscribe(function () { pollOnce(); }); } catch (eSub) { unsubscribeSignal = null; }
+    }
 
     function destroy() {
       state.destroyed = true; state.gen++; state.previewSession = null; state.guide = null;
       closeDialog();
+      if (pollTimer && global.clearInterval) { try { global.clearInterval(pollTimer); } catch (eT) { /* ignore */ } pollTimer = null; }
+      if (typeof unsubscribeSignal === 'function') { try { unsubscribeSignal(); } catch (eU) { /* ignore */ } unsubscribeSignal = null; }
       if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', onVis);
-      if (global.removeEventListener) global.removeEventListener('pageshow', onPageShow);
+      if (global.removeEventListener) { global.removeEventListener('pageshow', onPageShow); global.removeEventListener('focus', onFocus); }
       container.replaceChildren();
     }
 
@@ -555,6 +696,7 @@
       refresh: refresh, invalidate: invalidate, destroy: destroy,
       openPreview: openPreview, copy: doCopy, share: doShare,
       invalidatePreview: invalidatePreview, closeDialog: closeDialog,
+      pollOnce: pollOnce,
       getState: function () { return state; },
       getGuide: function () { return state.guide; }
     };

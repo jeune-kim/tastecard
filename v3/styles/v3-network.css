@@ -416,7 +416,13 @@ dialog p { margin: 0 0 12px; }
   color: var(--sub); border: 1px solid var(--line); background: var(--paper);
 }
 .mg-badge.mg-badge-check { background: var(--paper); border-color: var(--warn-border); color: var(--ink); }
+/* QA round 3 — QA-24: 레시피 미검증 배지(테마 토큰만 · 테두리 최소화) */
+.mg-badge.mg-badge-unverified { background: var(--paper); border-color: var(--line); color: var(--sub); }
 .mg-cand-note { font-size: 13px; color: var(--sub); margin: 0 0 8px; overflow-wrap: anywhere; }
+.mg-cand-desc { font-size: 13px; font-weight: 600; color: var(--ink); margin: 0 0 4px; overflow-wrap: anywhere; }
+.mg-cand-safety { font-size: 13px; color: var(--sub); margin: 0 0 8px; overflow-wrap: anywhere; }
+/* QA round 3 — QA-23: 외부 요약 미리보기의 중립 안내(알레르기 사전 재료명 제외) */
+.mg-dict-notice { font-size: 12px; color: var(--sub); margin: 0 0 8px; overflow-wrap: anywhere; }
 .mg-bottom-bar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;
   padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));

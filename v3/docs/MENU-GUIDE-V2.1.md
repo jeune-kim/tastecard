@@ -219,3 +219,81 @@ Round 1 의 잔여 위험(알레르기 신규 공개 none→disclosed 시 외부
 - **내부 화면·미리보기 배경**: 화면(그리고 미리보기 모달 뒤 배경)은 알레르기를 정상 반영해 상태마다 다르다 — 모임 참석자에게 보이는 내부 화면이며 의도된 차이다. 외부로 나가는 텍스트·DOM(미리보기 대화상자)·클립보드에는 차이가 없다.
 - **단일 카드 내부 경고**: 공개 카드 1장일 때 미리보기 모달의 `NOTICE_SINGLE_CARD` 는 공개 카드 수에만 의존(알레르기 무관 · 외부 요약 미포함).
 - **기존 잔여 위험 유지**: RR-1(원격 권한 변경 감지 지연), RR-3(복사 직전 TOCTOU), RR-4(이미 나간 사본 철회 불가), Stage 5.5 미결 항목 12건(§6-6 · Stage 5.5 단일 매트릭스).
+
+## 8. QA round 3 반영 (2026-12-25 · 브랜치 `fix/menu-guide-qa-round3` · 기준 `e850ee2`)
+
+> Track A — 안전성 보완(P1-1~P1-4 · QA-22~25). 모든 검증은 가상 데이터 · 로컬 Chromium · 외부 요청 0.
+
+### 8-1. P1-1 ~ P1-4 (접근 권한 상실 보완 · `v3/ui/menu-guide-view.js`)
+
+| ID | 내용 | 구현 |
+|---|---|---|
+| P1-1 | 알레르기 철회 후 재검증 성공(서명 일치) 시에도 `state.guide`·DOM 을 fresh 로 즉시 갱신 | `revalidateAndRun` 통과 경로에서 `state.guide = fresh` + 화면 지문이 다르면 `render({ keepDialog: true })` (미리보기 대화상자 유지) |
+| P1-2 | 재검증 시 fresh 가 Layer A 면 `view.preview` 없음 → `openPreview` TypeError | Layer A 판정 시 `openPreview` 대신 Layer A 패널 + `data-mg-error="preview-invalidated"`(data-mg-invalidated-layer-a) + 토스트 · `invalidatePreview` 도 Layer A·preview 부재 가이드면 대화상자를 열지 않음 |
+| P1-3 | `optsForGate()` 가 마운트 시점 `opts.room` 만 참조 | 재검증·주기 재조회 시 `loadLatestRoom()` — `opts.loadRoom` 또는 `opts.adapter.gatherings.list` 로 최신 모임 상태 조회(GitHub `status`) 후 `gatheringClosed` 판정 · 조회 실패는 차단(fail-closed) |
+| P1-4 | 다른 탭·기기 권한 상실 시 화면 갱신 지연 | `window focus` 리스너 + 경량 주기 재조회(기본 20초 · `opts.pollIntervalMs` 로 조정 · 0 이면 끔 · 화면 지문이 다를 때만 재렌더) + `adapter.subscribe` 신호 시 같은 재조회 · 조회 실패·세션 무효는 `failClosed`(guide null·오류 패널) |
+
+- **실서버 E2E·실인증·Realtime 신호(서버 트리거) 검증은 범위 밖 — 미검증으로 명시한다.** 본 라운드의 검증은 fixture(가상 데이터)로 `loadCards`/`loadRoom`/`sessionStillValid`/`subscribe` 를 주입한 수준이다.
+
+### 8-2. QA-22 — 음료 추천 안전성 통일 (P1)
+
+- 음식의 `확인 필요 후보` 원칙(`flags.allergyUnconfirmed`)을 음료 추천에도 적용.
+- `drinkGuide.recommendationTier`: `recommended`(확인됨) · `check_needed`(미확인) · `held`(B1).
+- 미확인 참석자가 있으면 `recommendedAlcohol/recommendedNoAlcohol` 0, `checkNeededAlcohol/checkNeededNoAlcohol` 로 분류, Drink Guide 항목: `확인 필요 후보(주류):` · `확인 필요 후보(논알코올):` · `알레르기 미확인 참석자가 있어 라벨·제공 방식을 확인한 뒤 주문해 주세요.` (note `알레르기 미확인 — 확인 필요`).
+- 주류/논알코올 동일 판정(contains · possible · insufficient · gluten · lactose · 식이선호). B1 이면 음식·음료 맞춤 추천 모두 보류.
+
+### 8-3. QA-23 — 외부 요약 개인정보 보호 강화 (P1)
+
+- 외부 요약(`toShareDTO` → 미리보기 · 클립보드 · 공유 인자)에서 **알레르기 사전(표준명·별칭·정규화 표현)과 일치하는 재료명 제외** — `allergenLabelKeys()` / `isAllergenDictLabel()` (`v3/ui/menu-guide-model.js`).
+  - 대상: 알레르기 그룹·서브타입·서브그룹 표기 + `allergen` 매핑 term + `containsAllergens` 가 있는 가공·파생·복합 term. 정규화(`normText`)·공백 제거(`compactKey`) **완전 일치만** — 부분 문자열 매칭 금지(메뉴명·일반 취향 과잉 필터 0).
+  - 제외 여부는 **입력값(avoids · likes 긍정문/부정문)만으로 결정** — 참석자 알레르기 입력·공개·동의·게이트 상태와 완전 무관(차분 추론 0 유지).
+  - 내부 화면(`예약 참고사항`의 `피해 주실 재료` · Must/Better Avoid)의 취향 표현은 유지. 자동 알레르기 전환 0.
+  - 중립 안내: `NOTICE_ALLERGEN_DICT_OMITTED` = `알레르기 재료명은 외부 요약에서 제외됩니다. 실제 알레르기라면 별도 알레르기 항목에 등록해 주세요.` — 미리보기 대화상자(`data-mg-guidance="allergen-dictionary"`)와 제외가 있을 때 내부 `식당 예약 참고사항`.
+  - 9키 화이트리스트 · 고정 `notices` 3종 유지.
+- 모호 입력의 **범주 라벨**(`해산물` · `유제품` · `고기`→`육류`)은 알레르기 그룹 표기가 아닌 범주 라벨이므로 제외하지 않는다. 반면 `향신료` 는 ambiguous `avoidGroups` 로 분류되어 그룹 라벨(`고추`·`겨자`·`셀러리` — 알레르기 그룹 표기)로 제외된다.
+
+### 8-4. QA-24 — `Good Match` → `Taste Match` 명칭·안전 표현 (P2)
+
+| 항목 | 값 |
+|---|---|
+| 섹션 제목 | `Taste Match` |
+| 설명 | `참석자의 취향에 맞는 메뉴 후보` |
+| 안전 안내 | `주문 전 실제 재료와 조리 환경을 확인해 주세요.` |
+| 카드 배지(recipeVerified:false) | `레시피 미검증` (`data-mg-card-badge="unverified"`, 확인 필요 후보에는 `확인 필요` 배지와 공존) |
+| 빈 상태(확인 필요 후보만 있을 때) | `현재 조건에서 표시할 수 있는 취향 맞춤 메뉴 후보가 없어요.` |
+| 확인 필요 후보 안내 | `아래 후보는 알레르기·재료가 모두 확인되지 않아 Taste Match 가 아닙니다. 식당에 재료를 확인한 뒤 주문하세요.` |
+| 요약 줄 | `Taste Match 후보 N개` |
+
+- 내부 식별자 `good_match` · 섹션 id `good-match` 유지. 라이트/다크 스크린샷 캡처(`/workspace/downloads/tastecard-qa-r3-2026-12-25/R3_*.png`).
+
+### 8-5. QA-25 — 알레르기 사전 별칭 보완 (P2 · `v3/ui/menu-guide-lexicon.json`)
+
+- `egg` 동의어: `알류(가금류만 해당한다)` · `알류(가금류만 해당)` · `가금류의 알` · `가금류 알` · `계란흰자`/`계란 노른자`/`달걀흰자`/`달걀 노른자` · `노른자` · `흰자` · `메추리알` · `오리알` · `에그` · `egg white` · `egg yolk` 추가.
+- `shellfish_kr`(mollusk 서브그룹) 동의어: `조개류(굴, 전복, 홍합을 포함한다)` · `조개류(굴·전복·홍합을 포함한다)` · `조개류(굴, 전복, 홍합 포함)` · `조개류(굴,전복,홍합)` · `조개살` · `조갯살` 추가.
+- 공식 표기 안의 쉼표로 조각 분류가 깨지지 않도록 `classifyAllergyString` 에서 **전체 문자열이 사전 동의어와 완전 일치하면 통째로 분류**하도록 보완.
+- 법정 분류(statutoryKR 19종·EU) 변경 0 · 갑각류/연체류 통합 0 · 모호 입력(`알`·`가금류`·`패류`) 임의 매핑 0(미분류 → B1 유지).
+
+### 8-6. Round 3 로 기대값이 바뀐 기존 테스트 (ID 유지 · 조건 완화·삭제·skip 0)
+
+| 테스트 ID | 이전 기대 | 신규 기대 | 사유 |
+|---|---|---|---|
+| `MG-03-16` | 빈 상태에 `재료가 모두 확인된 추천 메뉴는 없어요` | `현재 조건에서 표시할 수 있는 취향 맞춤 메뉴 후보가 없어요.` | QA-24 오인 문구 제거 |
+| `MG-04-06` | avoids+사전 일치 라벨 `새우` 가 `avoidLabels` 에 포함 | `새우` 는 외부 요약에서 제외(내부 betterAvoid 유지) · `고수` 만 포함 | QA-23 |
+| `Q2-13` | `avoids=['새우']` → `share.avoidLabels` 에 새우 포함 | 새우 제외(알레르기 상태 무관 동일) · 내부 회피 목록 유지 | QA-23 |
+| `Q1-28` | 확인 필요 후보 note 에 `Good Match 가 아닙니다` | `Taste Match 가 아닙니다` | QA-24 |
+| `Q1-B1` (브라우저) | 빈 상태 `재료가 모두 확인된…` · note `Good Match 가 아닙니다` | QA-24 문구 | QA-24 |
+| `MG-04-13` (브라우저) | 내용 변경 입력 `avoids.push('고추')` | `avoids.push('오이')` (조건·기대 동일 — 고추는 알레르기 사전라벨이라 QA-23 으로 외부 요약에서 제외됨) | QA-23 |
+
+### 8-7. Round 3 추가 테스트
+
+- 순수(`tests/v3/menu_guide_v21_cases.js`): `R3-22-01~05`, `R3-23-01~05`, `R3-24-01~03`, `R3-25-01~03` = **16**.
+- 브라우저(`tests/v3/menu_guide_v21_browser.py`): `R3-P1-1`, `R3-P1-1b`, `R3-P1-2`, `R3-P1-2b`, `R3-P1-3a`, `R3-P1-3b`, `R3-P1-4a~4f`, `R3-22-B1`, `R3-23-B1`, `R3-23-B2`, `R3-24-B1`, `R3-24-B2` = **17**.
+- Menu Guide 총 **231 → 264 checks** (전부 PASS) · v3 회귀 351/351 · Stage 4B.3 234/234 PASS.
+
+### 8-8. 잔여 위험 (Round 3 시점)
+
+- **실인증·실서버 E2E 미검증**: P1-1~P1-4 는 fixture 수준 검증. 실제 Supabase RLS·RPC·실세션 만료·다중 탭 로그아웃·모임 강퇴의 서버 동작과 Menu Guide 화면 연결은 실서버 E2E 가 필요하다(Stage 5.5 미결 유지).
+- **Realtime 신호 종류**: 실서버 실시간 신호는 `follow_requests` 변경 전용 — 권한 변경 push 는 없다. P1-4 의 주기 재조회(20초)·focus 갱신이 화면 갱신 지연의 실제 상한이 된다(즉시성은 아님).
+- **OS 공유 시트**: `navigator.share` 호출 인자 비교까지만 검증 — 실제 OS 공유 시트 표시는 실기기에서 확인 필요.
+- **QA-23 제외 범위**: 사전에 없는 자유 서술은 원래 외부 요약에 포함되지 않았고(`unclassified`), 모호 카테고리 라벨은 제외하지 않는다. 이는 의도한 범위다.
+- **QA-24**: 카탈로그 28개 메뉴 전부 `recipeVerified:false` 이므로 Taste Match 카드 전체에 `레시피 미검증` 배지가 붙는다(카탈로그 검증 전까지 정상).
