@@ -1,0 +1,2901 @@
+{
+  "schemaVersion": 3,
+  "docVersion": "v2.1",
+  "retrievedAt": "2026-12-24",
+  "statutoryKR": {
+    "source": "식품 등의 표시·광고에 관한 법률 시행규칙 [별표 2] Ⅰ. 공통사항 1.가. (2026-12-24 시행본) · 식품등의 표시기준(식약처 고시 제2025-27호, 2025.4.21. 일부개정, 시행 2026.1.1.) 별표 2",
+    "sourceUrl": "https://www.law.go.kr/LSW/lsInfoR.do?lsiSeq=292043",
+    "mfdsUrl": "https://www.mfds.go.kr/brd/m_205/view.do?seq=14968",
+    "retrievedAt": "2026-12-24",
+    "effectiveNote": "2026-12-24 기준 시행 중인 알레르기 유발물질 표시 대상은 19종(알류·우유·메밀·땅콩·대두·밀·고등어·게·새우·돼지고기·복숭아·토마토·아황산류·호두·닭고기·쇠고기·오징어·조개류·잣).",
+    "items": [
+      {
+        "id": "egg",
+        "label": "알류(가금류만 해당한다)",
+        "map": {
+          "group": "egg"
+        }
+      },
+      {
+        "id": "milk",
+        "label": "우유",
+        "map": {
+          "group": "milk"
+        }
+      },
+      {
+        "id": "buckwheat",
+        "label": "메밀",
+        "map": {
+          "group": "buckwheat"
+        }
+      },
+      {
+        "id": "peanut",
+        "label": "땅콩",
+        "map": {
+          "group": "peanut"
+        }
+      },
+      {
+        "id": "soy",
+        "label": "대두",
+        "map": {
+          "group": "soy"
+        }
+      },
+      {
+        "id": "wheat",
+        "label": "밀",
+        "map": {
+          "group": "wheat"
+        }
+      },
+      {
+        "id": "mackerel",
+        "label": "고등어",
+        "map": {
+          "group": "fish",
+          "subtype": "mackerel"
+        }
+      },
+      {
+        "id": "crab",
+        "label": "게",
+        "map": {
+          "group": "crustacean",
+          "subtype": "crab"
+        }
+      },
+      {
+        "id": "shrimp",
+        "label": "새우",
+        "map": {
+          "group": "crustacean",
+          "subtype": "shrimp"
+        }
+      },
+      {
+        "id": "pork",
+        "label": "돼지고기",
+        "map": {
+          "group": "pork"
+        }
+      },
+      {
+        "id": "peach",
+        "label": "복숭아",
+        "map": {
+          "group": "peach"
+        }
+      },
+      {
+        "id": "tomato",
+        "label": "토마토",
+        "map": {
+          "group": "tomato"
+        }
+      },
+      {
+        "id": "sulfite",
+        "label": "아황산류",
+        "map": {
+          "group": "sulfite"
+        },
+        "note": "이를 첨가하여 최종 제품에 이산화황이 1킬로그램당 10밀리그램 이상 함유된 경우만 해당한다 — 농도 판단은 시스템이 하지 않음"
+      },
+      {
+        "id": "walnut",
+        "label": "호두",
+        "map": {
+          "group": "treenut",
+          "subtype": "walnut"
+        }
+      },
+      {
+        "id": "chicken",
+        "label": "닭고기",
+        "map": {
+          "group": "chicken"
+        }
+      },
+      {
+        "id": "beef",
+        "label": "쇠고기",
+        "map": {
+          "group": "beef"
+        }
+      },
+      {
+        "id": "squid",
+        "label": "오징어",
+        "map": {
+          "group": "mollusk",
+          "subtype": "squid"
+        }
+      },
+      {
+        "id": "shellfish_kr",
+        "label": "조개류(굴, 전복, 홍합을 포함한다)",
+        "map": {
+          "group": "mollusk",
+          "subgroup": "shellfish_kr"
+        }
+      },
+      {
+        "id": "pine_nut",
+        "label": "잣",
+        "map": {
+          "group": "treenut",
+          "subtype": "pine_nut"
+        }
+      }
+    ],
+    "pending": {
+      "source": "식품 등의 표시·광고에 관한 법률 시행규칙 [별표 2] Ⅰ. 공통사항 제1호가목 개정(총리령 제2173호, 2026.11.26. 일부개정) — 부칙 제1조제1호 시행일 2028.1.1. · 식품등의 표시기준(식약처 고시 제2026-37호, 2026.5.12., 시행 2028.1.1.)",
+      "effectiveFrom": "2028-01-01",
+      "retrievedAt": "2026-12-24",
+      "note": "참깨·들깨·아몬드·캐슈너트 4종이 추가된다(19종 → 23종). 2026-12-24 현재는 시행 전이다.",
+      "items": [
+        {
+          "id": "sesame",
+          "label": "참깨(씨앗만 해당한다)",
+          "map": {
+            "group": "sesame"
+          }
+        },
+        {
+          "id": "perilla_seed",
+          "label": "들깨(씨앗만 해당한다)",
+          "map": {
+            "group": "perilla_seed"
+          }
+        },
+        {
+          "id": "almond",
+          "label": "아몬드",
+          "map": {
+            "group": "treenut",
+            "subtype": "almond"
+          }
+        },
+        {
+          "id": "cashew",
+          "label": "캐슈너트",
+          "map": {
+            "group": "treenut",
+            "subtype": "cashew"
+          }
+        }
+      ]
+    }
+  },
+  "statutoryEU": {
+    "source": "Regulation (EU) No 1169/2011 Annex II (Consolidated text 02011R1169 — EN — 01.04.2025 — 004.001, amended by Commission Delegated Regulation (EU) 2024/2512)",
+    "sourceUrl": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:02011R1169-20250401",
+    "retrievedAt": "2026-12-24",
+    "items": [
+      {
+        "n": 1,
+        "label": "Cereals containing gluten",
+        "covers": [
+          "gluten"
+        ]
+      },
+      {
+        "n": 2,
+        "label": "Crustaceans and products thereof",
+        "covers": [
+          "crustacean"
+        ]
+      },
+      {
+        "n": 3,
+        "label": "Eggs and products thereof",
+        "covers": [
+          "egg"
+        ]
+      },
+      {
+        "n": 4,
+        "label": "Fish and products thereof",
+        "covers": [
+          "fish"
+        ]
+      },
+      {
+        "n": 5,
+        "label": "Peanuts and products thereof",
+        "covers": [
+          "peanut"
+        ]
+      },
+      {
+        "n": 6,
+        "label": "Soybeans and products thereof",
+        "covers": [
+          "soy"
+        ]
+      },
+      {
+        "n": 7,
+        "label": "Milk and products thereof (including lactose)",
+        "covers": [
+          "milk"
+        ]
+      },
+      {
+        "n": 8,
+        "label": "Nuts (almonds, hazelnuts, walnuts, cashews, pecan nuts, Brazil nuts, pistachio nuts, macadamia/Queensland nuts)",
+        "covers": [
+          "treenut"
+        ],
+        "subtypes": [
+          "almond",
+          "hazelnut",
+          "walnut",
+          "cashew",
+          "pecan",
+          "brazilnut",
+          "pistachio",
+          "macadamia"
+        ],
+        "note": "목록이 열거된 8종으로 한정(exhaustive) — 잣(pine nut)은 포함되지 않는다"
+      },
+      {
+        "n": 9,
+        "label": "Celery and products thereof",
+        "covers": [
+          "celery"
+        ]
+      },
+      {
+        "n": 10,
+        "label": "Mustard and products thereof",
+        "covers": [
+          "mustard"
+        ]
+      },
+      {
+        "n": 11,
+        "label": "Sesame seeds and products thereof",
+        "covers": [
+          "sesame"
+        ]
+      },
+      {
+        "n": 12,
+        "label": "Sulphur dioxide and sulphites (>10 mg/kg or 10 mg/l as total SO2)",
+        "covers": [
+          "sulfite"
+        ]
+      },
+      {
+        "n": 13,
+        "label": "Lupin and products thereof",
+        "covers": [
+          "lupin"
+        ]
+      },
+      {
+        "n": 14,
+        "label": "Molluscs and products thereof",
+        "covers": [
+          "mollusk"
+        ]
+      }
+    ],
+    "pineNutIncluded": false,
+    "note": "EU는 갑각류(Crustaceans)와 연체류(Molluscs)를 별개 항목으로 둔다. 영문 'shellfish'는 둘을 함께 가리키는 모호 표현이다."
+  },
+  "allergenGroups": {
+    "peanut": {
+      "labelKo": "땅콩",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true
+    },
+    "treenut": {
+      "labelKo": "견과류",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true,
+      "subtypes": {
+        "almond": {
+          "labelKo": "아몬드",
+          "term": "almond",
+          "statutoryKR": false,
+          "statutoryEU": true,
+          "statutoryKRFrom": "2028-01-01"
+        },
+        "walnut": {
+          "labelKo": "호두",
+          "term": "walnut",
+          "statutoryKR": true,
+          "statutoryEU": true
+        },
+        "cashew": {
+          "labelKo": "캐슈",
+          "term": "cashew",
+          "statutoryKR": false,
+          "statutoryEU": true,
+          "statutoryKRFrom": "2028-01-01"
+        },
+        "pistachio": {
+          "labelKo": "피스타치오",
+          "term": "pistachio",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "hazelnut": {
+          "labelKo": "헤이즐넛",
+          "term": "hazelnut",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "macadamia": {
+          "labelKo": "마카다미아",
+          "term": "macadamia",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "brazilnut": {
+          "labelKo": "브라질넛",
+          "term": "brazilnut",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "pecan": {
+          "labelKo": "피칸",
+          "term": "pecan",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "pine_nut": {
+          "labelKo": "잣",
+          "term": "pine_nut",
+          "statutoryKR": true,
+          "statutoryEU": false,
+          "note": "EU 1169/2011 Annex II 제8항 목록(8종)에 잣은 없다 — EU 법정 표시 대상 아님(2025-04-01 통합본)"
+        }
+      },
+      "note": "EU 제8항 견과류 8종(아몬드·헤이즐넛·호두·캐슈·피칸·브라질넛·피스타치오·마카다미아) — 잣 제외"
+    },
+    "crustacean": {
+      "labelKo": "갑각류",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true,
+      "subtypes": {
+        "shrimp": {
+          "labelKo": "새우",
+          "term": "shrimp",
+          "statutoryKR": true,
+          "statutoryEU": true
+        },
+        "crab": {
+          "labelKo": "게",
+          "term": "crab",
+          "statutoryKR": true,
+          "statutoryEU": true
+        },
+        "lobster": {
+          "labelKo": "랍스터",
+          "term": "lobster",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "crayfish": {
+          "labelKo": "가재",
+          "term": "crayfish",
+          "statutoryKR": false,
+          "statutoryEU": true
+        }
+      }
+    },
+    "mollusk": {
+      "labelKo": "연체류",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true,
+      "subgroups": {
+        "shellfish_kr": {
+          "labelKo": "조개류(굴, 전복, 홍합을 포함한다)",
+          "subtypes": [
+            "clam",
+            "oyster",
+            "abalone",
+            "mussel",
+            "scallop"
+          ]
+        }
+      },
+      "subtypes": {
+        "clam": {
+          "labelKo": "조개",
+          "term": "clam",
+          "statutoryKR": true,
+          "statutoryEU": true,
+          "statutoryGroupKR": "shellfish_kr"
+        },
+        "oyster": {
+          "labelKo": "굴",
+          "term": "oyster",
+          "statutoryKR": true,
+          "statutoryEU": true,
+          "statutoryGroupKR": "shellfish_kr"
+        },
+        "abalone": {
+          "labelKo": "전복",
+          "term": "abalone",
+          "statutoryKR": true,
+          "statutoryEU": true,
+          "statutoryGroupKR": "shellfish_kr"
+        },
+        "mussel": {
+          "labelKo": "홍합",
+          "term": "mussel",
+          "statutoryKR": true,
+          "statutoryEU": true,
+          "statutoryGroupKR": "shellfish_kr"
+        },
+        "scallop": {
+          "labelKo": "가리비",
+          "term": "scallop",
+          "statutoryKR": false,
+          "statutoryEU": true,
+          "statutoryGroupKR": "shellfish_kr"
+        },
+        "squid": {
+          "labelKo": "오징어",
+          "term": "squid",
+          "statutoryKR": true,
+          "statutoryEU": true
+        },
+        "octopus": {
+          "labelKo": "문어",
+          "term": "octopus",
+          "statutoryKR": false,
+          "statutoryEU": true
+        }
+      }
+    },
+    "fish": {
+      "labelKo": "어류",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true,
+      "subtypes": {
+        "mackerel": {
+          "labelKo": "고등어",
+          "term": "mackerel",
+          "statutoryKR": true,
+          "statutoryEU": true
+        },
+        "salmon": {
+          "labelKo": "연어",
+          "term": "salmon",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "tuna": {
+          "labelKo": "참치",
+          "term": "tuna",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "cod": {
+          "labelKo": "대구",
+          "term": "cod",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "anchovy": {
+          "labelKo": "멸치",
+          "term": "anchovy",
+          "statutoryKR": false,
+          "statutoryEU": true
+        },
+        "pollock": {
+          "labelKo": "명태",
+          "term": "pollock",
+          "statutoryKR": false,
+          "statutoryEU": true
+        }
+      }
+    },
+    "wheat": {
+      "labelKo": "밀",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true
+    },
+    "milk": {
+      "labelKo": "우유",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true
+    },
+    "egg": {
+      "labelKo": "알류(계란)",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true
+    },
+    "soy": {
+      "labelKo": "대두",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true
+    },
+    "buckwheat": {
+      "labelKo": "메밀",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": false
+    },
+    "peach": {
+      "labelKo": "복숭아",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": false
+    },
+    "tomato": {
+      "labelKo": "토마토",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": false
+    },
+    "pork": {
+      "labelKo": "돼지고기",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": false
+    },
+    "chicken": {
+      "labelKo": "닭고기",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": false
+    },
+    "beef": {
+      "labelKo": "쇠고기",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": false
+    },
+    "sesame": {
+      "labelKo": "참깨",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryKRFrom": "2028-01-01",
+      "statutoryEU": true
+    },
+    "sulfite": {
+      "labelKo": "아황산류",
+      "kind": "allergen_group",
+      "statutoryKR": true,
+      "statutoryEU": true,
+      "note": "최종 제품에 이산화황 1kg당 10mg 이상 함유된 경우(농도 판단은 시스템이 하지 않음)"
+    },
+    "celery": {
+      "labelKo": "셀러리",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": true
+    },
+    "mustard": {
+      "labelKo": "겨자",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": true
+    },
+    "lupin": {
+      "labelKo": "루핀",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": true
+    }
+  },
+  "nonStatutoryAllergenGroups": {
+    "kiwi": {
+      "labelKo": "키위",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false,
+      "note": "법정 목록 외 — 사용자 알레르기 입력 분류용 확장 목록"
+    },
+    "mango": {
+      "labelKo": "망고",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false
+    },
+    "banana": {
+      "labelKo": "바나나",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false
+    },
+    "melon": {
+      "labelKo": "멜론",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false
+    },
+    "strawberry": {
+      "labelKo": "딸기",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false
+    },
+    "chili": {
+      "labelKo": "고추",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false
+    },
+    "perilla_seed": {
+      "labelKo": "들깨",
+      "kind": "allergen_group",
+      "statutoryKR": false,
+      "statutoryEU": false,
+      "statutoryKRFrom": "2028-01-01",
+      "note": "참깨와 다른 종 — 2028-01-01 시행 예정 법정 항목(총리령 제2173호)"
+    }
+  },
+  "dietaryRestrictions": {
+    "gluten": {
+      "labelKo": "글루텐",
+      "kind": "dietary_strict",
+      "notAnAllergen": true,
+      "excludesTerms": [
+        "wheat",
+        "barley",
+        "rye",
+        "oats",
+        "malt"
+      ]
+    },
+    "lactose": {
+      "labelKo": "유당",
+      "kind": "dietary_soft",
+      "notAnAllergen": true,
+      "containsLactose": [
+        "milk",
+        "cream",
+        "icecream",
+        "yogurt",
+        "soft_cheese",
+        "hard_cheese",
+        "butter",
+        "milk_powder",
+        "whey"
+      ]
+    }
+  },
+  "dietaryPreferences": {
+    "vegan": {
+      "labelKo": "비건",
+      "kind": "dietary_preference",
+      "notAnAllergen": true,
+      "excludesGroups": [
+        "pork",
+        "beef",
+        "chicken",
+        "fish",
+        "crustacean",
+        "mollusk",
+        "egg",
+        "milk"
+      ],
+      "excludesTerms": [
+        "honey",
+        "gelatin",
+        "lard",
+        "tallow"
+      ]
+    },
+    "vegetarian": {
+      "labelKo": "채식",
+      "kind": "dietary_preference",
+      "notAnAllergen": true,
+      "excludesGroups": [
+        "pork",
+        "beef",
+        "chicken",
+        "fish",
+        "crustacean",
+        "mollusk"
+      ],
+      "excludesTerms": [
+        "gelatin",
+        "lard",
+        "tallow"
+      ]
+    }
+  },
+  "ambiguousTerms": [
+    {
+      "key": "amb_nuts",
+      "synonyms": [
+        "nuts",
+        "넛츠"
+      ],
+      "candidates": [
+        "peanut",
+        "treenut"
+      ],
+      "avoidGroups": [
+        "peanut",
+        "treenut"
+      ]
+    },
+    {
+      "key": "amb_bean",
+      "synonyms": [
+        "콩"
+      ],
+      "candidates": [
+        "soy"
+      ],
+      "avoidGroups": [
+        "soy"
+      ]
+    },
+    {
+      "key": "amb_seed",
+      "synonyms": [
+        "깨"
+      ],
+      "candidates": [
+        "sesame",
+        "perilla_seed"
+      ],
+      "avoidGroups": [
+        "sesame",
+        "perilla_seed"
+      ]
+    },
+    {
+      "key": "amb_seafood",
+      "synonyms": [
+        "해산물",
+        "seafood"
+      ],
+      "candidates": [
+        "fish",
+        "crustacean",
+        "mollusk"
+      ],
+      "avoidCategories": [
+        "seafood"
+      ]
+    },
+    {
+      "key": "amb_dairy",
+      "synonyms": [
+        "유제품",
+        "dairy"
+      ],
+      "candidates": [
+        "milk"
+      ],
+      "avoidCategories": [
+        "dairy_food"
+      ]
+    },
+    {
+      "key": "amb_meat",
+      "synonyms": [
+        "고기",
+        "육류",
+        "meat"
+      ],
+      "candidates": [
+        "pork",
+        "beef",
+        "chicken"
+      ],
+      "avoidCategories": [
+        "meat"
+      ]
+    },
+    {
+      "key": "amb_spice",
+      "synonyms": [
+        "향신료",
+        "spice"
+      ],
+      "candidates": [
+        "chili",
+        "mustard",
+        "celery"
+      ],
+      "avoidGroups": [
+        "chili",
+        "mustard",
+        "celery"
+      ]
+    },
+    {
+      "key": "amb_shellfish",
+      "synonyms": [
+        "shellfish"
+      ],
+      "candidates": [
+        "crustacean",
+        "mollusk"
+      ],
+      "avoidGroups": [
+        "crustacean",
+        "mollusk"
+      ]
+    }
+  ],
+  "categories": {
+    "seafood": {
+      "labelKo": "해산물",
+      "parents": [],
+      "children": [
+        "crustacean_food",
+        "mollusk_food",
+        "fish_food"
+      ]
+    },
+    "crustacean_food": {
+      "labelKo": "갑각류 요리",
+      "parents": [
+        "seafood"
+      ],
+      "children": []
+    },
+    "mollusk_food": {
+      "labelKo": "연체류 요리",
+      "parents": [
+        "seafood"
+      ],
+      "children": []
+    },
+    "fish_food": {
+      "labelKo": "어류 요리",
+      "parents": [
+        "seafood"
+      ],
+      "children": []
+    },
+    "dairy_food": {
+      "labelKo": "유제품",
+      "parents": [],
+      "children": []
+    },
+    "nut_food": {
+      "labelKo": "견과·종실",
+      "parents": [],
+      "children": []
+    },
+    "legume_food": {
+      "labelKo": "콩과",
+      "parents": [],
+      "children": []
+    },
+    "snack": {
+      "labelKo": "과자·간식",
+      "parents": [],
+      "children": []
+    },
+    "herb": {
+      "labelKo": "허브·향신채",
+      "parents": [],
+      "children": []
+    },
+    "meat": {
+      "labelKo": "육류",
+      "parents": [],
+      "children": []
+    },
+    "vegetable": {
+      "labelKo": "채소",
+      "parents": [],
+      "children": []
+    },
+    "grain": {
+      "labelKo": "곡물·면",
+      "parents": [],
+      "children": []
+    },
+    "condiment": {
+      "labelKo": "소스·양념",
+      "parents": [],
+      "children": []
+    },
+    "fruit": {
+      "labelKo": "과일",
+      "parents": [],
+      "children": []
+    },
+    "soup": {
+      "labelKo": "국물·탕",
+      "parents": [],
+      "children": []
+    },
+    "animal_derived": {
+      "labelKo": "동물성 부산물",
+      "parents": [],
+      "children": []
+    },
+    "drink": {
+      "labelKo": "음료",
+      "parents": [],
+      "children": []
+    }
+  },
+  "terms": [
+    {
+      "key": "almond",
+      "labelKo": "아몬드",
+      "kind": "ingredient",
+      "synonyms": [
+        "아몬드",
+        "아몬드분",
+        "almond",
+        "almonds"
+      ],
+      "allergen": "treenut",
+      "subtype": "almond",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "walnut",
+      "labelKo": "호두",
+      "kind": "ingredient",
+      "synonyms": [
+        "호두",
+        "호두분",
+        "walnut",
+        "walnuts"
+      ],
+      "allergen": "treenut",
+      "subtype": "walnut",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "cashew",
+      "labelKo": "캐슈",
+      "kind": "ingredient",
+      "synonyms": [
+        "캐슈",
+        "캐슈너트",
+        "캐슈넛",
+        "cashew",
+        "cashews"
+      ],
+      "allergen": "treenut",
+      "subtype": "cashew",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "pistachio",
+      "labelKo": "피스타치오",
+      "kind": "ingredient",
+      "synonyms": [
+        "피스타치오",
+        "pistachio",
+        "pistachios"
+      ],
+      "allergen": "treenut",
+      "subtype": "pistachio",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "hazelnut",
+      "labelKo": "헤이즐넛",
+      "kind": "ingredient",
+      "synonyms": [
+        "헤이즐넛",
+        "hazelnut",
+        "hazelnuts"
+      ],
+      "allergen": "treenut",
+      "subtype": "hazelnut",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "macadamia",
+      "labelKo": "마카다미아",
+      "kind": "ingredient",
+      "synonyms": [
+        "마카다미아",
+        "마카다미아넛",
+        "macadamia"
+      ],
+      "allergen": "treenut",
+      "subtype": "macadamia",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "brazilnut",
+      "labelKo": "브라질넛",
+      "kind": "ingredient",
+      "synonyms": [
+        "브라질넛",
+        "브라질너트",
+        "brazil nut",
+        "brazil nuts"
+      ],
+      "allergen": "treenut",
+      "subtype": "brazilnut",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "pecan",
+      "labelKo": "피칸",
+      "kind": "ingredient",
+      "synonyms": [
+        "피칸",
+        "pecan",
+        "pecans"
+      ],
+      "allergen": "treenut",
+      "subtype": "pecan",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "pine_nut",
+      "labelKo": "잣",
+      "kind": "ingredient",
+      "synonyms": [
+        "잣",
+        "잣가루",
+        "pine nut",
+        "pine nuts"
+      ],
+      "allergen": "treenut",
+      "subtype": "pine_nut",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "shrimp",
+      "labelKo": "새우",
+      "kind": "ingredient",
+      "synonyms": [
+        "새우",
+        "쉬림프",
+        "shrimp",
+        "왕새우",
+        "대하"
+      ],
+      "allergen": "crustacean",
+      "subtype": "shrimp",
+      "categories": [
+        "seafood",
+        "crustacean_food"
+      ]
+    },
+    {
+      "key": "crab",
+      "labelKo": "게",
+      "kind": "ingredient",
+      "synonyms": [
+        "게",
+        "크랩",
+        "crab",
+        "대게",
+        "게살"
+      ],
+      "allergen": "crustacean",
+      "subtype": "crab",
+      "categories": [
+        "seafood",
+        "crustacean_food"
+      ]
+    },
+    {
+      "key": "lobster",
+      "labelKo": "랍스터",
+      "kind": "ingredient",
+      "synonyms": [
+        "랍스터",
+        "바닷가재",
+        "lobster"
+      ],
+      "allergen": "crustacean",
+      "subtype": "lobster",
+      "categories": [
+        "seafood",
+        "crustacean_food"
+      ]
+    },
+    {
+      "key": "crayfish",
+      "labelKo": "가재",
+      "kind": "ingredient",
+      "synonyms": [
+        "가재",
+        "민물가재",
+        "crayfish",
+        "crawfish"
+      ],
+      "allergen": "crustacean",
+      "subtype": "crayfish",
+      "categories": [
+        "seafood",
+        "crustacean_food"
+      ]
+    },
+    {
+      "key": "clam",
+      "labelKo": "조개",
+      "kind": "ingredient",
+      "synonyms": [
+        "바지락",
+        "모시조개",
+        "clam",
+        "clams"
+      ],
+      "allergen": "mollusk",
+      "subtype": "clam",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "oyster",
+      "labelKo": "굴",
+      "kind": "ingredient",
+      "synonyms": [
+        "굴",
+        "oyster",
+        "oysters"
+      ],
+      "allergen": "mollusk",
+      "subtype": "oyster",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "abalone",
+      "labelKo": "전복",
+      "kind": "ingredient",
+      "synonyms": [
+        "전복",
+        "abalone"
+      ],
+      "allergen": "mollusk",
+      "subtype": "abalone",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "mussel",
+      "labelKo": "홍합",
+      "kind": "ingredient",
+      "synonyms": [
+        "홍합",
+        "mussel",
+        "mussels"
+      ],
+      "allergen": "mollusk",
+      "subtype": "mussel",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "scallop",
+      "labelKo": "가리비",
+      "kind": "ingredient",
+      "synonyms": [
+        "가리비",
+        "scallop",
+        "scallops"
+      ],
+      "allergen": "mollusk",
+      "subtype": "scallop",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "squid",
+      "labelKo": "오징어",
+      "kind": "ingredient",
+      "synonyms": [
+        "오징어",
+        "갑오징어",
+        "한치",
+        "squid"
+      ],
+      "allergen": "mollusk",
+      "subtype": "squid",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "octopus",
+      "labelKo": "문어",
+      "kind": "ingredient",
+      "synonyms": [
+        "문어",
+        "낙지",
+        "주꾸미",
+        "octopus"
+      ],
+      "allergen": "mollusk",
+      "subtype": "octopus",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "mackerel",
+      "labelKo": "고등어",
+      "kind": "ingredient",
+      "synonyms": [
+        "고등어",
+        "mackerel"
+      ],
+      "allergen": "fish",
+      "subtype": "mackerel",
+      "categories": [
+        "seafood",
+        "fish_food"
+      ]
+    },
+    {
+      "key": "salmon",
+      "labelKo": "연어",
+      "kind": "ingredient",
+      "synonyms": [
+        "연어",
+        "salmon"
+      ],
+      "allergen": "fish",
+      "subtype": "salmon",
+      "categories": [
+        "seafood",
+        "fish_food"
+      ]
+    },
+    {
+      "key": "tuna",
+      "labelKo": "참치",
+      "kind": "ingredient",
+      "synonyms": [
+        "참치",
+        "tuna"
+      ],
+      "allergen": "fish",
+      "subtype": "tuna",
+      "categories": [
+        "seafood",
+        "fish_food"
+      ]
+    },
+    {
+      "key": "cod",
+      "labelKo": "대구",
+      "kind": "ingredient",
+      "synonyms": [
+        "대구",
+        "cod"
+      ],
+      "allergen": "fish",
+      "subtype": "cod",
+      "categories": [
+        "seafood",
+        "fish_food"
+      ]
+    },
+    {
+      "key": "anchovy",
+      "labelKo": "멸치",
+      "kind": "ingredient",
+      "synonyms": [
+        "멸치",
+        "anchovy",
+        "멸치액젓",
+        "anchovy sauce"
+      ],
+      "allergen": "fish",
+      "subtype": "anchovy",
+      "categories": [
+        "seafood",
+        "fish_food",
+        "condiment"
+      ]
+    },
+    {
+      "key": "pollock",
+      "labelKo": "명태",
+      "kind": "ingredient",
+      "synonyms": [
+        "명태",
+        "동태",
+        "pollock"
+      ],
+      "allergen": "fish",
+      "subtype": "pollock",
+      "categories": [
+        "seafood",
+        "fish_food"
+      ]
+    },
+    {
+      "key": "peanut",
+      "labelKo": "땅콩",
+      "kind": "ingredient",
+      "synonyms": [
+        "땅콩",
+        "피넛",
+        "peanut",
+        "peanuts"
+      ],
+      "allergen": "peanut",
+      "categories": [
+        "legume_food"
+      ]
+    },
+    {
+      "key": "wheat",
+      "labelKo": "밀",
+      "kind": "ingredient",
+      "synonyms": [
+        "밀",
+        "밀가루",
+        "wheat"
+      ],
+      "allergen": "wheat",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "milk",
+      "labelKo": "우유",
+      "kind": "ingredient",
+      "synonyms": [
+        "우유",
+        "밀크",
+        "milk"
+      ],
+      "allergen": "milk",
+      "categories": [
+        "dairy_food"
+      ]
+    },
+    {
+      "key": "egg",
+      "labelKo": "계란",
+      "kind": "ingredient",
+      "synonyms": [
+        "계란",
+        "달걀",
+        "알류",
+        "egg",
+        "eggs"
+      ],
+      "allergen": "egg",
+      "categories": [
+        "animal_derived"
+      ]
+    },
+    {
+      "key": "soy",
+      "labelKo": "대두",
+      "kind": "ingredient",
+      "synonyms": [
+        "대두",
+        "대두분",
+        "soy",
+        "soya",
+        "soybean",
+        "soybeans"
+      ],
+      "allergen": "soy",
+      "categories": [
+        "legume_food"
+      ]
+    },
+    {
+      "key": "buckwheat",
+      "labelKo": "메밀",
+      "kind": "ingredient",
+      "synonyms": [
+        "메밀",
+        "메밀가루",
+        "buckwheat"
+      ],
+      "allergen": "buckwheat",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "peach",
+      "labelKo": "복숭아",
+      "kind": "ingredient",
+      "synonyms": [
+        "복숭아",
+        "peach",
+        "peaches"
+      ],
+      "allergen": "peach",
+      "categories": [
+        "fruit"
+      ]
+    },
+    {
+      "key": "tomato",
+      "labelKo": "토마토",
+      "kind": "ingredient",
+      "synonyms": [
+        "토마토",
+        "tomato",
+        "tomatoes"
+      ],
+      "allergen": "tomato",
+      "categories": [
+        "vegetable"
+      ]
+    },
+    {
+      "key": "pork",
+      "labelKo": "돼지고기",
+      "kind": "ingredient",
+      "synonyms": [
+        "돼지고기",
+        "돈육",
+        "pork"
+      ],
+      "allergen": "pork",
+      "categories": [
+        "meat"
+      ]
+    },
+    {
+      "key": "chicken",
+      "labelKo": "닭고기",
+      "kind": "ingredient",
+      "synonyms": [
+        "닭고기",
+        "계육",
+        "chicken"
+      ],
+      "allergen": "chicken",
+      "categories": [
+        "meat"
+      ]
+    },
+    {
+      "key": "beef",
+      "labelKo": "쇠고기",
+      "kind": "ingredient",
+      "synonyms": [
+        "쇠고기",
+        "소고기",
+        "우육",
+        "beef"
+      ],
+      "allergen": "beef",
+      "categories": [
+        "meat"
+      ]
+    },
+    {
+      "key": "sesame",
+      "labelKo": "참깨",
+      "kind": "ingredient",
+      "synonyms": [
+        "참깨",
+        "참깨씨",
+        "sesame",
+        "sesame seeds"
+      ],
+      "allergen": "sesame",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "sulfite",
+      "labelKo": "아황산류",
+      "kind": "ingredient",
+      "synonyms": [
+        "아황산류",
+        "아황산염",
+        "이산화황",
+        "sulfite",
+        "sulfites",
+        "sulphite",
+        "sulphites"
+      ],
+      "allergen": "sulfite",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "celery",
+      "labelKo": "셀러리",
+      "kind": "ingredient",
+      "synonyms": [
+        "셀러리",
+        "celery"
+      ],
+      "allergen": "celery",
+      "categories": [
+        "vegetable",
+        "herb"
+      ]
+    },
+    {
+      "key": "mustard",
+      "labelKo": "겨자",
+      "kind": "ingredient",
+      "synonyms": [
+        "겨자",
+        "겨자가루",
+        "mustard"
+      ],
+      "allergen": "mustard",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "lupin",
+      "labelKo": "루핀",
+      "kind": "ingredient",
+      "synonyms": [
+        "루핀",
+        "lupin",
+        "lupine"
+      ],
+      "allergen": "lupin",
+      "categories": [
+        "legume_food"
+      ]
+    },
+    {
+      "key": "kiwi",
+      "labelKo": "키위",
+      "kind": "ingredient",
+      "synonyms": [
+        "키위",
+        "kiwi"
+      ],
+      "allergen": "kiwi",
+      "categories": [
+        "fruit"
+      ]
+    },
+    {
+      "key": "mango",
+      "labelKo": "망고",
+      "kind": "ingredient",
+      "synonyms": [
+        "망고",
+        "mango"
+      ],
+      "allergen": "mango",
+      "categories": [
+        "fruit"
+      ]
+    },
+    {
+      "key": "banana",
+      "labelKo": "바나나",
+      "kind": "ingredient",
+      "synonyms": [
+        "바나나",
+        "banana",
+        "bananas"
+      ],
+      "allergen": "banana",
+      "categories": [
+        "fruit"
+      ]
+    },
+    {
+      "key": "melon",
+      "labelKo": "멜론",
+      "kind": "ingredient",
+      "synonyms": [
+        "멜론",
+        "melon"
+      ],
+      "allergen": "melon",
+      "categories": [
+        "fruit"
+      ]
+    },
+    {
+      "key": "strawberry",
+      "labelKo": "딸기",
+      "kind": "ingredient",
+      "synonyms": [
+        "딸기",
+        "strawberry",
+        "strawberries"
+      ],
+      "allergen": "strawberry",
+      "categories": [
+        "fruit"
+      ]
+    },
+    {
+      "key": "chili",
+      "labelKo": "고추",
+      "kind": "ingredient",
+      "synonyms": [
+        "고추",
+        "청양고추",
+        "풋고추",
+        "홍고추",
+        "고춧가루",
+        "chili",
+        "chilli"
+      ],
+      "allergen": "chili",
+      "categories": [
+        "vegetable",
+        "condiment"
+      ]
+    },
+    {
+      "key": "perilla_seed",
+      "labelKo": "들깨",
+      "kind": "ingredient",
+      "synonyms": [
+        "들깨",
+        "들깨가루",
+        "perilla seed",
+        "perilla seeds"
+      ],
+      "allergen": "perilla_seed",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "treenut",
+      "labelKo": "견과류",
+      "kind": "allergen_group_term",
+      "synonyms": [
+        "견과류",
+        "트리넛",
+        "tree nuts",
+        "tree nut",
+        "treenuts"
+      ],
+      "allergen": "treenut",
+      "scope": "group",
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "crustacean",
+      "labelKo": "갑각류",
+      "kind": "allergen_group_term",
+      "synonyms": [
+        "갑각류",
+        "crustacean",
+        "crustaceans"
+      ],
+      "allergen": "crustacean",
+      "scope": "group",
+      "categories": [
+        "seafood",
+        "crustacean_food"
+      ]
+    },
+    {
+      "key": "mollusk",
+      "labelKo": "연체류",
+      "kind": "allergen_group_term",
+      "synonyms": [
+        "연체류",
+        "연체동물",
+        "mollusk",
+        "molluscs",
+        "mollusks"
+      ],
+      "allergen": "mollusk",
+      "scope": "group",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "fish",
+      "labelKo": "어류",
+      "kind": "allergen_group_term",
+      "synonyms": [
+        "어류",
+        "생선",
+        "fish"
+      ],
+      "allergen": "fish",
+      "scope": "group",
+      "categories": [
+        "seafood",
+        "fish_food"
+      ]
+    },
+    {
+      "key": "shellfish_kr",
+      "labelKo": "조개류(굴, 전복, 홍합을 포함한다)",
+      "kind": "allergen_subgroup_term",
+      "synonyms": [
+        "조개류",
+        "조개"
+      ],
+      "allergen": "mollusk",
+      "scope": "subgroup",
+      "subgroup": "shellfish_kr",
+      "categories": [
+        "seafood",
+        "mollusk_food"
+      ]
+    },
+    {
+      "key": "barley",
+      "labelKo": "보리",
+      "kind": "ingredient",
+      "synonyms": [
+        "보리",
+        "보리밥",
+        "barley"
+      ],
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "rye",
+      "labelKo": "호밀",
+      "kind": "ingredient",
+      "synonyms": [
+        "호밀",
+        "호밀빵",
+        "rye"
+      ],
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "oats",
+      "labelKo": "귀리",
+      "kind": "ingredient",
+      "synonyms": [
+        "귀리",
+        "오트밀",
+        "oats",
+        "oat"
+      ],
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "malt",
+      "labelKo": "맥아",
+      "kind": "ingredient",
+      "synonyms": [
+        "맥아",
+        "엿기름",
+        "malt"
+      ],
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "peanut_butter",
+      "labelKo": "땅콩버터",
+      "kind": "processed_food",
+      "synonyms": [
+        "땅콩버터",
+        "땅콩 버터",
+        "peanut butter"
+      ],
+      "containsAllergens": [
+        {
+          "group": "peanut"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "breadcrumbs",
+      "labelKo": "빵가루",
+      "kind": "processed_food",
+      "synonyms": [
+        "빵가루",
+        "breadcrumbs",
+        "bread crumb",
+        "bread crumbs"
+      ],
+      "containsAllergens": [
+        {
+          "group": "wheat"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "egg",
+          "reason": "possible_ingredient"
+        },
+        {
+          "group": "milk",
+          "reason": "possible_ingredient"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "pancake_mix",
+      "labelKo": "부침가루",
+      "kind": "composite",
+      "synonyms": [
+        "부침가루",
+        "튀김가루",
+        "pancake mix",
+        "frying mix"
+      ],
+      "containsAllergens": [
+        {
+          "group": "wheat"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "egg",
+          "reason": "possible_ingredient"
+        },
+        {
+          "group": "milk",
+          "reason": "possible_ingredient"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "noodle_wheat",
+      "labelKo": "밀가루 면",
+      "kind": "processed_food",
+      "synonyms": [
+        "라면",
+        "우동",
+        "소면",
+        "칼국수",
+        "생면",
+        "중화면",
+        "파스타",
+        "스파게티",
+        "spaghetti",
+        "pasta",
+        "wheat noodle",
+        "wheat noodles"
+      ],
+      "containsAllergens": [
+        {
+          "group": "wheat"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "egg",
+          "reason": "possible_ingredient"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "noodle_rice",
+      "labelKo": "쌀국수",
+      "kind": "processed_food",
+      "synonyms": [
+        "쌀국수",
+        "라이스누들",
+        "rice noodle",
+        "rice noodles",
+        "rice vermicelli"
+      ],
+      "containsAllergens": [],
+      "mayContain": [],
+      "confirmedAbsent": [
+        {
+          "group": "wheat"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "noodle_starch",
+      "labelKo": "당면",
+      "kind": "processed_food",
+      "synonyms": [
+        "당면",
+        "분모자",
+        "glass noodle",
+        "glass noodles",
+        "sweet potato noodle"
+      ],
+      "containsAllergens": [],
+      "mayContain": [],
+      "confirmedAbsent": [
+        {
+          "group": "wheat"
+        }
+      ],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "noodle_buckwheat",
+      "labelKo": "메밀국수",
+      "kind": "processed_food",
+      "synonyms": [
+        "메밀국수",
+        "소바",
+        "모밀",
+        "soba"
+      ],
+      "containsAllergens": [
+        {
+          "group": "buckwheat"
+        },
+        {
+          "group": "wheat"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "noodle_unknown",
+      "labelKo": "면(종류 미상)",
+      "kind": "unknown_composite",
+      "synonyms": [
+        "면",
+        "noodle",
+        "noodles"
+      ],
+      "avoidScope": "exact_only",
+      "dataCompleteness": "insufficient",
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "tofu",
+      "labelKo": "두부",
+      "kind": "processed_food",
+      "synonyms": [
+        "두부",
+        "순두부",
+        "연두부",
+        "tofu"
+      ],
+      "containsAllergens": [
+        {
+          "group": "soy"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "legume_food"
+      ]
+    },
+    {
+      "key": "doenjang",
+      "labelKo": "된장",
+      "kind": "processed_food",
+      "synonyms": [
+        "된장",
+        "doenjang"
+      ],
+      "containsAllergens": [
+        {
+          "group": "soy"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_grain"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "gochujang",
+      "labelKo": "고추장",
+      "kind": "processed_food",
+      "synonyms": [
+        "고추장",
+        "gochujang"
+      ],
+      "containsAllergens": [
+        {
+          "group": "chili"
+        },
+        {
+          "group": "soy"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_grain"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "butter",
+      "labelKo": "버터",
+      "kind": "derived_food",
+      "synonyms": [
+        "버터",
+        "butter"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food",
+        "animal_derived"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "cheese",
+      "labelKo": "치즈",
+      "kind": "derived_food",
+      "synonyms": [
+        "치즈",
+        "cheese"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food",
+        "animal_derived"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "cream",
+      "labelKo": "크림",
+      "kind": "derived_food",
+      "synonyms": [
+        "크림",
+        "생크림",
+        "휘핑크림",
+        "cream",
+        "heavy cream",
+        "fresh cream"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food",
+        "animal_derived"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "yogurt",
+      "labelKo": "요거트",
+      "kind": "derived_food",
+      "synonyms": [
+        "요거트",
+        "요구르트",
+        "yogurt",
+        "yoghurt"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food",
+        "animal_derived"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "icecream",
+      "labelKo": "아이스크림",
+      "kind": "derived_food",
+      "synonyms": [
+        "아이스크림",
+        "ice cream",
+        "icecream"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "egg",
+          "reason": "possible_ingredient"
+        },
+        {
+          "group": "wheat",
+          "reason": "possible_ingredient"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food",
+        "snack"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "milk_powder",
+      "labelKo": "분유",
+      "kind": "derived_food",
+      "synonyms": [
+        "분유",
+        "탈지분유",
+        "전지분유",
+        "milk powder"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "whey",
+      "labelKo": "유청",
+      "kind": "derived_food",
+      "synonyms": [
+        "유청",
+        "유청분말",
+        "whey"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "soft_cheese",
+      "labelKo": "연성치즈",
+      "kind": "derived_food",
+      "synonyms": [
+        "연성치즈",
+        "크림치즈",
+        "모짜렐라",
+        "soft cheese",
+        "cream cheese",
+        "mozzarella"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "hard_cheese",
+      "labelKo": "경성치즈",
+      "kind": "derived_food",
+      "synonyms": [
+        "경성치즈",
+        "체다치즈",
+        "파마산",
+        "하드치즈",
+        "hard cheese",
+        "cheddar",
+        "parmesan"
+      ],
+      "containsAllergens": [
+        {
+          "group": "milk"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "dairy_food"
+      ],
+      "containsLactose": true
+    },
+    {
+      "key": "mayo",
+      "labelKo": "마요네즈",
+      "kind": "composite",
+      "synonyms": [
+        "마요네즈",
+        "마요",
+        "mayonnaise",
+        "mayo"
+      ],
+      "containsAllergens": [
+        {
+          "group": "egg"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "mustard",
+          "reason": "possible_seasoning"
+        },
+        {
+          "group": "soy",
+          "reason": "possible_oil"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "soy_sauce",
+      "labelKo": "간장",
+      "kind": "composite",
+      "synonyms": [
+        "간장",
+        "양조간장",
+        "진간장",
+        "soy sauce"
+      ],
+      "containsAllergens": [
+        {
+          "group": "soy"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_seasoning"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "fish_sauce",
+      "labelKo": "액젓",
+      "kind": "composite",
+      "synonyms": [
+        "액젓",
+        "피시소스",
+        "fish sauce"
+      ],
+      "containsAllergens": [
+        {
+          "group": "fish"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "crustacean",
+          "reason": "possible_jeotgal"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "oyster_sauce",
+      "labelKo": "굴소스",
+      "kind": "composite",
+      "synonyms": [
+        "굴소스",
+        "oyster sauce"
+      ],
+      "containsAllergens": [
+        {
+          "group": "mollusk",
+          "subtype": "oyster"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "fish",
+          "reason": "possible_anchovy"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "shrimp_paste",
+      "labelKo": "새우젓",
+      "kind": "composite",
+      "synonyms": [
+        "새우젓",
+        "salted shrimp",
+        "shrimp paste"
+      ],
+      "containsAllergens": [
+        {
+          "group": "crustacean",
+          "subtype": "shrimp"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "shrimp_snack",
+      "labelKo": "새우깡",
+      "kind": "processed_food",
+      "synonyms": [
+        "새우깡"
+      ],
+      "containsAllergens": [
+        {
+          "group": "crustacean",
+          "subtype": "shrimp"
+        }
+      ],
+      "mayContain": [
+        {
+          "group": "wheat",
+          "reason": "possible_ingredient"
+        }
+      ],
+      "confirmedAbsent": [],
+      "dataCompleteness": "partial",
+      "avoidScope": "exact_only",
+      "categories": [
+        "snack"
+      ]
+    },
+    {
+      "key": "sesame_oil",
+      "labelKo": "참기름",
+      "kind": "derived_food",
+      "synonyms": [
+        "참기름",
+        "sesame oil"
+      ],
+      "containsAllergens": [
+        {
+          "group": "sesame"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "perilla_oil",
+      "labelKo": "들기름",
+      "kind": "derived_food",
+      "synonyms": [
+        "들기름",
+        "perilla oil"
+      ],
+      "containsAllergens": [
+        {
+          "group": "perilla_seed"
+        }
+      ],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "condiment"
+      ]
+    },
+    {
+      "key": "broth_unknown",
+      "labelKo": "육수",
+      "kind": "unknown_composite",
+      "synonyms": [
+        "육수",
+        "국물",
+        "다시",
+        "stock",
+        "broth"
+      ],
+      "avoidScope": "exact_only",
+      "dataCompleteness": "insufficient",
+      "categories": [
+        "condiment",
+        "soup"
+      ]
+    },
+    {
+      "key": "gelatin",
+      "labelKo": "젤라틴",
+      "kind": "ingredient",
+      "synonyms": [
+        "젤라틴",
+        "젤라틴분",
+        "gelatin",
+        "gelatine"
+      ],
+      "containsAllergens": [],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "animal_derived"
+      ],
+      "animalOrigin": true
+    },
+    {
+      "key": "honey",
+      "labelKo": "꿀",
+      "kind": "ingredient",
+      "synonyms": [
+        "꿀",
+        "벌꿀",
+        "honey"
+      ],
+      "containsAllergens": [],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "animal_derived"
+      ],
+      "animalOrigin": true
+    },
+    {
+      "key": "lard",
+      "labelKo": "돈지",
+      "kind": "ingredient",
+      "synonyms": [
+        "돈지",
+        "라드",
+        "lard"
+      ],
+      "containsAllergens": [],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "animal_derived"
+      ],
+      "animalOrigin": true
+    },
+    {
+      "key": "tallow",
+      "labelKo": "우지",
+      "kind": "ingredient",
+      "synonyms": [
+        "우지",
+        "소기름",
+        "tallow"
+      ],
+      "containsAllergens": [],
+      "mayContain": [],
+      "confirmedAbsent": [],
+      "dataCompleteness": "verified",
+      "avoidScope": "exact_only",
+      "categories": [
+        "animal_derived"
+      ],
+      "animalOrigin": true
+    },
+    {
+      "key": "coriander",
+      "labelKo": "고수",
+      "kind": "ingredient",
+      "synonyms": [
+        "고수",
+        "실란트로",
+        "cilantro",
+        "coriander",
+        "팍치"
+      ],
+      "categories": [
+        "herb"
+      ]
+    },
+    {
+      "key": "offal",
+      "labelKo": "내장",
+      "kind": "ingredient",
+      "synonyms": [
+        "내장",
+        "곱창",
+        "대창",
+        "막창",
+        "천엽",
+        "offal"
+      ],
+      "categories": [
+        "meat"
+      ]
+    },
+    {
+      "key": "cucumber",
+      "labelKo": "오이",
+      "kind": "ingredient",
+      "synonyms": [
+        "오이",
+        "cucumber"
+      ],
+      "categories": [
+        "vegetable"
+      ]
+    },
+    {
+      "key": "onion",
+      "labelKo": "양파",
+      "kind": "ingredient",
+      "synonyms": [
+        "양파",
+        "onion"
+      ],
+      "categories": [
+        "vegetable"
+      ]
+    },
+    {
+      "key": "garlic",
+      "labelKo": "마늘",
+      "kind": "ingredient",
+      "synonyms": [
+        "마늘",
+        "알리오",
+        "garlic"
+      ],
+      "categories": [
+        "vegetable",
+        "herb"
+      ]
+    },
+    {
+      "key": "mushroom",
+      "labelKo": "버섯",
+      "kind": "ingredient",
+      "synonyms": [
+        "버섯",
+        "양송이",
+        "표고버섯",
+        "mushroom"
+      ],
+      "categories": [
+        "vegetable"
+      ]
+    },
+    {
+      "key": "rice",
+      "labelKo": "쌀",
+      "kind": "ingredient",
+      "synonyms": [
+        "쌀",
+        "쌀밥",
+        "밥",
+        "rice"
+      ],
+      "categories": [
+        "grain"
+      ]
+    },
+    {
+      "key": "alcohol",
+      "labelKo": "술",
+      "kind": "ingredient",
+      "synonyms": [
+        "술",
+        "알코올",
+        "주류",
+        "alcohol"
+      ],
+      "categories": [
+        "drink"
+      ]
+    },
+    {
+      "key": "coconut",
+      "labelKo": "코코넛",
+      "kind": "ingredient",
+      "synonyms": [
+        "코코넛",
+        "코코넛밀크",
+        "coconut"
+      ],
+      "categories": [
+        "nut_food"
+      ]
+    },
+    {
+      "key": "spicy",
+      "labelKo": "매운맛",
+      "kind": "taste",
+      "synonyms": [
+        "매운 음식",
+        "매운맛",
+        "매운",
+        "매콤",
+        "매콤한",
+        "spicy"
+      ],
+      "categories": []
+    },
+    {
+      "key": "light",
+      "labelKo": "담백",
+      "kind": "taste",
+      "synonyms": [
+        "담백",
+        "담백한",
+        "light"
+      ],
+      "categories": []
+    },
+    {
+      "key": "savory",
+      "labelKo": "감칠맛",
+      "kind": "taste",
+      "synonyms": [
+        "감칠맛",
+        "고소한",
+        "savory"
+      ],
+      "categories": []
+    },
+    {
+      "key": "fresh",
+      "labelKo": "상큼",
+      "kind": "taste",
+      "synonyms": [
+        "상큼",
+        "상큼한",
+        "새콤",
+        "fresh"
+      ],
+      "categories": []
+    },
+    {
+      "key": "sweet",
+      "labelKo": "달콤",
+      "kind": "taste",
+      "synonyms": [
+        "달콤",
+        "달달한",
+        "sweet"
+      ],
+      "categories": []
+    },
+    {
+      "key": "gluten",
+      "labelKo": "글루텐",
+      "kind": "dietary_term",
+      "synonyms": [
+        "글루텐",
+        "글루텐 프리",
+        "글루텐프리",
+        "gluten",
+        "gluten free",
+        "셀리악"
+      ],
+      "categories": [],
+      "dietary": "gluten"
+    },
+    {
+      "key": "lactose",
+      "labelKo": "유당",
+      "kind": "dietary_term",
+      "synonyms": [
+        "유당",
+        "유당불내증",
+        "lactose",
+        "lactose intolerance"
+      ],
+      "categories": [],
+      "dietary": "lactose"
+    },
+    {
+      "key": "vegan",
+      "labelKo": "비건",
+      "kind": "dietary_term",
+      "synonyms": [
+        "비건",
+        "비건식",
+        "vegan"
+      ],
+      "categories": [],
+      "dietaryPreference": "vegan"
+    },
+    {
+      "key": "vegetarian",
+      "labelKo": "채식",
+      "kind": "dietary_term",
+      "synonyms": [
+        "채식",
+        "채식주의",
+        "vegetarian"
+      ],
+      "categories": [],
+      "dietaryPreference": "vegetarian"
+    }
+  ]
+}

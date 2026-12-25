@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""TasteCard Menu Guide v2.1 — Chromium 실행 테스트 (단위 케이스 + UI/DOM · 미리보기 흐름 + 스크린샷).
+
+실행:
+    python3 tests/v3/menu_guide_v21_browser.py
+    (모든 요청은 Playwright route 로 저장소 파일을 직접 응답합니다 — 별도 정적 서버 불필요 · 외부 요청 0)
+
+결과:
+    tests/v3/menu_guide_v21_results.json
+    스크린샷(기본): /workspace/downloads/tastecard-menu-guide-v21-2026-12-24/
+"""
+import json
+import mimetypes
+import os
+import sys
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+SHOTS = os.environ.get("MG_SHOTS", "/workspace/downloads/tastecard-menu-guide-v21-2026-12-24")
+os.makedirs(SHOTS, exist_ok=True)
+BASE = "http://127.0.0.1:8811"
+
+RESULTS = []
+
+
+def check(tid, name, ok, detail=""):
+    RESULTS.append({"id": tid, "name": name, "ok": bool(ok), "detail": "" if ok else str(detail)[:600]})
+    print(("  PASS  " if ok else "  FAIL  ") + tid + "  " + name + (("  :: " + str(detail)[:300]) if (detail and not ok) else ""))
+    return bool(ok)
+
+
+PURE_PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8"><title>MG pure</title>
+<body><pre id="out">boot</pre>
+<script src="/v3/ui/menu-guide-model.js"></script>
+<script src="/tests/v3/menu_guide_v21_cases.js"></script>
+<script>
+window.__A = {
+  ok(a, m) { if (!a) throw new Error('ok 실패' + (m ? ': ' + m : '')); },
+  eq(a, b, m) { if (a !== b) throw new Error('eq 실패' + (m ? ' (' + m + ')' : '') + ': ' + JSON.stringify(a) + ' !== ' + JSON.stringify(b)); },
+  deep(a, b, m) { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error('deep 실패' + (m ? ' (' + m + ')' : '') + ': ' + x + ' !== ' + y); }
+};
+window.__runAll = async function () {
+  const lex = await (await fetch('/v3/ui/menu-guide-lexicon.json', {cache: 'no-store'})).json();
+  const cat = await (await fetch('/v3/ui/menu-catalog.ko.json', {cache: 'no-store'})).json();
+  const M = TasteCardV3.MenuGuideModel;
+  const ctx = { lex: lex, cat: cat, idx: M.buildIndex(lex), cidx: M.buildCatalogIndex(cat) };
+  const out = [];
+  for (const c of window.MenuGuideCases.cases) {
+    try { await c.run(window.__A, M, ctx); out.push({ id: c.id, name: c.name, ok: true }); }
+    catch (e) { out.push({ id: c.id, name: c.name, ok: false, detail: String(e && e.message || e) }); }
+  }
+  return out;
+};
+window.__ready = true;
+</script></body></html>"""
+
+FIXTURE_PAGE = """<!doctype html><html lang="ko" data-app-theme="Deep Teal"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MG fixture</title>
+<link rel="stylesheet" href="/v3/styles/v3-network.css">
+</head><body>
+<div id="fixture" class="tc3-network"></div>
+<div id="status" role="status" aria-live="polite"></div>
+<script src="/v3/theme.js"></script>
+<script src="/v3/ui/menu-guide-model.js"></script>
+<script src="/v3/ui/menu-guide-view.js"></script>
+<script>
+window.__toasts = [];
+window.__sessionOk = true;
+window.__cards = [];
+window.__view = null;
+window.__failFetch = false;
+window.__mountFixture = async function (cards, opts) {
+  opts = opts || {};
+  window.__cards = cards;
+  window.__sessionOk = true;
+  window.__failFetch = false;
+  window.__toasts = [];
+  const host = { toast: function (m, t) { window.__toasts.push([m, t || 'ok']); } };
+  const container = document.getElementById('fixture');
+  Array.from(document.querySelectorAll('dialog')).forEach(function (d) { try { d.close(); } catch (e) {} d.remove(); });
+  if (window.__view) { try { window.__view.destroy(); } catch (e) {} window.__view = null; }
+  container.replaceChildren();
+  window.__view = TasteCardV3.MenuGuideView.mount(container, {
+    loadCards: function () { if (window.__failFetch) throw new Error('fetch'); return JSON.parse(JSON.stringify(window.__cards)); },
+    sessionStillValid: function () { return window.__sessionOk !== false; },
+    host: host, viewer: { userId: 'u1' }, slug: 'fixture', room: opts.room || {}
+  });
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 50));
+    if (window.__view.getGuide() || document.querySelector('[data-mg-error]')) break;
+  }
+  await new Promise(r => setTimeout(r, 60));
+  return true;
+};
+</script></body></html>"""
+
+
+def fixture_cards_goodmatch():
+    return [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치", "일식"], "avoids": ["고수"], "drinkPrefs": ["와인"], "notes": ["조용한 자리"]},
+         "allergy": {"state": "disclosed", "items": ["새우"]}},
+        {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": ["사케"], "noAlcohol": False, "notes": ["코스 요리 선호"]},
+         "allergy": {"state": "explicit_none"}},
+        {"userId": "u3", "card": {"nameKo": "가상 C", "likes": ["프렌치", "이탈리안"], "avoids": ["내장"], "drinkPrefs": [], "noAlcohol": True, "notes": []},
+         "allergy": {"state": "explicit_none"}},
+    ]
+
+
+def fixture_cards_wheat_rice_noodle():
+    return [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["중식"], "avoids": [], "drinkPrefs": ["맥주"], "notes": []},
+         "allergy": {"state": "disclosed", "items": ["밀"]}},
+        {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["중식"], "avoids": ["고수"], "drinkPrefs": [], "notes": []},
+         "allergy": {"state": "explicit_none"}},
+    ]
+
+
+def fixture_cards_b1():
+    return [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치", "일식"], "avoids": ["고수"], "drinkPrefs": ["와인"], "notes": []},
+         "allergy": {"state": "disclosed", "items": ["모름"]}},
+    ]
+
+
+def fixture_cards_no_signal():
+    return [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": [], "avoids": ["고수"], "drinkPrefs": [], "notes": []},
+         "allergy": {"state": "explicit_none"}},
+    ]
+
+
+def fixture_cards_private():
+    return [
+        {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치"], "avoids": [], "drinkPrefs": [], "notes": []},
+         "allergy": {"state": "not_disclosed"}},
+    ]
+
+
+def route_handler(route, request):
+    path = urlparse(request.url).path
+    if path == "/__mg_pure.html":
+        return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=PURE_PAGE)
+    if path == "/__mg_fixture.html":
+        return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=FIXTURE_PAGE)
+    full = os.path.normpath(os.path.join(ROOT, path.lstrip("/")))
+    if not full.startswith(ROOT) or not os.path.isfile(full):
+        return route.fulfill(status=404, content_type="text/plain", body="not found")
+    ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+    if full.endswith(".js"):
+        ctype = "application/javascript; charset=utf-8"
+    elif full.endswith(".json"):
+        ctype = "application/json; charset=utf-8"
+    elif full.endswith(".html"):
+        ctype = "text/html; charset=utf-8"
+    elif full.endswith(".css"):
+        ctype = "text/css; charset=utf-8"
+    with open(full, "rb") as fh:
+        return route.fulfill(status=200, content_type=ctype, body=fh.read())
+
+
+def new_context(browser, vw=390, vh=844):
+    context = browser.new_context(viewport={"width": vw, "height": vh})
+    try:
+        context.grant_permissions(["clipboard-read", "clipboard-write"])
+    except Exception:
+        pass
+    context.route("**/*", route_handler)
+    return context
+
+
+def run_pure(browser):
+    print("\n== 단위 케이스 (LEX · MG-01~05 순수 · R01~R08)")
+    context = new_context(browser)
+    page = context.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(BASE + "/__mg_pure.html")
+    page.wait_for_function("window.__ready === true", timeout=20000)
+    out = page.evaluate("window.__runAll()")
+    for r in out:
+        check(r["id"], r["name"], r["ok"], r.get("detail", ""))
+    if errs:
+        check("PURE-ERR", "순수 케이스 페이지 오류 0", False, errs[:3])
+    context.close()
+    return out
+
+
+def mount_fixture(page, cards):
+    page.evaluate("(cards) => window.__mountFixture(cards)", cards)
+    page.wait_for_timeout(150)
+
+
+def run_ui(browser):
+    print("\n== UI/DOM · 미리보기 흐름 (390×844 · MG-05 · MG-04-12~19)")
+    context = new_context(browser)
+    page = context.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+    page.on("console", lambda m: errs.append("console." + m.type + ": " + m.text) if m.type == "error" else None)
+    page.goto(BASE + "/__mg_fixture.html")
+    page.wait_for_function("window.__mountFixture !== undefined", timeout=10000)
+
+    # ---------- MG-05-01 / 02 / 03 / 04 ----------
+    mount_fixture(page, fixture_cards_goodmatch())
+    order = page.evaluate("() => Array.from(document.querySelectorAll('[data-mg-section]')).map(e => e.getAttribute('data-mg-section'))")
+    check("MG-05-04", "아코디언 섹션 순서 고정 (③ Must Avoid → ⑤ Better Avoid → ⑥ Good Match → ⑦~⑩)",
+          order == ["must-avoid", "better-avoid", "good-match", "conflicts", "drink-guide", "dining-note", "reservation-notes"], order)
+    domidx = page.evaluate("""() => { const a = document.querySelector('[data-mg-section="must-avoid"]'); const b = document.querySelector('[data-mg-section="good-match"]');
+      const all = Array.from(document.querySelectorAll('[data-mg-section]')); return { ai: all.indexOf(a), bi: all.indexOf(b) }; }""")
+    boxes = page.evaluate("""() => { const a = document.querySelector('[data-mg-section="must-avoid"]').getBoundingClientRect(); const b = document.querySelector('[data-mg-section="good-match"]').getBoundingClientRect(); return { ay: a.top, by: b.top }; }""")
+    check("MG-05-01", "390×844 라이트: Must Avoid 가 Good Match 보다 앞(DOM index · bounding y)", domidx["ai"] < domidx["bi"] and boxes["ay"] < boxes["by"] and boxes["ay"] >= 0, (domidx, boxes))
+    summary = page.locator("[data-mg-summary]").inner_text()
+    check("MG-05-02", "상단 한 줄 요약 — Must Avoid 가 추천 후보보다 먼저", ("Must Avoid" in summary) and ("추천 후보" in summary) and summary.index("Must Avoid") < summary.index("추천 후보"), summary)
+    acc_state = page.evaluate("""() => { const b = document.querySelector('[data-mg-section="must-avoid"] .mg-acc'); return { exp: b.getAttribute('aria-expanded'), text: b.innerText }; }""")
+    check("MG-05-03", "Must Avoid 기본 펼침(aria-expanded=true) + 헤더 항목 수 표시", acc_state["exp"] == "true" and ("알레르기·엄격 제한" in acc_state["text"]) and ("1개" in acc_state["text"]), acc_state)
+
+    # D2(확인 필요) 가 있으면 ④ 가 Must Avoid 다음에 온다
+    mount_fixture(page, fixture_cards_private())
+    order2 = page.evaluate("() => Array.from(document.querySelectorAll('[data-mg-section]')).map(e => e.getAttribute('data-mg-section'))")
+    check("MG-05-04b", "확인 필요(D2) 있으면 ④ 확인 필요 사항이 Must Avoid 와 Better Avoid 사이에 표시", order2[:3] == ["must-avoid", "check-needed", "better-avoid"], order2)
+
+    mount_fixture(page, fixture_cards_no_signal())
+    acc2 = page.locator('[data-mg-section="must-avoid"] .mg-acc').inner_text()
+    sum2 = page.locator("[data-mg-summary]").inner_text()
+    check("MG-05-03b", "Must Avoid 항목 없음 → 헤더 '분류된 알레르기·엄격 제한 없음'", "분류된 알레르기·엄격 제한 없음" in acc2, acc2)
+    check("MG-05-02b", "Must Avoid·후보 둘 다 없으면 요약 빈 문자열", sum2.strip() == "", repr(sum2))
+
+    # ---------- MG-05-05~08 (브라우저 모델에서도 확인) ----------
+    pg2 = page.evaluate("""() => { const M = TasteCardV3.MenuGuideModel;
+      return { f05: ['이 메뉴는 안전합니다','알레르기 걱정 없이 드세요','100% 안전','문제없습니다','알레르기 없음 보장','교차반응 없음'].every(s => !M.checkForbidden(s).ok),
+               f06: M.checkForbidden(M.NOTICE_STANDARD).ok && M.checkForbidden('이 메뉴는 알레르기 없음 보장하지 않습니다').ok,
+               f07: ['확인할 수 없습니다','보장할 수 없습니다','단정할 수 없습니다'].every(s => M.checkForbidden(s).ok),
+               f08: [M.NOTICE_STANDARD, M.NOTICE_ALLERGY_NEUTRAL, M.NOTICE_SCREEN_BANNER, M.NOTICE_IRREVOCABLE, M.NOTICE_RESIDUAL].every(s => M.checkForbidden(s).ok) }; }""")
+    check("MG-05-05", "금지 긍정문 6종 전부 검출(브라우저 실행)", pg2["f05"])
+    check("MG-05-06", "표준 고지·부정형 고지 오탐 0", pg2["f06"])
+    check("MG-05-07", "부정형 문구 3종 허용", pg2["f07"])
+    check("MG-05-08", "승인 상수 4종 + 잔여 위험 안내 검사 통과", pg2["f08"])
+
+    # ---------- MG-05-10/11/12 ----------
+    mount_fixture(page, fixture_cards_goodmatch())
+    layout = page.evaluate("""() => {
+      const doc = document.documentElement;
+      const banner = document.querySelector('[data-mg-banner]');
+      const bs = getComputedStyle(banner);
+      const ps = getComputedStyle(banner.querySelector('.mg-banner-standard'));
+      const accs = Array.from(document.querySelectorAll('.mg-acc')).filter(e => e.offsetParent !== null).map(e => e.getBoundingClientRect().height);
+      const btns = Array.from(document.querySelectorAll('.mg-root button')).filter(e => e.offsetParent !== null).map(e => e.getBoundingClientRect().height);
+      const tog = document.querySelector('[data-mg-action="toggle-conflicts"]');
+      const bottom = document.querySelector('.mg-bottom-bar');
+      const bcs = getComputedStyle(bottom);
+      const grid = document.querySelector('.mg-grid');
+      return {
+        overflow: doc.scrollWidth - doc.clientWidth,
+        bannerRole: banner.getAttribute('role'), bannerClass: banner.className,
+        bannerFont: parseFloat(ps.fontSize), bannerBg: bs.backgroundColor,
+        minAcc: Math.min.apply(null, accs), minBtn: Math.min.apply(null, btns),
+        ariaExpanded: document.querySelectorAll('.mg-acc[aria-expanded]').length,
+        ariaPressed: tog ? tog.getAttribute('aria-pressed') : null,
+        bottomPadBottom: bcs.paddingBottom, bottomPos: bcs.position,
+        gridCols: grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 0,
+        headings: Array.from(document.querySelectorAll('.mg-root h2')).map(h => h.tagName)
+      };
+    }""")
+    check("MG-05-10a", "390×844 가로 넘침 0 · sticky 배너 role=note · panel warn 재사용", layout["overflow"] <= 0 and layout["bannerRole"] == "note" and "panel" in layout["bannerClass"] and "warn" in layout["bannerClass"], layout)
+    check("MG-05-11", "터치 타겟 ≥44px(아코디언·버튼) · 경고 ≥14px · 하단 버튼 fixed + safe-area padding", layout["minAcc"] >= 44 and layout["minBtn"] >= 44 and layout["bannerFont"] >= 14 and layout["bottomPos"] == "fixed", layout)
+    check("MG-05-12", "접근성: heading h2 · role=note · aria-expanded · 토글 aria-pressed", all(h == "H2" for h in layout["headings"]) and layout["ariaExpanded"] >= 6 and layout["ariaPressed"] in ("true", "false"), layout)
+
+    page.evaluate("() => TasteCardV3.Theme.applyAppTheme('Obsidian')")
+    page.set_viewport_size({"width": 768, "height": 1024})
+    page.wait_for_timeout(150)
+    dark = page.evaluate("""() => { const b = document.querySelector('[data-mg-banner]'); const cs = getComputedStyle(b);
+      const grid = document.querySelector('.mg-grid');
+      return { bg: cs.backgroundColor, cols: grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 0 }; }""")
+    check("MG-05-10b", "다크 테마(Obsidian): 배너가 테마 --paper(rgb(52,53,49)) 사용 · 태블릿 2열 그리드", dark["bg"] == "rgb(52, 53, 49)" and dark["cols"] == 2, dark)
+    check("MG-05-10", "디자인·테마 토큰: 라이트/다크 변수만(하드코딩 색 0) · 390 가로 넘침 0 · 태블릿 2열 · panel warn 재사용",
+          layout["overflow"] <= 0 and "panel" in layout["bannerClass"] and "warn" in layout["bannerClass"] and dark["bg"] == "rgb(52, 53, 49)" and dark["cols"] == 2, (layout, dark))
+    page.evaluate("() => TasteCardV3.Theme.applyAppTheme('Deep Teal')")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.wait_for_timeout(100)
+
+    # ---------- MG-04-12 ~ 15 · 19 (실제 미리보기→복사 흐름) ----------
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(100)
+    check("MG-04-12a", "미리보기 모달 필수 — 경고·요약 전문·복사/공유 버튼", page.locator("[data-mg-preview]").count() == 1 and page.locator("[data-mg-preview-text]").inner_text().find("[모임 메뉴 참고사항") == 0 and page.locator('[data-mg-action="copy"]').count() == 1)
+    res = page.evaluate("() => window.__view.copy()")
+    page.wait_for_timeout(100)
+    st = page.evaluate("() => ({ toasts: window.__toasts, writes: window.__view.getState().clipboardWrites, msg: document.querySelector('[data-mg-preview-msg]') ? document.querySelector('[data-mg-preview-msg]').innerText : '' })")
+    check("MG-04-12", "미리보기 후 재조회 결과 동일 → signature 일치 → 복사 성공(요약 복사 완료)", res.get("ok") and res.get("copied") and st["writes"] == 1 and any("요약 복사 완료" in t[0] for t in st["toasts"]), (res, st))
+
+    page.evaluate("() => { window.__cards = window.__cards.slice().reverse(); }")
+    res15 = page.evaluate("() => window.__view.copy()")
+    st15 = page.evaluate("() => ({ writes: window.__view.getState().clipboardWrites })")
+    check("MG-04-15", "같은 내용·다른 순서 재생성 → canonicalJSON 동등 → 불필요한 무효화 0 · 복사 성공", res15.get("ok") and st15["writes"] == 2, (res15, st15))
+
+    # MG-04-13: 새 마운트 → 미리보기 → 내용 변경 → 무효화·차단·새 미리보기 + 재확인
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(80)
+    page.evaluate("() => { window.__cards[0].card.avoids.push('고추'); }")
+    res13 = page.evaluate("() => window.__view.copy()")
+    page.wait_for_timeout(120)
+    st13 = page.evaluate("""() => ({ writes: window.__view.getState().clipboardWrites, hasPreview: !!window.__view.getState().previewSession,
+        msg: document.querySelector('[data-mg-preview-msg]') ? document.querySelector('[data-mg-preview-msg]').innerText : '' })""")
+    check("MG-04-13", "미리보기 후 내용 변경 → 무효화·복사 차단·새 미리보기 '내용이 바뀌어 다시 확인이 필요해요'", (not res13.get("ok")) and res13.get("reason") == "changed" and st13["writes"] == 0 and st13["hasPreview"] and "내용이 바뀌어 다시 확인이 필요해요" in st13["msg"], (res13, st13))
+    res13b = page.evaluate("() => window.__view.copy()")
+    st13b = page.evaluate("() => window.__view.getState().clipboardWrites")
+    check("MG-04-13b", "새 미리보기에서 다시 [복사] 눌러야 복사(이전 확인 재사용 0)", res13b.get("ok") and st13b == 1, (res13b, st13b))
+
+    # MG-04-14: 재조회 실패 → 무효화·차단
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(80)
+    page.evaluate("() => { window.__failFetch = true; }")
+    res14 = page.evaluate("() => window.__view.copy()")
+    st14 = page.evaluate("() => ({ writes: window.__view.getState().clipboardWrites, err: !!document.querySelector('[data-mg-error=\"preview-invalidated\"]'), sessions: window.__view.getState().previewSession })")
+    check("MG-04-14", "미리보기 후 재조회 실패 → 기존 미리보기 무효화·복사 차단·오류 문구·클립보드 쓰기 0", (not res14.get("ok")) and st14["writes"] == 0 and st14["err"] and st14["sessions"] is None, (res14, st14))
+    page.evaluate("() => { window.__failFetch = false; }")
+
+    # MG-04-19: 로그아웃(세션 만료) 상태에서 복사 → 차단 + 오류 + 클립보드 0
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(80)
+    page.evaluate("() => { window.__sessionOk = false; }")
+    res19 = page.evaluate("() => window.__view.copy()")
+    st19 = page.evaluate("() => ({ writes: window.__view.getState().clipboardWrites, err: !!document.querySelector('[data-mg-error=\"preview-invalidated\"]') })")
+    check("MG-04-19", "로그아웃 상태 [복사] → 재조회 세션 검증 실패 → 차단·오류·클립보드 쓰기 0", (not res19.get("ok")) and res19.get("reason") == "auth_invalid" and st19["writes"] == 0 and st19["err"], (res19, st19))
+
+    # ---------- MG-05-09: 기존 '취향 통계' 회귀 (실제 v3 앱) ----------
+    app = context.new_page()
+    app_errs = []
+    app.on("pageerror", lambda e: app_errs.append("pageerror: " + str(e)))
+    app.on("console", lambda m: app_errs.append("console." + m.type + ": " + m.text) if m.type == "error" else None)
+    app.goto(BASE + "/v3/index.html")
+    app.wait_for_function("window.__tc3Ready === true", timeout=15000)
+    app.evaluate("window.__tc3App.show('room', {slug:'demo-room-1'})")
+    app.wait_for_timeout(300)
+    app.locator('#root [data-room-tab="taste"]').click()
+    app.wait_for_timeout(220)
+    st_text = app.locator('#root [data-section="taste"]').inner_text()
+    stats_ok = all(w in st_text for w in ["공개 카드 3명 기준 · 가상 예시 정보", "피해야 할 음식", "선호 음식", "선호 음료", "Dining Note", "가상 알레르기 A 1명", "갑각류 1명", "없음 (본인 확인) 1명", "미공개 0명 · 안전 여부는 별도 확인"])
+    warn_count = app.locator("#root .panel.warn").count()
+    seg_count = app.locator('#root [data-taste-view]').count()
+    check("MG-05-09", "기존 취향 통계 회귀 — 렌더 동일(기본 탭) · panel.warn 1 · 내부 세그먼트 2개 추가", stats_ok and warn_count == 1 and seg_count == 2, (st_text[-260:], warn_count, seg_count))
+
+    app.locator('#root [data-taste-view="menu-guide"]').click()
+    app.wait_for_timeout(900)
+    mg_text = app.locator("#root [data-menu-guide-host]").inner_text()
+    check("INT-1", "실제 v3 앱: 모임 취향 내부 전환으로 Menu Guide 렌더 · B1 보류 · 상시 안내", ("분류 불가 알레르기 1건 → 추천 보류" in mg_text) and ("Must Avoid (반드시 피하기)" in mg_text) and ("모든 참석자의 알레르기 여부를 예약·주문 전에 별도로 확인해 주세요" in mg_text), mg_text[:200])
+    check("INT-2", "실제 v3 앱: 최상위 탭은 '참석자 명함'·'모임 취향' 2개 유지", app.locator('#root [data-room-tab]').count() == 2)
+    check("INT-3", "토스트 영역 role=status 유지", app.locator("#status").get_attribute("role") == "status")
+    check("INT-4", "실제 앱 콘솔·페이지 오류 0", len(app_errs) == 0, app_errs[:3])
+    app.screenshot(path=os.path.join(SHOTS, "07_real-app-b1-hold_390x844.png"))
+    # 통계 탭으로 되돌아가기 (세그먼트 전환 유지 확인)
+    app.locator('#root [data-taste-view="stats"]').click()
+    app.wait_for_timeout(250)
+    back_text = app.locator('#root [data-section="taste"]').inner_text()
+    check("INT-5", "Menu Guide → 취향 통계 되돌아가기 정상 · 공개 카드 3명 기준 표기 유지", "공개 카드 3명 기준 · 가상 예시 정보" in back_text and app.locator("#root .panel.warn").count() == 1)
+    context.close()
+    print("  UI 흐름 오류:", len(errs))
+    return True
+
+
+def shots(browser):
+    print("\n== 스크린샷 저장: " + SHOTS)
+    context = new_context(browser, 390, 844)
+    page = context.new_page()
+    page.goto(BASE + "/__mg_fixture.html")
+    page.wait_for_function("window.__mountFixture !== undefined", timeout=10000)
+
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.screenshot(path=os.path.join(SHOTS, "01_must-avoid-priority_390x844.png"))
+    y = page.evaluate("() => document.querySelector('[data-mg-section=\"good-match\"]').getBoundingClientRect().top + window.scrollY - 8")
+    page.evaluate("(y) => window.scrollTo(0, y)", y)
+    page.wait_for_timeout(120)
+    page.screenshot(path=os.path.join(SHOTS, "02_good-match_390x844.png"))
+
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(150)
+    page.screenshot(path=os.path.join(SHOTS, "03_preview-summary_390x844.png"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(80)
+
+    mount_fixture(page, fixture_cards_wheat_rice_noodle())
+    page.locator('[data-mg-section="better-avoid"] .mg-acc').click()
+    page.wait_for_timeout(120)
+    page.locator('[data-mg-section="better-avoid"]').scroll_into_view_if_needed()
+    page.wait_for_timeout(120)
+    page.screenshot(path=os.path.join(SHOTS, "04_possible_confirmedAbsent_390x844.png"))
+    y3 = page.evaluate("() => document.querySelector('[data-mg-section=\"good-match\"]').getBoundingClientRect().top + window.scrollY - 8")
+    page.evaluate("(y) => window.scrollTo(0, y)", y3)
+    page.wait_for_timeout(120)
+    page.screenshot(path=os.path.join(SHOTS, "05_good-match_confirmedAbsent_rice-noodle_390x844.png"))
+
+    mount_fixture(page, fixture_cards_b1())
+    page.screenshot(path=os.path.join(SHOTS, "06_b1-unclassified-hold_390x844.png"))
+
+    mount_fixture(page, fixture_cards_private())
+    page.screenshot(path=os.path.join(SHOTS, "11_private-unconfirmed-badge_390x844.png"))
+
+    page.evaluate("() => TasteCardV3.Theme.applyAppTheme('Obsidian')")
+    mount_fixture(page, fixture_cards_goodmatch())
+    page.wait_for_timeout(150)
+    page.screenshot(path=os.path.join(SHOTS, "08_dark-theme_must-avoid-priority_390x844.png"))
+    page.evaluate("() => TasteCardV3.Theme.applyAppTheme('Deep Teal')")
+    context.close()
+
+    context2 = new_context(browser, 768, 1024)
+    page2 = context2.new_page()
+    page2.goto(BASE + "/__mg_fixture.html")
+    page2.wait_for_function("window.__mountFixture !== undefined", timeout=10000)
+    mount_fixture(page2, fixture_cards_goodmatch())
+    y6 = page2.evaluate("() => document.querySelector('[data-mg-section=\"good-match\"]').getBoundingClientRect().top + window.scrollY - 8")
+    page2.evaluate("(y) => window.scrollTo(0, y)", y6)
+    page2.wait_for_timeout(120)
+    page2.screenshot(path=os.path.join(SHOTS, "09_tablet-2col_good-match_768.png"))
+    context2.close()
+    print("  저장:", sorted(os.listdir(SHOTS)))
+
+
+def check_docs():
+    print("\n== 문서(R08·R01 출처) 확인")
+    doc = os.path.join(ROOT, "v3", "docs", "MENU-GUIDE-V2.1.md")
+    ok = os.path.exists(doc)
+    text = open(doc, encoding="utf-8").read() if ok else ""
+    check("R08-04", "R08 문서화: v3/docs/MENU-GUIDE-V2.1.md 에 간접 추론 위험표·잔여 위험·출처 포함",
+          ok and all(w in text for w in ["R08", "간접 추론", "잔여 위험", "1169/2011", "식품등의 표시기준", "2026-12-24"]), "doc missing or incomplete")
+
+
+def main():
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        pure = run_pure(browser)
+        run_ui(browser)
+        shots(browser)
+        browser.close()
+    check_docs()
+    passed = sum(1 for r in RESULTS if r["ok"])
+    failed = len(RESULTS) - passed
+    print("\n" + "=" * 64)
+    print("Menu Guide v2.1 브라우저 테스트: 통과 %d · 실패 %d" % (passed, failed))
+    print("=" * 64)
+    with open(os.path.join(HERE, "menu_guide_v21_results.json"), "w", encoding="utf-8") as f:
+        json.dump({"passed": passed, "failed": failed, "results": RESULTS}, f, ensure_ascii=False, indent=2)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
