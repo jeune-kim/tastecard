@@ -223,7 +223,9 @@
           var mgHost = add(taste, 'div', null);
           mgHost.setAttribute('data-menu-guide-host', 'true');
           if (V.MenuGuideView && typeof V.MenuGuideView.mount === 'function') {
-            activeGuide = V.MenuGuideView.mount(mgHost, { adapter: a, host: h, viewer: o.viewer, slug: slug, room: room });
+            // R3-I01 후속(2026-12-27): 검수용 메모리 어댑터(목업)일 때만 demoMode 를 명시한다 — 실서버 어댑터는 strict 실인증 모드.
+            var mgDemoMode = !!(a && a.isMock === true) || !!(h && h.flags && h.flags.cardColorSource === 'mock-local-cache');
+            activeGuide = V.MenuGuideView.mount(mgHost, { adapter: a, host: h, viewer: o.viewer, slug: slug, room: room, demoMode: mgDemoMode });
           } else {
             add(mgHost, 'p', '메뉴 가이드를 불러오지 못했습니다.', 'muted');
           }

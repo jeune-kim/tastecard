@@ -9,6 +9,11 @@
    · 복사·공유 직전 cards_view 재조회 → 재생성 → canonicalJSON signature 일치 시에만 실행.
      불일치·조회 실패·세션 만료 → 기존 미리보기 무효화·차단·새 미리보기에서 재확인.
    · 외부 요약에는 알레르기·인원수·공개 카드 수 없음(ShareDTO 화이트리스트).
+   · R3-I01 후속(2026-12-27): 기본은 strict 실인증 모드다. 실인증 모드에서 최신 모임 조회 수단이 없으면
+     fail-closed(권한 확인 불가). 검수용 목업/데모 어댑터만 opts.demoMode === true 또는 adapter.isMock === true 로 명시하면
+     '마운트 시점 opts.room' 폴백을 쓸 수 있다(문자열 'true'·adapter.mode='mock' 같은 형식 오류는 인정하지 않는다).
+   · R3-I02 후속 한계 고지: 클립보드 쓰기·OS 공유 시트는 OS 에 넘긴 순간 되돌릴 수 없다(이미 전달된 내용은 회수 불가).
+     주기 재조회(기본 20초)는 즉시 권한 철회 보장이 아니다 — 서버 push 철회 신호·다기기 E2E 는 D9 보류.
    ============================================================ */
 (function (global, factory) {
   var api = factory(global);
@@ -60,9 +65,50 @@
       lastAction: null, refetchCount: 0, clipboardWrites: 0, shareCalls: 0,
       pollCount: 0, lastRefreshReason: null
     };
-    /* QA round 3 (2026-12-25) — P1-4: 주기 재조회(기본 20초 · opts.pollIntervalMs 로 조정 가능 · 0 이면 끔) */
+    /* QA round 3 (2026-12-25) — P1-4: 주기 재조회(기본 20초 · opts.pollIntervalMs 로 조정 가능 · 0 이면 끔)
+       R3-I02 후속 한계 고지: 20초 폴링은 '즉시' 권한 철회 보장이 아니다(최대 폴링 간격만큼 지연될 수 있음).
+       현재 서버 어댑터는 권한 철회를 push 하지 않으므로, 폴링 + focus/visibilitychange/pageshow/online 재조회 +
+       copy/share 직전 재검증 + refreshEpoch 경합 차단을 함께 적용한다. 실서버 철회 신호·다기기 E2E 는 D9 보류. */
     var pollMs = (opts && typeof opts.pollIntervalMs === 'number') ? opts.pollIntervalMs : 20000;
     var pollTimer = null, polling = false, unsubscribeSignal = null;
+
+    /* R3-I01 후속(2026-12-27) — 실제 인증 어댑터 vs 검수용 목업/데모 로컬 어댑터 구분.
+       · 기본은 strict 실인증 모드 — demo 표시가 없으면 실제 인증 어댑터로 간주한다.
+       · 데모로 인정하는 것은 불리언 true 로 정확히 표시된 경우뿐: opts.demoMode === true 또는 opts.adapter.isMock === true.
+         'true' 문자열 · 1 · adapter.mode='mock' 같은 값은 인정하지 않는다(형식 오류 플래그로 폴백이 열리지 않게).
+       · 데모 모드에서만 '최신 모임 조회 수단 없음 → 마운트 시점 opts.room 사용' 폴백을 허용한다.
+         실인증 모드에서 조회 수단(loadRoom · adapter.gatherings.list)이 모두 없으면 fail-closed. */
+    function isDemoMode() {
+      return opts.demoMode === true || !!(opts.adapter && opts.adapter.isMock === true);
+    }
+    function requestedRoomIdentity() {
+      var out = { slug: null, id: null, mountSlug: null };
+      if (typeof opts.slug === 'string' && opts.slug) out.slug = opts.slug;
+      if (typeof opts.roomId === 'string' && opts.roomId) out.id = opts.roomId;
+      if (opts.room && typeof opts.room === 'object') {
+        if (!out.id && typeof opts.room.id === 'string' && opts.room.id) out.id = opts.room.id;
+        if (typeof opts.room.slug === 'string' && opts.room.slug) out.mountSlug = opts.room.slug;
+      }
+      return out;
+    }
+    /* 반환된 모임이 '요청한 그 모임'인지 대조한다(R3-I01 후속).
+       · 식별자(id·slug)가 하나도 없는 모임 DTO 는 거부(room_malformed).
+       · 요청 쪽이 아는 id·slug 와 반환 쪽 값이 서로 다르면 거부.
+       · 반환된 모임의 id 또는 slug 가 요청 식별자와 하나도 겹치지 않으면 거부.
+       · 대조할 요청 식별자 자체가 없으면 확인 불가 → 거부(fail-closed). */
+    function roomIdentityMismatch(room) {
+      if (!room || typeof room !== 'object' || Array.isArray(room)) return true;
+      var rid = (typeof room.id === 'string' && room.id) ? room.id : null;
+      var rslug = (typeof room.slug === 'string' && room.slug) ? room.slug : null;
+      if (!rid && !rslug) return true;
+      var req = requestedRoomIdentity();
+      if (req.id && rid && rid !== req.id) return true;
+      if (req.slug && rslug && rslug !== req.slug) return true;
+      if (req.mountSlug && rslug && rslug !== req.mountSlug) return true;
+      var targets = [req.slug, req.id, req.mountSlug].filter(Boolean);
+      if (!targets.length) return true;
+      return !((rid && targets.indexOf(rid) >= 0) || (rslug && targets.indexOf(rslug) >= 0));
+    }
 
     function toast(msg, tone) { if (host && typeof host.toast === 'function') host.toast(msg, tone || 'ok'); }
 
@@ -145,13 +191,16 @@
     function optsForGate(roomOverride) { return gateOptionsForRoom(roomOverride || opts.room || {}); }
 
     /* 최신 모임 조회 결과 구조: { supported, ok, room, reason }
-       · supported:false = 조회 수단 없음 → 마운트 시점 opts.room 으로만 게이트 판정(기존 동작).
-       · supported:true && ok:false → reason = room_not_found(멤버십 상실) | room_fetch_failed | room_malformed → 호출측 strict fail-closed. */
+       · supported:true && ok:false → reason = room_not_found(멤버십 상실) | room_fetch_failed | room_malformed → 호출측 strict fail-closed.
+       · supported:false && reason='unsupported_demo_fallback' → 데모 모드에서만 조회 수단 없음 → 마운트 시점 opts.room 으로 게이트 판정.
+       · supported:false && reason='room_check_unavailable' → 실인증 모드에서 조회 수단 없음 → fail-closed(auth).
+       · 반환된 모임은 항상 요청 roomId/slug 와 대조(roomIdentityMismatch) — 다른 모임이면 room_malformed 로 거부. */
     function loadLatestRoom() {
       if (typeof opts.loadRoom === 'function') {
-        return Promise.resolve().then(function () { return opts.loadRoom(); }).then(function (room) {
+        var roomKey = (typeof opts.slug === 'string' && opts.slug) ? opts.slug : (typeof opts.roomId === 'string' ? opts.roomId : undefined);
+        return Promise.resolve().then(function () { return opts.loadRoom(roomKey); }).then(function (room) {
           if (room === null || room === undefined) return { supported: true, ok: false, reason: 'room_not_found' };
-          if (typeof room !== 'object' || Array.isArray(room)) return { supported: true, ok: false, reason: 'room_malformed' };
+          if (roomIdentityMismatch(room)) return { supported: true, ok: false, reason: 'room_malformed' };
           return { supported: true, ok: true, room: room };
         }, function () { return { supported: true, ok: false, reason: 'room_fetch_failed' }; });
       }
@@ -162,14 +211,17 @@
           var q = cursor ? { limit: 50, cursor: cursor } : { limit: 50 };
           return Promise.resolve().then(function () { return a.gatherings.list(q); }).then(function (r) {
             if (!r || typeof r !== 'object' || Array.isArray(r) || !Array.isArray(r.items)) return { supported: true, ok: false, reason: 'room_malformed' };
-            var items = r.items, found = null;
+            var items = r.items, found = null, req = requestedRoomIdentity();
             for (var i = 0; i < items.length; i++) {
               var it = items[i];
               if (it == null) continue;
               if (typeof it !== 'object') return { supported: true, ok: false, reason: 'room_malformed' };
-              if (it.slug === opts.slug || it.id === opts.slug) { found = it; break; }
+              if ((req.slug && (it.slug === req.slug || it.id === req.slug)) || (req.id && (it.id === req.id || it.slug === req.id))) { found = it; break; }
             }
-            if (found) return { supported: true, ok: true, room: found };
+            if (found) {
+              if (roomIdentityMismatch(found)) return { supported: true, ok: false, reason: 'room_malformed' };
+              return { supported: true, ok: true, room: found };
+            }
             var next = r.nextCursor;
             if (typeof next === 'number' && next > 0 && next !== cursor && pagesLeft > 1) return fetchPage(next, pagesLeft - 1);
             return { supported: true, ok: false, reason: 'room_not_found' };
@@ -177,7 +229,9 @@
         };
         return fetchPage(null, 10);
       }
-      return Promise.resolve({ supported: false, ok: false, reason: 'unsupported' });
+      if (isDemoMode()) return Promise.resolve({ supported: false, ok: false, reason: 'unsupported_demo_fallback' });
+      // R3-I01 후속: 실인증 모드에서 최신 모임 조회 수단이 없으면 권한을 확인할 수 없다 → strict fail-closed.
+      return Promise.resolve({ supported: false, ok: false, reason: 'room_check_unavailable' });
     }
     function roomResultToGateOptions(res) {
       if (!res || res.supported === false) return optsForGate();
@@ -185,9 +239,17 @@
       if (res.reason === 'room_not_found') return { gatheringClosed: false, membershipLost: true, authInvalid: false, fetchFailed: false };
       return { gatheringClosed: false, membershipLost: false, authInvalid: false, fetchFailed: true };
     }
+    /* 실패 종류 — 'unsupported_demo_fallback'(데모 폴백)만 통과(null), 실인증 모드의 조회 수단 없음은 auth fail-closed. */
     function roomResultFailureKind(res) {
-      if (!res || res.supported === false || res.ok) return null;
+      if (!res || res.ok) return null;
+      if (res.supported === false) return res.reason === 'unsupported_demo_fallback' ? null : 'auth';
       return res.reason === 'room_not_found' ? 'auth' : 'fetch';
+    }
+    function roomFailureReturnReason(res) {
+      if (!res) return 'fetch_failed';
+      if (res.reason === 'room_not_found') return 'membership_lost';
+      if (res.reason === 'room_check_unavailable') return 'auth_invalid';
+      return 'fetch_failed';
     }
 
     function clearNode(n) { if (n && n.parentNode) n.parentNode.removeChild(n); }
@@ -575,10 +637,10 @@
         return { ok: false, reason: 'fetch_failed' };
       }
       if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
-      if (latestRoom && latestRoom.supported && !latestRoom.ok) {
-        if (latestRoom.reason === 'room_not_found') {
+      if (latestRoom && !latestRoom.ok && latestRoom.reason !== 'unsupported_demo_fallback') {
+        if (latestRoom.reason === 'room_not_found' || latestRoom.reason === 'room_check_unavailable') {
           invalidatePreview('세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.');
-          return { ok: false, reason: 'membership_lost' };
+          return { ok: false, reason: latestRoom.reason === 'room_not_found' ? 'membership_lost' : 'auth_invalid' };
         }
         invalidatePreview('정보를 불러오지 못했습니다 — 다시 시도');
         return { ok: false, reason: 'fetch_failed' };
@@ -615,6 +677,8 @@
       if (!r.ok) return r;
       // R3-I02: 재검증 뒤 클립보드에 쓰기 직전에도 epoch 확인 — 그 사이 로그아웃·권한 상실·재조회가 있으면 쓰지 않는다.
       if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
+      // R3-I02 후속 한계: writeText 호출 순간 클립보드는 OS 로 넘어가 되돌릴 수 없다.
+      //   호출 '전'까지의 epoch 검사로 늦게 도착한 재검증·로그아웃은 막지만, 이미 전달된 클립보드 내용은 회수할 수 없다.
       try {
         await global.navigator.clipboard.writeText(r.text);
         if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
@@ -738,7 +802,7 @@
         var roomFail = roomResultFailureKind(latestRoom);
         if (roomFail) {
           state.loading = false; state.error = roomFail; state.guide = null; closeDialog(); render();
-          return { ok: false, reason: roomFail === 'auth' ? 'membership_lost' : 'fetch_failed' };
+          return { ok: false, reason: roomFailureReturnReason(latestRoom) };
         }
         var guide = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, roomResultToGateOptions(latestRoom));
         if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
@@ -772,8 +836,10 @@
     var onPageShow = function () { if (!state.destroyed) refresh(); };
     // P1-4: 다른 탭·기기에서 권한이 바뀐 뒤 창으로 돌아올 때(focus)도 즉시 최신 상태를 다시 읽는다.
     var onFocus = function () { if (!state.destroyed) { state.lastRefreshReason = 'focus'; refresh(); } };
+    // R3-I02 후속: 구독 신호 누락·네트워크 단절 후 재접속 — online 이벤트에서 최신 상태를 다시 검증한다(fail-closed 동일).
+    var onOnline = function () { if (!state.destroyed) { state.lastRefreshReason = 'online'; refresh(); } };
     if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', onVis);
-    if (global.addEventListener) { global.addEventListener('pageshow', onPageShow); global.addEventListener('focus', onFocus); }
+    if (global.addEventListener) { global.addEventListener('pageshow', onPageShow); global.addEventListener('focus', onFocus); global.addEventListener('online', onOnline); }
     // R3-I02: 구독 신호 — 권한 철회·세션 무효가 명시된 신호면 즉시 epoch 증가 + 민감 상태 비움(fail-closed) 후 재조회,
     //   그 밖의 신호는 같은 경량 재조회(pollOnce)를 실행한다(둘 다 epoch 를 동기 증가).
     function isInvalidationSignal(ev) {
@@ -786,12 +852,16 @@
     function onAdapterSignal(ev) {
       if (state.destroyed) return;
       if (isInvalidationSignal(ev)) {
+        // R3-I02 후속: 연속 신호(철회 → 복구 → 철회)에서도 매번 동기 +1 → 이전 신호의 재조회도 폐기된다.
         bumpRefreshEpoch(); // 동기 증가 — 진행 중인 조회·재검증 응답 전부 폐기
         state.previewSession = null; state.guide = null; state.loading = false; state.error = 'auth';
         closeDialog(); render();
         refresh(); // 최신 상태로 재확인(그래도 권한 없음이면 auth 오류 유지 · 복구되면 복원)
         return;
       }
+      // R3-I02 후속: 보호 데이터가 이미 비었거나 오류 상태(직전 철회로 fail-closed)면 경량 폴링은 skipped 되므로
+      //   복구·재차단을 확인하도록 전체 재조회를 실행한다(둘 다 epoch 를 동기 증가).
+      if (!state.guide || state.error || state.loading) { refresh(); return; }
       pollOnce();
     }
     // P1-4: 경량 주기 재조회(탭이 보이는 동안 · 기본 20초)
@@ -808,7 +878,7 @@
       if (pollTimer && global.clearInterval) { try { global.clearInterval(pollTimer); } catch (eT) { /* ignore */ } pollTimer = null; }
       if (typeof unsubscribeSignal === 'function') { try { unsubscribeSignal(); } catch (eU) { /* ignore */ } unsubscribeSignal = null; }
       if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', onVis);
-      if (global.removeEventListener) { global.removeEventListener('pageshow', onPageShow); global.removeEventListener('focus', onFocus); }
+      if (global.removeEventListener) { global.removeEventListener('pageshow', onPageShow); global.removeEventListener('focus', onFocus); global.removeEventListener('online', onOnline); }
       container.replaceChildren();
     }
 

@@ -116,7 +116,10 @@
   var APPROVED_CONSTANTS_R2 = [SHARE_MENUS_OMITTED_NOTICE];
 
   /* ---------------------------------------------------------------- 문자열 정규화 */
-  function nfc(s) { s = String(s == null ? '' : s); return typeof s.normalize === 'function' ? s.normalize('NFC') : s; }
+  /* R3-I03 후속(2026-12-27) — 폭 0 문자(ZWSP·ZWNJ·ZWJ·WJ·BOM·soft hyphen)는 눈에 보이지 않아 사전 대조·외부 요약 필터를 우회할 수 있다.
+     ('새\u200b우튀김' 은 화면상 '새우튀김' 과 같아 보인다.) 정규화 전에 제거해 공백 제거(compactKey) 대조가 흔들리지 않게 한다. */
+  function stripInvisible(s) { return String(s == null ? '' : s).replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, ''); }
+  function nfc(s) { s = stripInvisible(s); return typeof s.normalize === 'function' ? s.normalize('NFC') : s; }
   function toHalfWidth(s) {
     return s.replace(/[\uFF01-\uFF5E]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); }).replace(/\u3000/g, ' ');
   }

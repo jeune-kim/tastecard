@@ -802,6 +802,9 @@
         });
       });
 
+      // R3-I01 후속(2026-12-27): 검수용 목업 어댑터임을 명시한다 — Menu Guide 가 이 값(true)을 볼 때만 demo 폴백을 허용한다.
+      api.isMock = true;
+
       return api;
     }
 
