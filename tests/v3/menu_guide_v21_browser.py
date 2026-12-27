@@ -113,6 +113,137 @@ window.__mountFixture = async function (cards, opts) {
 };
 </script></body></html>"""
 
+# QA round 3 추가 — R3-I01~03 (2026-12-27): 지연 응답·경합·룸 조회 실패 제어가 가능한 픽스처.
+#   window.__r3i 의 필드를 바꿔 loadCards / loadRoom / sessionStillValid 의 동작을 제어하고,
+#   'defer' 는 window.__r3i.pending 에 지연 객체를 넣어 나중에 resolve 로 응답 순서를 뒤집는다.
+R3I_FIXTURE_PAGE = """<!doctype html><html lang="ko" data-app-theme="Deep Teal"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MG R3-I fixture</title>
+<link rel="stylesheet" href="/v3/styles/v3-network.css">
+</head><body>
+<div id="fixture" class="tc3-network"></div>
+<div id="status" role="status" aria-live="polite"></div>
+<script src="/v3/theme.js"></script>
+<script src="/v3/ui/menu-guide-model.js"></script>
+<script src="/v3/ui/menu-guide-view.js"></script>
+<script>
+window.__toasts = [];
+window.__cards = [];
+window.__view = null;
+window.__signalFn = null;
+window.__signalUnsubscribed = false;
+window.__sharedText = null;
+window.__shareCount = 0;
+window.__room = { slug: 'fixture', status: 'active' };
+window.__r3i = {};
+window.__r3iDefaults = function () {
+  return { cards: 'ok', room: 'ok', session: 'ok', useAdapter: false, useHostSession: false, hostSession: null,
+    pending: [], cardsCalls: 0, roomCalls: 0, sessionCalls: 0, cardsValue: null };
+};
+window.__r3iSet = function (patch) { Object.assign(window.__r3i, patch || {}); return true; };
+window.__defer = function () { var d = {}; d.promise = new Promise(function (res, rej) { d.resolve = res; d.reject = rej; }); return d; };
+window.__mountR3I = async function (cards, patch) {
+  window.__cards = JSON.parse(JSON.stringify(cards || []));
+  window.__r3i = window.__r3iDefaults();
+  Object.assign(window.__r3i, patch || {});
+  window.__toasts = [];
+  window.__signalFn = null;
+  window.__signalUnsubscribed = false;
+  window.__sharedText = null;
+  window.__shareCount = 0;
+  const host = { toast: function (m, t) { window.__toasts.push([m, t || 'ok']); } };
+  if (window.__r3i.useHostSession) host.session = function () { return window.__r3i.hostSession; };
+  const container = document.getElementById('fixture');
+  Array.from(document.querySelectorAll('dialog')).forEach(function (d) { try { d.close(); } catch (e) {} d.remove(); });
+  if (window.__view) { try { window.__view.destroy(); } catch (e) {} window.__view = null; }
+  container.replaceChildren();
+  function deferLoad(kind) { var d = window.__defer(); d.kind = kind; window.__r3i.pending.push(d); return d.promise; }
+  const mountOpts = {
+    loadCards: function () {
+      window.__r3i.cardsCalls++;
+      var m = window.__r3i.cards;
+      if (m === 'throw') throw new Error('cards_fail');
+      if (m === 'malformed') return { not: 'an array' };
+      if (m === 'defer') return deferLoad('cards').then(function (v) { return v === undefined ? JSON.parse(JSON.stringify(window.__cards)) : v; });
+      if (m === 'value') return JSON.parse(JSON.stringify(window.__r3i.cardsValue || window.__cards));
+      return JSON.parse(JSON.stringify(window.__cards));
+    },
+    host: host, viewer: { userId: 'u1' }, slug: 'fixture', room: JSON.parse(JSON.stringify(window.__room)),
+    pollIntervalMs: 0
+  };
+  if (!window.__r3i.useHostSession) mountOpts.sessionStillValid = function () {
+    window.__r3i.sessionCalls++;
+    var m = window.__r3i.session;
+    if (m === 'throw') throw new Error('session_fail');
+    if (m === 'invalid') return false;
+    return true;
+  };
+  if (window.__r3i.useHostSession) {
+    // host.session 경로도 제어 가능하게 한다(값이 null 이면 로그아웃과 동일).
+  }
+  if (window.__r3i.useAdapter) {
+    mountOpts.adapter = {
+      gatherings: { list: function () {
+        window.__r3i.roomCalls++;
+        var m = window.__r3i.room;
+        if (m === 'throw') return Promise.reject(new Error('list_fail'));
+        if (m === 'malformed') return Promise.resolve({ items: 'nope' });
+        if (m === 'malformed2') return Promise.resolve(null);
+        if (m === 'notfound') return Promise.resolve({ items: [{ slug: 'other-room', id: 'other-room', status: 'active' }] });
+        if (m === 'closed') return Promise.resolve({ items: [Object.assign({}, window.__room, { status: 'closed' })] });
+        if (m === 'membership') return Promise.resolve({ items: [Object.assign({}, window.__room, { membershipLost: true })] });
+        if (m === 'defer') return deferLoad('room').then(function (v) { return v === undefined ? { items: [JSON.parse(JSON.stringify(window.__room))] } : v; });
+        return Promise.resolve({ items: [JSON.parse(JSON.stringify(window.__room))] });
+      } },
+      subscribe: function (fn) { window.__signalFn = fn; return function () { window.__signalFn = null; window.__signalUnsubscribed = true; }; }
+    };
+  } else if (window.__r3i.room !== 'unsupported') {
+    mountOpts.loadRoom = function () {
+      window.__r3i.roomCalls++;
+      var m = window.__r3i.room;
+      if (m === 'throw') return Promise.reject(new Error('room_fail'));
+      if (m === 'null') return null;
+      if (m === 'malformed') return 'not-a-room';
+      if (m === 'closed') return Object.assign({}, window.__room, { status: 'closed' });
+      if (m === 'expired') return Object.assign({}, window.__room, { expiresAt: '2020-01-01T00:00:00Z' });
+      if (m === 'membership') return Object.assign({}, window.__room, { membership: 'removed' });
+      if (m === 'defer') return deferLoad('room').then(function (v) { return v === undefined ? JSON.parse(JSON.stringify(window.__room)) : v; });
+      return JSON.parse(JSON.stringify(window.__room));
+    };
+  }
+  window.__view = TasteCardV3.MenuGuideView.mount(container, mountOpts);
+  for (let i = 0; i < 80; i++) {
+    await new Promise(r => setTimeout(r, 25));
+    var st = window.__view.getState();
+    if (st.loading === false || window.__r3i.pending.length > 0) break;
+  }
+  await new Promise(r => setTimeout(r, 20));
+  return true;
+};
+window.__r3iHash = function (str) { var h = 0; for (var i = 0; i < str.length; i++) { h = ((h << 5) - h + str.charCodeAt(i)) | 0; } return h; };
+window.__guideSig = function () {
+  var g = window.__view.getGuide(); if (!g) return null;
+  var t = TasteCardV3.MenuGuideModel.canonicalJSON(g.view) + '|' + g.shareText;
+  return t.length + ':' + window.__r3iHash(t);
+};
+window.__snap = function () {
+  var s = window.__view.getState();
+  var g = window.__view.getGuide();
+  var errEl = document.querySelector('[data-mg-error]');
+  var laEl = document.querySelector('[data-mg-layer-a]');
+  return { guideNull: g === null || g === undefined, gate: g && g.view && g.view.gate ? g.view.gate.id : null,
+    layer: g && g.view && g.view.gate ? g.view.gate.layer : null,
+    error: s.error, loading: s.loading, destroyed: s.destroyed, epoch: s.refreshEpoch,
+    previewNull: !s.previewSession, dialogs: document.querySelectorAll('dialog').length,
+    domText: document.getElementById('fixture').innerText, domContent: document.getElementById('fixture').textContent, bodyText: document.body.innerText,
+    sections: document.querySelectorAll('[data-mg-section]').length, mustAvoid: document.querySelectorAll('[data-mg-must-item]').length,
+    errorPanel: errEl ? errEl.getAttribute('data-mg-error') : null, layerAPanel: laEl ? laEl.getAttribute('data-mg-layer-a') : null,
+    toasts: window.__toasts.slice(), writes: s.clipboardWrites, shareCalls: s.shareCalls, refetch: s.refetchCount, polls: s.pollCount,
+    guideSig: window.__guideSig() };
+};
+window.__ready = true;
+</script></body></html>"""
+
 
 def fixture_cards_goodmatch():
     return [
@@ -279,6 +410,8 @@ def route_handler(route, request):
         return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=FIXTURE_PAGE)
     if path == "/__mg_qa_app.html":
         return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=QA_APP_PAGE)
+    if path == "/__mg_r3i.html":
+        return route.fulfill(status=200, content_type="text/html; charset=utf-8", body=R3I_FIXTURE_PAGE)
     full = os.path.normpath(os.path.join(ROOT, path.lstrip("/")))
     if not full.startswith(ROOT) or not os.path.isfile(full):
         return route.fulfill(status=404, content_type="text/plain", body="not found")
@@ -1058,6 +1191,450 @@ def run_qa_round3(browser):
     return True
 
 
+def run_r3i_safety(browser):
+    print("\n== R3-I01~03 안전성 보완 (2026-12-27) — 최신 모임 조회 실패·권한 상실 fail-closed · 비동기 경합 차단 · 외부 요약 누출 차단")
+    context = new_context(browser)
+    page = context.new_page()
+    errs = []
+    page.on("pageerror", lambda e: errs.append("pageerror: " + str(e)))
+    page.on("console", lambda m: errs.append("console." + m.type + ": " + m.text) if m.type == "error" else None)
+    page.goto(BASE + "/__mg_r3i.html")
+    page.wait_for_function("window.__mountR3I !== undefined", timeout=10000)
+
+    old_cards = fixture_cards_withdrawal()  # u1 공개 알레르기 새우 · avoids 고수
+
+    def r3i_cards(avoids, likes=None, allergy=None):
+        return [
+            {"userId": "u1", "card": {"nameKo": "가상 A", "likes": likes or ["프렌치"], "avoids": avoids, "drinkPrefs": [], "notes": []}, "allergy": allergy or {"state": "explicit_none"}},
+            {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": [], "notes": []}, "allergy": {"state": "explicit_none"}},
+        ]
+
+    new_cards = r3i_cards(["오이"])
+    new_cards2 = r3i_cards(["보리"])
+
+    def mount(cards, patch=None):
+        page.evaluate("([c, p]) => window.__mountR3I(c, p || {})", [cards, patch or {}])
+
+    def snap():
+        return page.evaluate("() => window.__snap()")
+
+    def clip_write(text):
+        page.evaluate("async (t) => { try { await navigator.clipboard.writeText(t); } catch (e) {} }", text)
+
+    def clip_read():
+        return page.evaluate("async () => { try { return await navigator.clipboard.readText(); } catch (e) { return '__ERR__'; } }")
+
+    def spy_share():
+        page.evaluate("() => { window.__sharedText = null; window.__shareCount = 0; navigator.share = async function (o) { window.__sharedText = o.text; window.__shareCount++; }; }")
+
+    # ================= R3-I01 — 최신 모임 조회 실패·권한 상실 fail-closed =================
+    mount(old_cards)
+    pre1 = snap()
+    page.evaluate("() => window.__r3iSet({ room: 'throw' })")
+    ra = page.evaluate("() => window.__view.refresh()")
+    s = snap()
+    check("R3-I01-a", "[R3-I01] refresh() 중 loadRoom throw → strict fail-closed(guide null · fetch 오류 패널 · 섹션 0 · Must Avoid 0 · DOM 새우 0 · 대화상자 0)",
+          ("새우" in pre1["domText"]) and ra and ra.get("ok") is False and ra.get("reason") == "fetch_failed"
+          and s["guideNull"] and s["error"] == "fetch" and s["errorPanel"] == "fetch" and s["sections"] == 0 and s["mustAvoid"] == 0
+          and "새우" not in s["domText"] and s["dialogs"] == 0 and s["previewNull"] and s["loading"] is False, (ra, s))
+
+    mount(old_cards)
+    page.evaluate("() => window.__r3iSet({ room: 'null' })")
+    rb = page.evaluate("() => window.__view.refresh()")
+    s = snap()
+    check("R3-I01-b", "[R3-I01] loadRoom 이 null(모임 없음/멤버십 상실) → strict fail-closed(auth 패널 · guide null · 섹션 0 · 새우 0)",
+          rb and rb.get("ok") is False and rb.get("reason") == "membership_lost"
+          and s["guideNull"] and s["error"] == "auth" and s["errorPanel"] == "auth" and s["sections"] == 0 and s["mustAvoid"] == 0
+          and "새우" not in s["domText"] and "권한이 없습니다" in s["domText"], (rb, s))
+
+    mount(old_cards, {"useAdapter": True, "room": "notfound"})
+    s = snap()
+    rc1 = page.evaluate("() => window.__view.refresh()")
+    s2 = snap()
+    check("R3-I01-c", "[R3-I01] adapter.gatherings.list 에서 현재 모임 누락(멤버십 상실) — 마운트·refresh 모두 fail-closed · guide null · 새우 0 · 카드/섹션 0",
+          s["guideNull"] and s["error"] == "auth" and "새우" not in s["domText"] and "새우" not in s["bodyText"]
+          and rc1 and rc1.get("ok") is False and rc1.get("reason") == "membership_lost" and s2["guideNull"] and s2["sections"] == 0, (rc1, s, s2))
+
+    mount(old_cards)
+    page.evaluate("() => window.__r3iSet({ room: 'malformed' })")
+    rd1 = page.evaluate("() => window.__view.refresh()")
+    s = snap()
+    mount(old_cards, {"useAdapter": True})
+    page.evaluate("() => window.__r3iSet({ room: 'malformed' })")
+    rd2 = page.evaluate("() => window.__view.refresh()")
+    s2 = snap()
+    page.evaluate("() => window.__r3iSet({ room: 'malformed2' })")
+    rd3 = page.evaluate("() => window.__view.refresh()")
+    s3 = snap()
+    check("R3-I01-d", "[R3-I01] malformed 모임 응답(문자열 · items 비배열 · null) → strict fail-closed(fetch 패널 · guide null · 새우 0) — 세 경로 모두",
+          rd1.get("reason") == "fetch_failed" and rd2.get("reason") == "fetch_failed" and rd3.get("reason") == "fetch_failed"
+          and s["error"] == "fetch" and s2["error"] == "fetch" and s3["error"] == "fetch"
+          and s["guideNull"] and s2["guideNull"] and s3["guideNull"]
+          and "새우" not in (s["domText"] + s2["domText"] + s3["domText"]), (rd1, rd2, rd3, s["error"], s2["error"], s3["error"]))
+
+    mount(old_cards)
+    page.evaluate("() => window.__r3iSet({ room: 'closed' })")
+    re1 = page.evaluate("() => window.__view.refresh()")
+    s = snap()
+    page.evaluate("() => window.__r3iSet({ room: 'expired' })")
+    re2 = page.evaluate("() => window.__view.refresh()")
+    s2 = snap()
+    check("R3-I01-e", "[R3-I01] 모임 종료(status closed) · 만료(expiresAt 과거) → Layer A A2 패널 · 섹션 0 · Must Avoid 0 · 새우 0",
+          re1.get("reason") == "gathering_closed" and s["gate"] == "A2" and s["layer"] == "A" and s["layerAPanel"] == "A2"
+          and s["sections"] == 0 and "새우" not in s["domText"] and "종료된 모임" in s["domText"]
+          and re2.get("reason") == "gathering_closed" and s2["gate"] == "A2" and "새우" not in s2["domText"], (re1, re2, s, s2))
+
+    mount(old_cards)
+    page.evaluate("() => window.__r3iSet({ room: 'membership' })")
+    rf = page.evaluate("() => window.__view.refresh()")
+    s = snap()
+    check("R3-I01-f", "[R3-I01] 모임에 membershipLost/제거 표시 → Layer A A1(권한 없음) 패널 · 새우 0 · 가이드 데이터 0",
+          rf.get("ok") is False and rf.get("reason") == "auth_invalid" and s["gate"] == "A1" and s["layerAPanel"] == "A1"
+          and s["sections"] == 0 and "새우" not in s["domText"] and "권한이 없습니다" in s["domText"], (rf, s))
+
+    mount(old_cards)
+    page.evaluate("() => window.__r3iSet({ session: 'throw' })")
+    rg = page.evaluate("() => window.__view.refresh()")
+    s = snap()
+    check("R3-I01-g", "[R3-I01] sessionStillValid() throw → 세션 무효로 간주(auth fail-closed · guide null · 섹션 0 · 새우 0)",
+          rg.get("reason") == "auth_invalid" and s["error"] == "auth" and s["guideNull"] and s["errorPanel"] == "auth"
+          and s["sections"] == 0 and "새우" not in s["domText"], (rg, s))
+
+    # copy() — 미리보기 대화상자가 열린 상태에서 모임 조회 실패 → 복사·공유·클립보드 0
+    mount(old_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    pre_h = snap()
+    page.evaluate("() => window.__r3iSet({ room: 'throw' })")
+    rh = page.evaluate("""async () => { let res = null, err = null; try { res = await window.__view.copy(); } catch (e) { err = String(e && e.message || e); }
+      return { res: res, err: err }; }""")
+    s = snap()
+    clip = clip_read()
+    sh = page.evaluate("() => ({ n: window.__shareCount, t: window.__sharedText })")
+    check("R3-I01-h", "[R3-I01] 미리보기 중 loadRoom throw → copy() {ok:false, fetch_failed} · 클립보드 무변경(sentinel 유지) · navigator.share 0 · 대화상자 0 · guide null · 새우 0",
+          rh["err"] is None and rh["res"] and rh["res"].get("ok") is False and rh["res"].get("reason") == "fetch_failed"
+          and pre_h["dialogs"] == 1 and clip == "__sentinel__" and s["writes"] == 0 and sh["n"] == 0 and s["dialogs"] == 0
+          and s["previewNull"] and s["guideNull"] and "새우" not in s["domText"] and s["errorPanel"] == "preview-invalidated", (rh, s, clip, sh))
+
+    # share() — 미리보기 중 모임 목록에서 누락 → 공유 시트 0
+    mount(old_cards, {"useAdapter": True})
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    page.evaluate("() => window.__r3iSet({ room: 'notfound' })")
+    ri = page.evaluate("""async () => { let res = null, err = null; try { res = await window.__view.share(); } catch (e) { err = String(e && e.message || e); }
+      return { res: res, err: err }; }""")
+    s = snap()
+    sh = page.evaluate("() => ({ n: window.__shareCount, t: window.__sharedText })")
+    clip = clip_read()
+    check("R3-I01-i", "[R3-I01] 미리보기 중 모임 누락 → share() {ok:false, membership_lost} · navigator.share 0 · 클립보드 무변경 · 대화상자 0 · 새우 0",
+          ri["err"] is None and ri["res"] and ri["res"].get("ok") is False and ri["res"].get("reason") == "membership_lost"
+          and sh["n"] == 0 and sh["t"] is None and clip == "__sentinel__" and s["writes"] == 0 and s["dialogs"] == 0
+          and s["previewNull"] and s["guideNull"] and "새우" not in s["domText"], (ri, s, sh))
+
+    # copy() — 미리보기 중 sessionStillValid throw → auth_invalid
+    mount(old_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    page.evaluate("() => window.__r3iSet({ session: 'throw' })")
+    rj = page.evaluate("""async () => { let res = null, err = null; try { res = await window.__view.copy(); } catch (e) { err = String(e && e.message || e); }
+      return { res: res, err: err }; }""")
+    s = snap()
+    clip = clip_read()
+    check("R3-I01-j", "[R3-I01] 미리보기 중 세션 검증 throw → copy() {ok:false, auth_invalid} · 클립보드 sentinel 유지 · share 0 · 대화상자 0 · guide null",
+          rj["err"] is None and rj["res"].get("ok") is False and rj["res"].get("reason") == "auth_invalid"
+          and clip == "__sentinel__" and s["writes"] == 0 and s["dialogs"] == 0 and s["previewNull"] and s["guideNull"] and "새우" not in s["domText"], (rj, s, clip))
+
+    # ================= R3-I02 — 비동기 응답 경합·지연 응답 차단 =================
+    # (a) 느린 refresh A(구 데이터·새우 공개) 가 나중에 도착해도 최신 refresh B 가 이긴다
+    mount(new_cards)
+    r = page.evaluate("""async ([cardsOld, cardsNew]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const a = window.__view.refresh();
+      await tick(30);
+      const pendingBefore = window.__r3i.pending.length;
+      const midLoading = window.__view.getState().loading;
+      window.__r3iSet({ cards: 'value', cardsValue: cardsNew });
+      const b = window.__view.refresh();
+      const rb = await b;
+      const mid = window.__snap(); const sigB = window.__guideSig();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const ra = await a;
+      await tick(20);
+      return { pendingBefore, midLoading, rb, ra, mid, sigB, after: window.__snap(), sigAfter: window.__guideSig() };
+    }""", [old_cards, new_cards2])
+    check("R3-I02-a", "[R3-I02] 지연 응답 경합 — 느린 refresh A(공개 알레르기 새우)가 최신 refresh B(보리) 뒤에 도착 → A 폐기(stale) · DOM·state 는 B 유지 · 새우 0",
+          r["pendingBefore"] == 1 and r["rb"].get("ok") is True and r["ra"].get("ok") is False and r["ra"].get("reason") == "stale"
+          and "보리" in r["mid"]["domContent"] and "새우" not in r["mid"]["domText"]
+          and r["sigAfter"] == r["sigB"] and r["after"]["epoch"] == r["mid"]["epoch"]
+          and "새우" not in r["after"]["domContent"] and "보리" in r["after"]["domContent"] and r["after"]["mustAvoid"] == 0, (r["rb"], r["ra"], r["sigB"], r["sigAfter"], r["after"]["domContent"][-160:]))
+
+    # (b) 느린 pollOnce A → 최신 refresh B 가 이긴다
+    mount(new_cards)
+    r = page.evaluate("""async ([cardsOld, cardsNew]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const a = window.__view.pollOnce();
+      await tick(30);
+      const pendingBefore = window.__r3i.pending.length;
+      window.__r3iSet({ cards: 'value', cardsValue: cardsNew });
+      const b = window.__view.refresh();
+      const rb = await b;
+      const mid = window.__snap(); const sigB = window.__guideSig();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const ra = await a;
+      await tick(20);
+      return { pendingBefore, rb, ra, mid, sigB, after: window.__snap(), sigAfter: window.__guideSig() };
+    }""", [old_cards, new_cards2])
+    check("R3-I02-b", "[R3-I02] 겹치는 pollOnce·refresh — 느린 pollOnce A(새우)가 최신 refresh B(보리) 뒤에 도착 → A 폐기 · B 유지 · 새우 0",
+          r["pendingBefore"] == 1 and r["rb"].get("ok") is True and r["ra"].get("skipped") is True
+          and r["sigAfter"] == r["sigB"] and "새우" not in r["after"]["domContent"] and "보리" in r["after"]["domContent"] and r["after"]["polls"] >= 1, (r["ra"], r["sigB"], r["sigAfter"]))
+
+    # (c) 느린 pollOnce A 시작 → 로그아웃(세션 무효 refresh) → A 도착 → 폐기 · fail-closed 유지
+    mount(new_cards)
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const a = window.__view.pollOnce();
+      await tick(30);
+      window.__r3iSet({ cards: 'ok', session: 'invalid' });
+      const rr = await window.__view.refresh();
+      const mid = window.__snap();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const ra = await a;
+      await tick(20);
+      return { rr, ra, mid, after: window.__snap() };
+    }""", [old_cards])
+    check("R3-I02-c", "[R3-I02] 느린 pollOnce A 시작 → 로그아웃(세션 무효) → A(새우 공개) 도착 → 폐기 · fail-closed(auth 패널 · guide null) 유지 · 새우 0",
+          r["rr"].get("reason") == "auth_invalid" and r["ra"].get("skipped") is True and r["mid"]["guideNull"] and r["mid"]["error"] == "auth"
+          and r["after"]["guideNull"] and r["after"]["error"] == "auth" and r["after"]["sections"] == 0
+          and "새우" not in r["after"]["domText"] and "새우" not in r["after"]["bodyText"], (r["rr"], r["ra"], r["after"]["error"]))
+
+    # (d) 느린 refresh A 시작 → destroy() → A 도착 → DOM·state 무변경 · 오류 0
+    mount(new_cards)
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const a = window.__view.refresh();
+      await tick(30);
+      const pendingBefore = window.__r3i.pending.length;
+      window.__view.destroy();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const ra = await a;
+      await tick(20);
+      return { pendingBefore, ra, after: window.__snap(), children: document.getElementById('fixture').children.length };
+    }""", [old_cards])
+    check("R3-I02-d", "[R3-I02] destroy() 뒤 지연 응답 도착 → 폐기(stale) · 컨테이너 자식 0 · guide null · previewSession null · 대화상자 0 · 새우 0",
+          r["pendingBefore"] == 1 and r["ra"].get("reason") == "stale" and r["children"] == 0 and r["after"]["destroyed"] is True
+          and r["after"]["guideNull"] and r["after"]["previewNull"] and r["after"]["dialogs"] == 0
+          and "새우" not in r["after"]["bodyText"] and "오이" not in r["after"]["domText"], (r["ra"], r["after"], r["children"]))
+
+    # (e) 느린 revalidateAndRun(copy) 시작 → 로그아웃/새 조회 fail-closed → 응답 도착 → 복사·공유·대화상자·토스트 0
+    mount(new_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const c = window.__view.copy();
+      await tick(30);
+      const pendingBefore = window.__r3i.pending.length;
+      window.__r3iSet({ cards: 'ok', session: 'invalid' });
+      const rr = await window.__view.refresh();
+      const mid = window.__snap();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const rc = await c;
+      await tick(20);
+      return { pendingBefore, rr, mid, rc, after: window.__snap() };
+    }""", [old_cards])
+    clip = clip_read()
+    sh = page.evaluate("() => ({ n: window.__shareCount, t: window.__sharedText })")
+    check("R3-I02-e", "[R3-I02] 느린 재검증(copy) 중 로그아웃 → 응답 후에도 복사 0(stale) · 클립보드 sentinel 유지 · share 0 · 대화상자 0 · 토스트 '요약 복사 완료' 0 · 새우 0",
+          r["pendingBefore"] == 1 and r["rr"].get("reason") == "auth_invalid" and r["rc"].get("ok") is False and r["rc"].get("reason") == "stale"
+          and r["mid"]["dialogs"] == 0 and clip == "__sentinel__" and sh["n"] == 0 and r["after"]["writes"] == 0
+          and r["after"]["dialogs"] == 0 and r["after"]["guideNull"] and r["after"]["error"] == "auth"
+          and not any("요약 복사 완료" in t[0] for t in r["after"]["toasts"]) and "새우" not in r["after"]["domText"], (r["rc"], clip, sh, r["after"]["toasts"]))
+
+    # (f) 느린 revalidateAndRun(share) 시작 → invalidate() → 응답 도착 → 공유·대화상자 0
+    mount(new_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    spy_share()
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const s = window.__view.share();
+      await tick(30);
+      window.__view.invalidate();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const rs = await s;
+      await tick(20);
+      return { rs, after: window.__snap(), children: document.getElementById('fixture').children.length };
+    }""", [old_cards])
+    sh = page.evaluate("() => ({ n: window.__shareCount, t: window.__sharedText })")
+    check("R3-I02-f", "[R3-I02] 느린 재검증(share) 중 invalidate() → 응답 후에도 공유 0(stale) · navigator.share 0 · 대화상자 0 · 컨테이너 0 · 새우 0",
+          r["rs"].get("ok") is False and r["rs"].get("reason") == "stale" and sh["n"] == 0 and sh["t"] is None
+          and r["after"]["dialogs"] == 0 and r["children"] == 0 and r["after"]["guideNull"] and "새우" not in r["after"]["bodyText"], (r["rs"], sh, r["children"]))
+
+    # (g) 권한 철회 subscribe 신호 — epoch 동기 증가 · 즉시 무효화 · 진행 중 느린 refresh 폐기
+    mount(new_cards, {"useAdapter": True})
+    r = page.evaluate("""async ([cardsOld, cardsNew]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      const hasSignal = typeof window.__signalFn === 'function';
+      window.__r3iSet({ cards: 'defer' });
+      const a = window.__view.refresh();
+      await tick(30);
+      const pendingBefore = window.__r3i.pending.length;
+      const epochBefore = window.__view.getState().refreshEpoch;
+      window.__r3iSet({ cards: 'value', cardsValue: cardsNew });
+      window.__signalFn({ type: 'permission:revoked', permissionRevoked: true });
+      const epochSync = window.__view.getState().refreshEpoch;
+      const guideSync = window.__view.getGuide();
+      await tick(140);
+      const mid = window.__snap(); const sigMid = window.__guideSig();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const ra = await a;
+      await tick(20);
+      return { hasSignal, pendingBefore, epochBefore, epochSync, guideSyncNull: !guideSync, mid, sigMid, ra, after: window.__snap(), sigAfter: window.__guideSig() };
+    }""", [old_cards, new_cards2])
+    check("R3-I02-g", "[R3-I02] 권한 철회 subscribe 신호 → epoch 동기 증가 · 즉시 guide 비움 · 진행 중 느린 refresh(새우) 폐기 · 최신 상태(보리) 복원 · 새우 0",
+          r["hasSignal"] and r["pendingBefore"] == 1 and r["epochSync"] > r["epochBefore"] and r["guideSyncNull"]
+          and r["ra"].get("reason") == "stale" and r["sigAfter"] == r["sigMid"]
+          and "보리" in r["after"]["domContent"] and "새우" not in r["after"]["domContent"], (r["epochBefore"], r["epochSync"], r["ra"], r["sigMid"], r["sigAfter"], r["hasSignal"], r["guideSyncNull"]))
+
+    # (h) 느린 copy 중 invalidatePreview(미리보기 무효화) → 응답 도착 → 복사 0
+    mount(new_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const c = window.__view.copy();
+      await tick(30);
+      window.__view.invalidatePreview('직접 무효화 검증');
+      const mid = window.__snap();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const rc = await c;
+      await tick(20);
+      return { mid, rc, after: window.__snap() };
+    }""", [old_cards])
+    clip = clip_read()
+    check("R3-I02-h", "[R3-I02] 느린 copy 중 invalidatePreview → 응답 후에도 복사 0(stale) · 클립보드 sentinel 유지 · 대화상자 0 · guide null · 새우 0",
+          r["rc"].get("ok") is False and r["rc"].get("reason") == "stale" and r["mid"]["dialogs"] == 0 and clip == "__sentinel__"
+          and r["after"]["writes"] == 0 and r["after"]["dialogs"] == 0 and r["after"]["guideNull"] and "새우" not in r["after"]["domText"], (r["rc"], clip, r["after"]["guideNull"]))
+
+    # (i) 느린 copy 중 새 미리보기 세션 openPreview → 이전 세션의 응답 폐기 · 새 미리보기 유지 · 새우 0
+    mount(new_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const c = window.__view.copy();
+      await tick(30);
+      window.__view.openPreview('새 미리보기 세션');
+      const mid = window.__snap();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const rc = await c;
+      await tick(20);
+      const after = window.__snap();
+      const previewText = (document.querySelector('[data-mg-preview-text]') || {}).textContent || '';
+      return { mid, rc, after, previewText: previewText };
+    }""", [old_cards])
+    clip = clip_read()
+    check("R3-I02-i", "[R3-I02] 느린 copy 중 새 미리보기 openPreview → 이전 세션 응답 폐기(복사 0) · 새 미리보기 대화상자 1개 유지 · 미리보기 텍스트 새우 0",
+          r["rc"].get("ok") is False and r["rc"].get("reason") == "stale" and r["mid"]["dialogs"] == 1
+          and r["after"]["dialogs"] == 1 and r["after"]["writes"] == 0 and clip == "__sentinel__"
+          and "새우" not in r["previewText"] and "고수" in r["previewText"] and "새우" not in r["after"]["domText"], (r["rc"], r["previewText"][:80], clip))
+
+    # (j) 미리보기 열린 상태 destroy() → 대화상자 0 · 민감 상태 비움 · 이후 지연 copy 응답 폐기
+    mount(new_cards)
+    page.locator('[data-mg-action="preview"]').click()
+    page.wait_for_timeout(90)
+    clip_write("__sentinel__")
+    spy_share()
+    r = page.evaluate("""async ([cardsOld]) => {
+      const tick = (ms) => new Promise(r => setTimeout(r, ms));
+      window.__r3iSet({ cards: 'defer' });
+      const c = window.__view.copy();
+      await tick(30);
+      const before = window.__snap();
+      window.__view.destroy();
+      const mid = window.__snap();
+      window.__r3i.pending[0].resolve(cardsOld);
+      const rc = await c;
+      await tick(20);
+      return { before, mid, rc, after: window.__snap(), unsub: window.__signalUnsubscribed };
+    }""", [old_cards])
+    clip = clip_read()
+    sh = page.evaluate("() => ({ n: window.__shareCount })")
+    check("R3-I02-j", "[R3-I02] 미리보기 중 destroy() → 대화상자 0 · guide null · previewSession null · 지연 copy 응답도 폐기 · 클립보드·share 0 · 새우 0",
+          r["before"]["dialogs"] == 1 and r["mid"]["dialogs"] == 0 and r["mid"]["guideNull"] and r["mid"]["previewNull"]
+          and r["mid"]["destroyed"] is True and r["rc"].get("ok") is False and r["rc"].get("reason") == "stale"
+          and clip == "__sentinel__" and sh["n"] == 0 and r["after"]["writes"] == 0 and "새우" not in r["after"]["bodyText"], (r["mid"], r["rc"], clip, sh))
+
+    # ================= R3-I03 — 외부 요약 복합 표현·자유서술·범주 라벨 누출 차단 (DOM·클립보드·공유 인자) =================
+    def leak_cards(al_state):
+        return [
+            {"userId": "u1", "card": {"nameKo": "가상 A", "likes": ["프렌치", "새우튀김"], "avoids": ["유제품 없는", "해산물", "새우 알레르기 있어요", "고수"], "drinkPrefs": ["와인"], "notes": ["조용한 자리"]}, "allergy": al_state},
+            {"userId": "u2", "card": {"nameKo": "가상 B", "likes": ["프렌치"], "avoids": ["고수"], "drinkPrefs": [], "notes": []}, "allergy": {"state": "explicit_none"}},
+        ]
+    leak_states = [
+        ("none", {"state": "explicit_none"}),
+        ("private", {"state": "not_disclosed"}),
+        ("disclosed_free", {"state": "disclosed", "items": ["새우 알레르기 있어요"]}),
+    ]
+    snaps03 = {}
+    for nm, st in leak_states:
+        mount(leak_cards(st))
+        page.locator('[data-mg-action="preview"]').click()
+        page.wait_for_timeout(110)
+        snaps03[nm] = page.evaluate("""async () => { const g = window.__view.getGuide(); const d = document.querySelector('[data-mg-preview]');
+          const M = TasteCardV3.MenuGuideModel;
+          window.__sharedText = null; window.__shareCount = 0;
+          navigator.share = async function (o) { window.__sharedText = o.text; window.__shareCount++; };
+          const rc = await window.__view.copy();
+          let clip = ''; try { clip = await navigator.clipboard.readText(); } catch (e) { clip = '__ERR__'; }
+          const r = await window.__view.share();
+          return { html: d ? d.innerHTML : '', text: d ? d.innerText : '', previewText: (document.querySelector('[data-mg-preview-text]') || {}).textContent || '',
+            canonical: g ? M.canonicalJSON(g.share) : null, shareText: g ? g.shareText : null, shared: window.__sharedText, clip: clip, share: g ? g.share : null,
+            viewBlob: g ? JSON.stringify(g.view) : '', r: r, rc: rc, viewText: document.getElementById('fixture').innerText }; }""")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(40)
+    base03 = snaps03["none"]
+    same03 = all(s["html"] == base03["html"] and s["text"] == base03["text"] and s["previewText"] == base03["previewText"]
+                 and s["canonical"] == base03["canonical"] and s["shareText"] == base03["shareText"] and s["shared"] == base03["shared"]
+                 and s["clip"] == base03["clip"] for s in snaps03.values())
+    leaks = ["새우튀김", "유제품", "해산물", "알레르기 있어요"]
+    no_leak = all(all(k not in (s["previewText"] + s["clip"] + str(s["shared"])) for k in leaks) for s in snaps03.values())
+    check("R3-I03-B1", "[R3-I03] 복합 표현(새우튀김)·부정문(유제품 없는)·범주(해산물)·자유서술(새우 알레르기 있어요) — 미리보기 DOM·텍스트·canonicalJSON·클립보드·navigator.share 인자에서 누출 0 · 알레르기 상태 3종 완전 동일",
+          same03 and no_leak and all(s["share"]["avoidLabels"] == ["고수"] for s in snaps03.values())
+          and all(s["share"]["likeLabels"] == ["프렌치"] for s in snaps03.values())
+          and all(s["rc"].get("ok") and s["rc"].get("copied") and s["r"].get("ok") and s["r"].get("shared") for s in snaps03.values()),
+          ([n for n, s in snaps03.items() if s["html"] != base03["html"] or s["clip"] != base03["clip"] or s["shared"] != base03["shared"]], base03["share"], base03["previewText"][:200]))
+    check("R3-I03-B2", "[R3-I03] 일반 취향(고수·프렌치·조용한 자리 선호)은 외부 요약에 유지 · 내부 화면(예약 참고사항·선호)의 회피·선호 표현은 그대로 · shareText = 미리보기 텍스트 일치",
+          ("피해 주실 재료: 고수" in base03["previewText"]) and ("프렌치" in base03["previewText"]) and ("조용한 자리 선호" in base03["previewText"])
+          and ("새우튀김" in base03["viewBlob"]) and ("유제품" in base03["viewBlob"]) and ("해산물" in base03["viewBlob"])
+          and base03["previewText"] == base03["shareText"] and base03["clip"] == base03["shareText"], base03["previewText"][:200])
+
+    if errs:
+        check("R3-I-ERR", "R3-I01~03 테스트 전 구간 pageerror·console.error 0", False, errs[:5])
+    context.close()
+    print("  R3-I UI 오류:", len(errs))
+
+
 def shots(browser):
     print("\n== 스크린샷 저장: " + SHOTS)
     context = new_context(browser, 390, 844)
@@ -1243,6 +1820,7 @@ def main():
         run_qa_round1(browser)
         run_qa_round2(browser)
         run_qa_round3(browser)
+        run_r3i_safety(browser)
         shots(browser)
         shots_round3(browser)
         browser.close()

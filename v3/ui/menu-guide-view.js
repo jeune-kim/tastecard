@@ -53,7 +53,7 @@
     var host = opts.host || {};
     var viewer = opts.viewer || null;
     var state = {
-      destroyed: false, gen: 0, loading: true, error: null,
+      destroyed: false, gen: 0, refreshEpoch: 0, loading: true, error: null,
       lexicon: null, catalog: null, guide: null,
       previewSession: null, dialog: null, conflictsOpen: false, conflictTried: false,
       openSections: { 'must-avoid': true, 'check-needed': true, 'good-match': true },
@@ -65,6 +65,19 @@
     var pollTimer = null, polling = false, unsubscribeSignal = null;
 
     function toast(msg, tone) { if (host && typeof host.toast === 'function') host.toast(msg, tone || 'ok'); }
+
+    /* R3-I02 (2026-12-27) — refreshEpoch: 단조 증가 요청 세대 토큰(저장소 기록 0 · 메모리 정수만).
+       · 모든 상태 전이(refresh · pollOnce · revalidateAndRun · invalidatePreview · failClosed · invalidate · destroy ·
+         권한 철회/세션 무효 신호)는 비동기 대기를 시작하기 전에 동기적으로 +1 한다.
+       · 모든 비동기 콜백(loadCards · loadLatestRoom · sessionStillValid · loadAssets · navigator.share · clipboard)은
+         시작 시 epoch 를 캡처하고, 콜백 진입 시 epoch !== state.refreshEpoch 이면 결과·오류 모두 폐기(DISCARD).
+         폐기된 응답은 state.guide · DOM · previewSession · 대화상자 · 토스트 · 클립보드 · 공유 어느 것도 건드리지 않는다. */
+    function bumpRefreshEpoch() {
+      state.refreshEpoch = (state.refreshEpoch || 0) + 1;
+      state.gen = state.refreshEpoch;
+      return state.refreshEpoch;
+    }
+    function isEpochCurrent(epoch) { return !state.destroyed && epoch === state.refreshEpoch; }
 
     function isLayerA(g) { return !!(g && g.view && g.view.gate && g.view.gate.layer === 'A'); }
 
@@ -84,13 +97,16 @@
 
     function loadCards() {
       state.refetchCount++;
-      if (typeof opts.loadCards === 'function') return Promise.resolve(opts.loadCards());
-      var a = opts.adapter;
-      if (opts.cards && !a) return Promise.resolve(opts.cards);
-      return Promise.resolve(a.demoRoom.cards(opts.slug)).then(function (r) { if (!Array.isArray(r)) throw new Error('cards_view'); return r; });
+      var p;
+      if (typeof opts.loadCards === 'function') p = Promise.resolve().then(function () { return opts.loadCards(); });
+      else if (opts.cards && !opts.adapter) p = Promise.resolve(opts.cards);
+      else p = Promise.resolve().then(function () { return opts.adapter.demoRoom.cards(opts.slug); });
+      // R3-I01: 비배열 응답은 malformed → 호출측에서 fail-closed.
+      return p.then(function (r) { if (!Array.isArray(r)) throw new Error('cards_view'); return r; });
     }
 
     function sessionStillValid() {
+      // R3-I01: sessionStillValid 가 throw 여도 false(세션 무효)로 간주한다.
       if (typeof opts.sessionStillValid === 'function') {
         try { return opts.sessionStillValid() === true; } catch (e) { return false; }
       }
@@ -104,31 +120,74 @@
       return true;
     }
 
-    /* QA Round 3 — P1-3: 옵션의 room 은 마운트 시점 값이다. 재검증·주기 재조회 시점에 최신 모임 상태를 다시 읽는다. */
+    /* QA Round 3 — P1-3 + R3-I01: 옵션의 room 은 마운트 시점 값이다. 재검증·주기 재조회·새로고침 시점에 최신 모임 상태를 다시 읽고,
+       종료(A2)·멤버십 상실(A1)·조회 실패/malformed/목록에서 사라짐 모두 strict fail-closed 로 처리한다. */
     function roomClosed(room) {
       room = room || {};
-      return !!(room.status === 'closed' || room.active === false || room.closed === true);
-    }
-    function optsForGate(roomOverride) {
-      var room = roomOverride || opts.room || {};
-      return {
-        gatheringClosed: roomClosed(room),
-        authInvalid: false, fetchFailed: false
-      };
-    }
-    function loadLatestRoom() {
-      if (typeof opts.loadRoom === 'function') return Promise.resolve(opts.loadRoom());
-      var a = opts.adapter;
-      if (a && a.gatherings && typeof a.gatherings.list === 'function') {
-        return Promise.resolve(a.gatherings.list({ limit: 50 })).then(function (r) {
-          var items = (r && r.items) || [];
-          for (var i = 0; i < items.length; i++) {
-            if (items[i] && (items[i].slug === opts.slug || items[i].id === opts.slug)) return items[i];
-          }
-          return null;
-        });
+      if (room.status === 'closed' || room.active === false || room.closed === true) return true;
+      if (room.expiresAt) {
+        var t = Date.parse(room.expiresAt);
+        if (isFinite(t) && t <= Date.now()) return true; // 서버의 gathering_writable 과 같은 만료 판정
       }
-      return Promise.resolve(null);
+      return false;
+    }
+    function membershipLost(room) {
+      if (!room || typeof room !== 'object') return false;
+      if (room.membershipLost === true || room.isMember === false || room.member === false) return true;
+      var ms = room.membership || room.membershipStatus || room.memberStatus;
+      if (typeof ms === 'string' && /^(removed|left|none|lost|revoked|kicked)$/i.test(ms)) return true;
+      return false;
+    }
+    function gateOptionsForRoom(room) {
+      room = room || {};
+      return { gatheringClosed: roomClosed(room), membershipLost: membershipLost(room), authInvalid: false, fetchFailed: false };
+    }
+    function optsForGate(roomOverride) { return gateOptionsForRoom(roomOverride || opts.room || {}); }
+
+    /* 최신 모임 조회 결과 구조: { supported, ok, room, reason }
+       · supported:false = 조회 수단 없음 → 마운트 시점 opts.room 으로만 게이트 판정(기존 동작).
+       · supported:true && ok:false → reason = room_not_found(멤버십 상실) | room_fetch_failed | room_malformed → 호출측 strict fail-closed. */
+    function loadLatestRoom() {
+      if (typeof opts.loadRoom === 'function') {
+        return Promise.resolve().then(function () { return opts.loadRoom(); }).then(function (room) {
+          if (room === null || room === undefined) return { supported: true, ok: false, reason: 'room_not_found' };
+          if (typeof room !== 'object' || Array.isArray(room)) return { supported: true, ok: false, reason: 'room_malformed' };
+          return { supported: true, ok: true, room: room };
+        }, function () { return { supported: true, ok: false, reason: 'room_fetch_failed' }; });
+      }
+      var a = opts.adapter;
+      if (a && a.gatherings && typeof a.gatherings.list === 'function' && opts.slug) {
+        // 목록이 페이지네이션(nextCursor)되는 경우 최대 10페이지(500모임)까지 이어서 찾는다.
+        var fetchPage = function (cursor, pagesLeft) {
+          var q = cursor ? { limit: 50, cursor: cursor } : { limit: 50 };
+          return Promise.resolve().then(function () { return a.gatherings.list(q); }).then(function (r) {
+            if (!r || typeof r !== 'object' || Array.isArray(r) || !Array.isArray(r.items)) return { supported: true, ok: false, reason: 'room_malformed' };
+            var items = r.items, found = null;
+            for (var i = 0; i < items.length; i++) {
+              var it = items[i];
+              if (it == null) continue;
+              if (typeof it !== 'object') return { supported: true, ok: false, reason: 'room_malformed' };
+              if (it.slug === opts.slug || it.id === opts.slug) { found = it; break; }
+            }
+            if (found) return { supported: true, ok: true, room: found };
+            var next = r.nextCursor;
+            if (typeof next === 'number' && next > 0 && next !== cursor && pagesLeft > 1) return fetchPage(next, pagesLeft - 1);
+            return { supported: true, ok: false, reason: 'room_not_found' };
+          }, function () { return { supported: true, ok: false, reason: 'room_fetch_failed' }; });
+        };
+        return fetchPage(null, 10);
+      }
+      return Promise.resolve({ supported: false, ok: false, reason: 'unsupported' });
+    }
+    function roomResultToGateOptions(res) {
+      if (!res || res.supported === false) return optsForGate();
+      if (res.ok) return gateOptionsForRoom(res.room);
+      if (res.reason === 'room_not_found') return { gatheringClosed: false, membershipLost: true, authInvalid: false, fetchFailed: false };
+      return { gatheringClosed: false, membershipLost: false, authInvalid: false, fetchFailed: true };
+    }
+    function roomResultFailureKind(res) {
+      if (!res || res.supported === false || res.ok) return null;
+      return res.reason === 'room_not_found' ? 'auth' : 'fetch';
     }
 
     function clearNode(n) { if (n && n.parentNode) n.parentNode.removeChild(n); }
@@ -383,8 +442,10 @@
     /* ------------------------------------------------ 미리보기 모달 */
     function openPreview(message, sessionGuide) {
       var g = sessionGuide || state.guide;
-      if (!g) return;
+      if (!g || state.destroyed) return;
       var view = g.view;
+      if (!view || !view.preview) return; // Layer A 등 미리보기 불가 가이드
+      bumpRefreshEpoch(); // R3-I02: 새 미리보기 세션 = 이전 세션에서 시작된 재검증 응답을 폐기
       closeDialog();
       // 새 미리보기 세션 — 이전 서명에 대한 확인을 재사용하지 않는다.
       state.previewSession = { id: Date.now() + ':' + Math.random(), signature: view.preview.signature, dto: g.share, text: g.shareText };
@@ -449,6 +510,8 @@
 
     /* 기존 미리보기 무효화 — 복사·공유 차단·이전 데이터 폐기 */
     function invalidatePreview(reasonText, freshGuide) {
+      // R3-I02: 미리보기 무효화도 상태 전이 — 진행 중인 재검증·조회 응답을 epoch 로 폐기한다.
+      bumpRefreshEpoch();
       state.previewSession = null;
       state.guide = freshGuide || null;
       state.lastAction = reasonText || 'invalidated';
@@ -482,37 +545,47 @@
     }
 
     async function revalidateAndRun(mode) {
+      if (state.destroyed) return { ok: false, reason: 'destroyed' };
       if (!state.previewSession) return { ok: false, reason: 'no_preview' };
       var sig0 = state.previewSession.signature;
-      var gen = ++state.gen;
+      var epoch = bumpRefreshEpoch();
       setDialogBusy(true);
       setDialogMsg('최신 정보를 다시 확인하는 중…');
       var cards;
       try {
         cards = await loadCards();
       } catch (e) {
-        if (gen !== state.gen) return { ok: false, reason: 'stale' };
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
         invalidatePreview('정보를 불러오지 못했습니다 — 다시 시도');
         return { ok: false, reason: 'fetch_failed' };
       }
-      if (gen !== state.gen || state.destroyed) return { ok: false, reason: 'stale' };
+      if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
       if (!sessionStillValid()) {
         invalidatePreview('세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.');
         return { ok: false, reason: 'auth_invalid' };
       }
-      // P1-3: 재검증 시점의 최신 모임 상태(종료 여부)를 게이트에 반영한다. 조회 실패 시 기존 화면을 유지한 채 복사·공유만 차단(fail-closed).
+      // P1-3 + R3-I01: 재검증 시점의 최신 모임 상태를 게이트에 반영한다.
+      //   종료(A2)·멤버십 상실(A1)·조회 실패/malformed(A3) 모두 차단(fail-closed) — 반환값 {ok:false, reason}.
       var latestRoom = null;
       try {
         latestRoom = await loadLatestRoom();
       } catch (eRoom) {
-        if (gen !== state.gen || state.destroyed) return { ok: false, reason: 'stale' };
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
         invalidatePreview('정보를 불러오지 못했습니다 — 다시 시도');
         return { ok: false, reason: 'fetch_failed' };
       }
-      if (gen !== state.gen || state.destroyed) return { ok: false, reason: 'stale' };
+      if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
+      if (latestRoom && latestRoom.supported && !latestRoom.ok) {
+        if (latestRoom.reason === 'room_not_found') {
+          invalidatePreview('세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.');
+          return { ok: false, reason: 'membership_lost' };
+        }
+        invalidatePreview('정보를 불러오지 못했습니다 — 다시 시도');
+        return { ok: false, reason: 'fetch_failed' };
+      }
       var assets = { lexicon: state.lexicon, catalog: state.catalog };
-      var fresh = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, optsForGate(latestRoom || undefined));
-      // P1-2: fresh 가 Layer A(세션 무효·모임 종료·조회 실패·공개 명함 0)면 대화상자를 열지 않고 안전하게 무효화한다.
+      var fresh = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, roomResultToGateOptions(latestRoom));
+      // P1-2: fresh 가 Layer A(세션 무효·모임 종료·멤버십 상실·조회 실패·공개 명함 0)면 대화상자를 열지 않고 안전하게 무효화한다.
       if (isLayerA(fresh)) {
         state.guide = fresh;
         var gateId = fresh.view.gate ? fresh.view.gate.id : 'A';
@@ -527,26 +600,30 @@
         return { ok: false, reason: 'changed' };
       }
       // P1-1: 서명 일치로 복사·공유를 계속하더라도 최신 가이드로 즉시 교체하고 화면을 다시 그린다
-      //   (철회된 알레르기가 Must Avoid·요약 줄·internal.mustAvoid 에 남지 않게). 미리보기 대화상자는 유지한다.
+      //   (철회된 알레르기가 Must Avoid·요약 줄·internal.mustAvoid 에 남기지 않게). 미리보기 대화상자는 유지한다.
       var changed = !state.guide || guideFingerprint(state.guide) !== guideFingerprint(fresh);
       state.guide = fresh;
       if (changed) render({ keepDialog: true });
       setDialogBusy(false);
       setDialogMsg('');
-      return { ok: true, fresh: fresh, text: fresh.shareText };
+      return { ok: true, fresh: fresh, text: fresh.shareText, epoch: epoch };
     }
 
     async function doCopy() {
       state.lastAction = 'copy';
       var r = await revalidateAndRun('copy');
       if (!r.ok) return r;
+      // R3-I02: 재검증 뒤 클립보드에 쓰기 직전에도 epoch 확인 — 그 사이 로그아웃·권한 상실·재조회가 있으면 쓰지 않는다.
+      if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
       try {
         await global.navigator.clipboard.writeText(r.text);
+        if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
         state.clipboardWrites++;
         toast('요약 복사 완료', 'ok');
         setDialogMsg('요약 복사 완료');
         return { ok: true, copied: true };
       } catch (e) {
+        if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
         // 클립보드 권한 실패 → 텍스트 선택 fallback
         var pre = state.dialog && state.dialog.querySelector('[data-mg-preview-text]');
         if (pre && global.getSelection) {
@@ -563,12 +640,15 @@
       state.lastAction = 'share';
       var r = await revalidateAndRun('share');
       if (!r.ok) return r;
+      if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
       if (global.navigator && typeof global.navigator.share === 'function') {
         try {
           state.shareCalls++;
           await global.navigator.share({ text: r.text });
+          if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
           return { ok: true, shared: true };
         } catch (e) {
+          if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
           if (e && e.name === 'AbortError') return { ok: true, aborted: true };
           toast('공유하지 못했습니다. 복사로 다시 시도해 주세요.', 'error');
           return { ok: false, reason: 'share_failed' };
@@ -582,7 +662,7 @@
     /* ------------------------------------------------ 데이터 갱신 · 무효화 */
     function failClosed(kind) {
       // P1-4: 최신 조회 실패·세션 무효 → 기존 민감정보를 계속 표시하지 않는다.
-      state.gen++;
+      bumpRefreshEpoch();
       state.previewSession = null;
       state.guide = null;
       state.loading = false;
@@ -591,37 +671,43 @@
       render();
     }
 
-    /* P1-4: 경량 주기 재조회 — 화면 지문이 달라진 경우에만 다시 그리고, 실패·세션 무효는 fail-closed. */
+    /* P1-4: 경량 주기 재조회 — 화면 지문이 달라진 경우에만 다시 그리고, 실패·세션 무효·모임 상실은 fail-closed. */
     async function pollOnce() {
       if (state.destroyed || polling) return { skipped: true };
       if (doc && doc.hidden) return { skipped: true };
       if (state.loading || state.error || !state.guide || !state.lexicon || !state.catalog) return { skipped: true };
       polling = true;
-      var gen = state.gen;
+      var epoch = bumpRefreshEpoch(); // R3-I02: 폴 시작도 상태 전이 — 이전 in-flight 응답을 폐기한다.
       state.pollCount++;
       try {
         var cards;
         try {
           cards = await loadCards();
         } catch (eFetch) {
-          if (gen !== state.gen || state.destroyed) return { skipped: true };
+          if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
           failClosed('fetch');
           return { changed: true, error: 'fetch' };
         }
-        if (gen !== state.gen || state.destroyed) return { skipped: true };
+        if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
         if (!sessionStillValid()) { failClosed('auth'); return { changed: true, error: 'auth' }; }
         var latestRoom = null;
         try {
           latestRoom = await loadLatestRoom();
         } catch (eRoom) {
-          if (gen !== state.gen || state.destroyed) return { skipped: true };
+          if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
           failClosed('fetch');
           return { changed: true, error: 'fetch' };
         }
-        if (gen !== state.gen || state.destroyed) return { skipped: true };
-        var fresh = M.buildMenuGuide(cards, state.lexicon, state.catalog, optsForGate(latestRoom || undefined));
-        if (gen !== state.gen || state.destroyed) return { skipped: true };
-        if (guideFingerprint(fresh) === guideFingerprint(state.guide)) return { changed: false };
+        if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
+        var roomFail = roomResultFailureKind(latestRoom);
+        if (roomFail) { failClosed(roomFail); return { changed: true, error: roomFail, membership_lost: roomFail === 'auth' }; }
+        var fresh = M.buildMenuGuide(cards, state.lexicon, state.catalog, roomResultToGateOptions(latestRoom));
+        if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
+        if (guideFingerprint(fresh) === guideFingerprint(state.guide)) {
+          // 최신 전이(폴) 기준으로 대화상자 버튼 상태만 정리 — 이전 in-flight 재검증은 이미 폐기됐다.
+          if (state.dialog) setDialogBusy(false);
+          return { changed: false };
+        }
         state.guide = fresh;
         state.previewSession = null;
         state.loading = false; state.error = null;
@@ -634,31 +720,45 @@
     }
 
     async function refresh() {
-      if (state.destroyed) return;
-      var gen = ++state.gen;
+      if (state.destroyed) return { ok: false, reason: 'destroyed' };
+      var epoch = bumpRefreshEpoch();
       state.loading = true; state.error = null; state.previewSession = null; state.guide = null;
       closeDialog();
       render();
       try {
         var assets = await loadAssets(opts);
-        if (gen !== state.gen || state.destroyed) return;
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
         state.lexicon = assets.lexicon; state.catalog = assets.catalog;
         var cards = await loadCards();
-        if (gen !== state.gen || state.destroyed) return;
-        if (!sessionStillValid()) { state.loading = false; state.error = 'auth'; state.guide = null; render(); return; }
-        var guide = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, optsForGate());
-        if (gen !== state.gen || state.destroyed) return;
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
+        if (!sessionStillValid()) { state.loading = false; state.error = 'auth'; state.guide = null; render(); return { ok: false, reason: 'auth_invalid' }; }
+        // R3-I01: 새로고침에서도 최신 모임 상태를 다시 읽는다 — 조회 실패·목록에서 사라짐도 strict fail-closed.
+        var latestRoom = await loadLatestRoom();
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
+        var roomFail = roomResultFailureKind(latestRoom);
+        if (roomFail) {
+          state.loading = false; state.error = roomFail; state.guide = null; closeDialog(); render();
+          return { ok: false, reason: roomFail === 'auth' ? 'membership_lost' : 'fetch_failed' };
+        }
+        var guide = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, roomResultToGateOptions(latestRoom));
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
         state.guide = guide; state.loading = false; state.error = null;
         render();
+        if (isLayerA(guide)) {
+          var gateId = guide.view.gate ? guide.view.gate.id : 'A';
+          return { ok: false, reason: gateId === 'A1' ? 'auth_invalid' : gateId === 'A2' ? 'gathering_closed' : gateId === 'A3' ? 'fetch_failed' : 'no_public_cards', layerA: gateId };
+        }
+        return { ok: true };
       } catch (e) {
-        if (gen !== state.gen || state.destroyed) return;
+        if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
         state.loading = false; state.error = 'fetch'; state.guide = null;
         render();
+        return { ok: false, reason: 'fetch_failed' };
       }
     }
 
     function invalidate() {
-      state.gen++;
+      bumpRefreshEpoch();
       state.previewSession = null;
       state.guide = null;
       state.loading = false;
@@ -674,14 +774,36 @@
     var onFocus = function () { if (!state.destroyed) { state.lastRefreshReason = 'focus'; refresh(); } };
     if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', onVis);
     if (global.addEventListener) { global.addEventListener('pageshow', onPageShow); global.addEventListener('focus', onFocus); }
-    // P1-4: 경량 주기 재조회(탭이 보이는 동안 · 기본 20초) + 앱 구독 신호가 오면 같은 재조회를 실행한다.
+    // R3-I02: 구독 신호 — 권한 철회·세션 무효가 명시된 신호면 즉시 epoch 증가 + 민감 상태 비움(fail-closed) 후 재조회,
+    //   그 밖의 신호는 같은 경량 재조회(pollOnce)를 실행한다(둘 다 epoch 를 동기 증가).
+    function isInvalidationSignal(ev) {
+      if (!ev || typeof ev !== 'object') return false;
+      if (ev.permissionRevoked === true || ev.sessionInvalid === true) return true;
+      if (ev.payload && (ev.payload.permissionRevoked === true || ev.payload.sessionInvalid === true)) return true;
+      var t = String(ev.type || '').toLowerCase();
+      return t === 'permission:revoked' || t === 'permission-revoked' || t === 'auth:invalid' || t === 'auth:logout' || t === 'session:invalid';
+    }
+    function onAdapterSignal(ev) {
+      if (state.destroyed) return;
+      if (isInvalidationSignal(ev)) {
+        bumpRefreshEpoch(); // 동기 증가 — 진행 중인 조회·재검증 응답 전부 폐기
+        state.previewSession = null; state.guide = null; state.loading = false; state.error = 'auth';
+        closeDialog(); render();
+        refresh(); // 최신 상태로 재확인(그래도 권한 없음이면 auth 오류 유지 · 복구되면 복원)
+        return;
+      }
+      pollOnce();
+    }
+    // P1-4: 경량 주기 재조회(탭이 보이는 동안 · 기본 20초)
     if (pollMs > 0 && global.setInterval) pollTimer = global.setInterval(function () { pollOnce(); }, pollMs);
     if (opts.adapter && typeof opts.adapter.subscribe === 'function') {
-      try { unsubscribeSignal = opts.adapter.subscribe(function () { pollOnce(); }); } catch (eSub) { unsubscribeSignal = null; }
+      try { unsubscribeSignal = opts.adapter.subscribe(onAdapterSignal); } catch (eSub) { unsubscribeSignal = null; }
     }
 
     function destroy() {
-      state.destroyed = true; state.gen++; state.previewSession = null; state.guide = null;
+      state.destroyed = true;
+      bumpRefreshEpoch();
+      state.previewSession = null; state.guide = null; state.loading = false; state.error = null;
       closeDialog();
       if (pollTimer && global.clearInterval) { try { global.clearInterval(pollTimer); } catch (eT) { /* ignore */ } pollTimer = null; }
       if (typeof unsubscribeSignal === 'function') { try { unsubscribeSignal(); } catch (eU) { /* ignore */ } unsubscribeSignal = null; }
