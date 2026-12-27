@@ -1624,7 +1624,7 @@
     A.deep(g3.share.avoidLabels, ['고수']);
     A.eq(g3.shareText.indexOf('새우'), -1); A.eq(g3.shareText.indexOf('우유'), -1);
   });
-  C('R3-23-03', '[QA round 3 QA-23] 별칭·그룹·복합 재료명 제외 / 유사 문자열·일반 취향·메뉴명은 과잉 필터링 없음', function (A, M, ctx) {
+  C('R3-23-03', '[QA round 3 QA-23 + R3-I03 개정] 별칭·그룹·복합 재료명 제외 / 복합 표현·키워드 포함 메뉴명도 외부 요약 제외(R3-I03) / 일반 취향·비민감 메뉴명·스타일은 유지', function (A, M, ctx) {
     function avoidLabelsOf(v) { return guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [v] })]).share.avoidLabels; }
     ['쉬림프', 'shrimp', '대하', '갑각류', '조개류(굴, 전복, 홍합을 포함한다)', '알류(가금류만 해당한다)', '계란', '우유', '밀크', '땅콩버터', '새우젓', '두부', '간장'].forEach(function (w) {
       A.deep(avoidLabelsOf(w), [], w + ' 제외');
@@ -1632,8 +1632,10 @@
     ['고수', '내장', '오이', '보리'].forEach(function (w) { A.ok(avoidLabelsOf(w).indexOf(w) >= 0, w + ' 유지'); });
     function likeLabelsOf(v) { return guide(M, ctx, [card('u1', { likes: ['프렌치', v] })]).share.likeLabels; }
     ['새우', '아몬드', '연어', '밀'].forEach(function (w) { A.eq(likeLabelsOf(w).indexOf(w), -1, w + ' 제외'); });
-    // 유사 문자열·메뉴 이름·스타일은 부분 문자열로 과잉 필터링하지 않는다
-    ['새우튀김', '생굴', '연어구이', '땅콩 닭강정', '고등어 구이', '토마토 파스타'].forEach(function (w) { A.ok(likeLabelsOf(w).indexOf(w) >= 0, w + ' 오탐 0'); });
+    // R3-I03 개정: 알레르기 사전 키워드를 포함한 복합 메뉴명(새우튀김·생굴·토마토 파스타 등)은 외부 요약에서 제외한다.
+    ['새우튀김', '생굴', '연어구이', '땅콩 닭강정', '고등어 구이', '토마토 파스타'].forEach(function (w) { A.eq(likeLabelsOf(w).indexOf(w), -1, w + ' R3-I03 제외'); });
+    // 비민감 메뉴명·스타일은 과잉 필터링하지 않는다.
+    ['일식', '이탈리안', '한식', '사시미', '볶음밥', '버섯 리조또'].forEach(function (w) { A.ok(likeLabelsOf(w).indexOf(w) >= 0, w + ' 유지(오탐 0)'); });
   });
   C('R3-23-04', '[QA round 3 QA-23] 공개/비공개/철회/재동의 · 중복 입력 — 외부 요약 완전 동일(차분 추론 0 유지) · 9키 화이트리스트·고정 안내 유지', function (A, M, ctx) {
     function mk(st, al) { return [card('u1', { likes: ['프렌치', '새우'], avoids: ['새우', '고수'], drinkPrefs: ['와인'], allergyState: st, allergies: al || [] }), card('u2', { likes: ['프렌치'], avoids: ['고수'] })]; }
@@ -1724,6 +1726,169 @@
     A.eq(g.view.gate.id, 'B1');
     A.eq(g.internal.candidates.length + g.internal.checkNeededCandidates.length, 0);
     A.ok(M.validateLexicon(ctx.lex, ctx.cat).ok);
+  });
+
+  // ---------- R3-I03: 외부 요약의 복합 표현·자유서술·범주 라벨 누출 차단 (2026-12-27) ----------
+  C('R3-I03-01', '[R3-I03] 복합 표현(알레르기 키워드 포함 메뉴·요리명) — avoids/likes 모두 외부 요약에서 제외 · 내부 화면 유지', function (A, M, ctx) {
+    var words = ['새우튀김', '연어구이', '생굴', '땅콩 닭강정', '고등어 구이', '토마토 파스타', '버터 파스타', '콘 치즈', '꿀 요거트', '전복 버터구이', '두부 샐러드', '치킨 샐러드', '닭곰탕', '삼겹살'];
+    words.forEach(function (w) {
+      var ga = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [w] })]);
+      A.eq(ga.share.avoidLabels.indexOf(w), -1, w + ' avoidLabels 제외');
+      A.eq(ga.shareText.indexOf(w), -1, w + ' shareText 제외');
+      A.ok(ga.internal.shareExcluded.avoidLabels.indexOf(w) >= 0, w + ' shareExcluded 기록');
+      A.ok(ga.internal.betterAvoid.some(function (x) { return x.label === w && x.sources.indexOf('avoid') >= 0; }), w + ' 내부 betterAvoid 유지');
+      A.ok(JSON.stringify(ga.view).indexOf(w) >= 0, w + ' 내부 화면 유지');
+      var gl = guide(M, ctx, [card('u1', { likes: ['프렌치', w] })]);
+      A.eq(gl.share.likeLabels.indexOf(w), -1, w + ' likeLabels 제외');
+      A.eq(gl.shareText.indexOf(w), -1, w + ' shareText(likes) 제외');
+      A.ok(gl.internal.shareExcluded.likeLabels.indexOf(w) >= 0, w + ' like shareExcluded 기록');
+    });
+    // 복합 메뉴명이 내부 선호로 분류되는 경우(사전 메뉴 별칭)에도 외부 요약에는 나가지 않는다
+    A.ok(guide(M, ctx, [card('u1', { likes: ['새우튀김'] })]).internal.people[0].likeTerms.length > 0);
+  });
+  C('R3-I03-02', '[R3-I03] 부정문 잔여 라벨·범주 라벨 — 유제품 없는·해산물·유제품·육류·향신료·갑각류 외부 요약 0 · 내부 유지', function (A, M, ctx) {
+    ['유제품 없는', '해산물', '유제품', '육류', '향신료', '갑각류'].forEach(function (w) {
+      var g = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [w] })]);
+      A.deep(g.share.avoidLabels, [], w + ' avoidLabels 0');
+      ['유제품', '해산물', '육류', '향신료', '갑각류'].forEach(function (k) { A.eq(g.shareText.indexOf(k), -1, w + ' shareText ' + k); });
+      A.ok(g.internal.betterAvoid.length > 0, w + ' 내부 betterAvoid 유지');
+      A.ok(JSON.stringify(g.view).indexOf('피해 주실 재료:') >= 0, w + ' 내부 예약 참고사항 유지');
+    });
+    var gl = guide(M, ctx, [card('u1', { likes: ['프렌치', '유제품 없는'] })]);
+    A.deep(gl.share.avoidLabels, []);
+    A.deep(gl.share.likeLabels, ['프렌치']);
+  });
+  C('R3-I03-03', '[R3-I03] 자유서술·의학 용어 — 새우 알레르기 있어요·땅콩 먹으면 큰일남·견과류 민감 등 외부 요약 0 · 알레르기 칸 자유서술과 상태 무관', function (A, M, ctx) {
+    var phrases = ['새우 알레르기 있어요', '땅콩 먹으면 큰일남', '견과류 민감', '새우볶음밥', '땅콩소스', '계란말이', '밀가루 음식', '해산물 알러지', '갑각류 빼고'];
+    phrases.forEach(function (w) {
+      var ga = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [w] })]);
+      A.deep(ga.share.avoidLabels, [], w + ' avoids 외부 0');
+      A.eq(ga.shareText.indexOf(w), -1, w + ' avoids shareText 0');
+      var gl = guide(M, ctx, [card('u1', { likes: ['프렌치', w] })]);
+      A.deep(gl.share.likeLabels, ['프렌치'], w + ' likes 외부 0');
+      A.eq(gl.shareText.indexOf(w), -1, w + ' likes shareText 0');
+    });
+    var gNone = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: ['고수'], allergyState: 'none' })]);
+    ['새우 알레르기 있어요', '땅콩 먹으면 큰일남', '견과류 민감'].forEach(function (w) {
+      var gOpen = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: ['고수'], allergyState: 'disclosed', allergies: [w] })]);
+      A.eq(M.canonicalJSON(gOpen.share), M.canonicalJSON(gNone.share), w + ' canonical 동일');
+      A.eq(gOpen.shareText, gNone.shareText, w + ' shareText 동일');
+      A.eq(gOpen.shareText.indexOf(w), -1, w + ' 자유서술 원문 0');
+    });
+    ['새우튀김', '유제품', '해산물', '향신료', '새우 알레르기 있어요', '견과류 민감', '생굴', '잣가루'].forEach(function (w) { A.eq(M.isExternalShareUnsafeLabel(w, ctx.lex, ctx.idx), true, w + ' unsafe'); });
+    ['고수', '내장', '오이', '보리', '프렌치', '일식', '한식', '볶음밥', '사시미'].forEach(function (w) { A.eq(M.isExternalShareUnsafeLabel(w, ctx.lex, ctx.idx), false, w + ' safe'); });
+  });
+  C('R3-I03-04', '[R3-I03] 과잉 필터링 0 — 일반 취향·비민감 메뉴명·스타일은 외부 요약에 유지', function (A, M, ctx) {
+    function avoidLabelsOf(v) { return guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [v] })]).share.avoidLabels; }
+    function likeLabelsOf(v) { return guide(M, ctx, [card('u1', { likes: ['프렌치', v] })]).share.likeLabels; }
+    ['고수', '내장', '오이', '보리'].forEach(function (w) { A.ok(avoidLabelsOf(w).indexOf(w) >= 0, w + ' 회피 유지'); });
+    ['일식', '이탈리안', '한식', '스페인', '중식', '사시미', '볶음밥', '채소 볶음', '버섯 리조또', '스테이크', '쌀국수'].forEach(function (w) { A.ok(likeLabelsOf(w).indexOf(w) >= 0, w + ' 선호 유지'); });
+  });
+  C('R3-I03-05', '[R3-I03] 차분 추론 0 — 누출 입력(복합·부정문·범주·자유서술)이 알레르기 공개/비공개/미분류(B1)와 무관하게 외부 요약 완전 동일 · 9키 화이트리스트 유지', function (A, M, ctx) {
+    function mk(st, al) { return [card('u1', { likes: ['프렌치', '새우튀김'], avoids: ['유제품 없는', '해산물', '새우 알레르기 있어요', '고수'], drinkPrefs: ['와인'], allergyState: st, allergies: al || [] }), card('u2', { likes: ['프렌치'], avoids: ['고수'] })]; }
+    var gOpen = guide(M, ctx, mk('disclosed', ['새우']));
+    var gPriv = guide(M, ctx, mk('not_disclosed'));
+    var gNone = guide(M, ctx, mk('none'));
+    var gB1 = guide(M, ctx, mk('disclosed', ['모름']));
+    [gPriv, gNone, gB1].forEach(function (g) { A.eq(M.canonicalJSON(g.share), M.canonicalJSON(gOpen.share)); A.eq(g.shareText, gOpen.shareText); });
+    A.deep(gOpen.share.avoidLabels, ['고수']);
+    A.deep(gOpen.share.likeLabels, ['프렌치']);
+    A.eq(Object.keys(gOpen.share).sort().join(','), 'avoidLabels,diningLabels,drinkLabels,footer,header,likeLabels,menuNames,noAlcohol,notices');
+    ['새우', '유제품', '해산물', '알레르기 있어요'].forEach(function (k) { A.eq(gOpen.shareText.indexOf(k), -1, k); });
+  });
+
+  // ---------- R3-I03 후속(2026-12-27): 공백 변형·폭0 문자·동의어 스윅 · 간접 누출 · 상태 차분 ----------
+  C('R3-I03-06', '[R3-I03 후속] 공백 변형(새 우·땅 콩·유 제 품·해 산 물)과 폭0 문자(ZWSP) — 정규화 후 필터·사전 대조 유지 · 외부 요약 누출 0', function (A, M, ctx) {
+    var spaced = ['새 우', '땅 콩', '유 제 품', '해 산 물', '새 우 튀 김', '고 등 어 구 이', '토 마 토 파 스 타'];
+    spaced.forEach(function (w) {
+      A.eq(M.isExternalShareUnsafeLabel(w, ctx.lex, ctx.idx), true, w + ' unsafe(공백 변형)');
+      var g = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [w] })]);
+      A.deep(g.share.avoidLabels, [], w + ' avoidLabels 0');
+      A.eq(g.shareText.indexOf(w), -1, w + ' shareText 원문 0');
+    });
+    var zw = ['새\u200b우튀김', '유\u200b제품', '해\u200b산물', '땅\u200b콩'];
+    zw.forEach(function (w) {
+      A.eq(M.isExternalShareUnsafeLabel(w, ctx.lex, ctx.idx), true, JSON.stringify(w) + ' unsafe(ZWSP)');
+      var ga = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [w] })]);
+      A.deep(ga.share.avoidLabels, [], JSON.stringify(w) + ' avoidLabels 0');
+      A.eq(ga.shareText.indexOf(w), -1, 'shareText ZWSP 원문 0');
+      var gl = guide(M, ctx, [card('u1', { likes: ['프렌치', w] })]);
+      A.deep(gl.share.likeLabels, ['프렌치'], JSON.stringify(w) + ' likeLabels 0');
+    });
+    // 폭0 문자를 넣은 입력도 정규화 후 사전과 일치한다(분류 우회 불가) · 공백 변형도 재료로 분류된다
+    A.ok(M.seedFromAllergyText('새\u200b우', ctx.lex) !== null, 'ZWSP 알레르기 입력 분류');
+    A.eq(M.normText('새\u200b우').indexOf('\u200b'), -1, 'normText 폭0 문자 제거');
+    A.ok(M.seedFromAllergyText('땅 콩', ctx.lex) !== null, '공백 변형 알레르기 입력 분류');
+  });
+  C('R3-I03-07', '[R3-I03 후속] 사전 동의어·별칭 전수 스윅 — 알레르기 용어 동의어·모호어 동의어·범주·그룹 라벨을 avoids/likes 에 넣어도 외부 요약 누출 0', function (A, M, ctx) {
+    var inputs = {};
+    function add(w) { if (w && typeof w === 'string') inputs[w] = true; }
+    (ctx.lex.terms || []).forEach(function (t) {
+      var isAllergenTerm = !!t.allergen || ((t.kind === 'processed_food' || t.kind === 'derived_food' || t.kind === 'composite') && (t.containsAllergens || []).length > 0);
+      if (!isAllergenTerm) return;
+      add(t.labelKo);
+      (t.synonyms || []).forEach(add);
+    });
+    (ctx.lex.ambiguousTerms || []).forEach(function (a) {
+      (a.synonyms || []).forEach(add);
+      (a.avoidGroups || []).forEach(function (g) { var grp = (ctx.lex.allergenGroups || {})[g] || (ctx.lex.nonStatutoryAllergenGroups || {})[g]; if (grp) add(grp.labelKo); });
+      (a.avoidCategories || []).forEach(function (c) { var cc = (ctx.lex.categories || {})[c]; if (cc) add(cc.labelKo); });
+    });
+    Object.keys(ctx.lex.allergenGroups || {}).forEach(function (g) {
+      var grp = ctx.lex.allergenGroups[g]; add(grp.labelKo);
+      Object.keys(grp.subtypes || {}).forEach(function (s) { if (grp.subtypes[s]) add(grp.subtypes[s].labelKo); });
+      Object.keys(grp.subgroups || {}).forEach(function (s) { if (grp.subgroups[s]) add(grp.subgroups[s].labelKo); });
+    });
+    Object.keys(ctx.lex.nonStatutoryAllergenGroups || {}).forEach(function (g) { add(ctx.lex.nonStatutoryAllergenGroups[g].labelKo); });
+    var words = Object.keys(inputs);
+    A.ok(words.length > 100, '스윅 입력 수 ' + words.length);
+    var leaks = [];
+    words.forEach(function (w) {
+      var ga = guide(M, ctx, [card('u1', { likes: ['프렌치'], avoids: [w] })]);
+      if (ga.share.avoidLabels.length) leaks.push('avoid:' + w + '→' + ga.share.avoidLabels.join(','));
+      var gl = guide(M, ctx, [card('u1', { likes: ['프렌치', w] })]);
+      var extraLikes = gl.share.likeLabels.filter(function (x) { return x !== '프렌치'; });
+      if (extraLikes.length) leaks.push('like:' + w + '→' + extraLikes.join(','));
+    });
+    A.deep(leaks.slice(0, 20), [], '동의어·별칭 스윅 누출 ' + leaks.length + '건');
+    var notUnsafe = words.filter(function (w) { return !M.isExternalShareUnsafeLabel(w, ctx.lex, ctx.idx); });
+    A.deep(notUnsafe.slice(0, 20), [], '사전 동의어 중 필터 미적용 ' + notUnsafe.length + '건');
+  });
+  C('R3-I03-08', '[R3-I03 후속] 간접 누출 0 — 제외 라벨 유무가 share DTO 길이·순서·개수·잘림을 바꾸지 않는다 · shareExcluded 는 외부 DTO 에 없음', function (A, M, ctx) {
+    function cardsWith(extra) {
+      var u1 = card('u1', { likes: ['프렌치'].concat(extra ? ['새우튀김'] : []), avoids: ['고수'].concat(extra ? ['해산물'] : []), drinkPrefs: ['와인'], notes: ['조용한 자리'] });
+      var u2 = card('u2', { likes: ['프렌치'].concat(extra ? ['연어구이'] : []), avoids: ['내장'].concat(extra ? ['유제품 없는'] : []) });
+      var u3 = card('u3', { likes: ['프렌치'].concat(extra ? ['토마토 파스타'] : []), avoids: [].concat(extra ? ['해산물', '땅콩 닭강정'] : []) });
+      return [u1, u2, u3];
+    }
+    var a = guide(M, ctx, cardsWith(false));
+    var b = guide(M, ctx, cardsWith(true));
+    A.ok(b.internal.shareExcluded.avoidLabels.length >= 3 && b.internal.shareExcluded.likeLabels.length >= 3, '제외 라벨 기록');
+    A.eq(M.canonicalJSON(b.share), M.canonicalJSON(a.share), '제외 라벨 추가 후에도 외부 DTO 완전 동일');
+    A.eq(b.shareText, a.shareText, 'shareText 완전 동일');
+    A.deep(b.share.avoidLabels, ['고수', '내장'], '유지 라벨·순서');
+    A.deep(b.share.likeLabels, ['프렌치'], 'like 라벨');
+    A.eq(b.share.avoidLabels.length, a.share.avoidLabels.length, '길이 동일');
+    A.eq(Object.keys(b.share).length, 9, 'DTO 9키 화이트리스트');
+    ['shareExcluded', 'count', 'total', 'excluded'].forEach(function (k) { A.eq(Object.keys(b.share).indexOf(k), -1, k + ' 없음'); });
+    A.eq(/외\s*\d+\s*개|…|\.\.\./.test(b.shareText), false, '잘림 표기 없음');
+    A.eq(/[0-9]/.test(b.shareText), false, '숫자 없음');
+  });
+  C('R3-I03-09', '[R3-I03 후속] 공개·비공개·철회·재동의 차분 — 제외 대상 라벨이 섞인 입력에서도 외부 요약·미리보기 서명 완전 동일 · 0 누출', function (A, M, ctx) {
+    function mk(st, al) { return [card('u1', { likes: ['프렌치', '새우튀김', '연어구이'], avoids: ['유제품 없는', '해산물', '고수', '땅콩 닭강정'], drinkPrefs: ['와인'], notes: ['조용한 자리'], allergyState: st, allergies: al || [] }), card('u2', { likes: ['프렌치'], avoids: ['고수'] })]; }
+    var gOpen = guide(M, ctx, mk('disclosed', ['새우']));
+    var gRevoked = guide(M, ctx, mk('not_disclosed'));
+    var gReconsent = guide(M, ctx, mk('disclosed', ['땅콩']));
+    var gNone = guide(M, ctx, mk('none'));
+    var gB1 = guide(M, ctx, mk('disclosed', ['모름']));
+    [gRevoked, gReconsent, gNone, gB1].forEach(function (g) {
+      A.eq(M.canonicalJSON(g.share), M.canonicalJSON(gOpen.share), 'canonical 동일');
+      A.eq(g.shareText, gOpen.shareText, 'shareText 동일');
+      A.eq(g.view.preview.signature, gOpen.view.preview.signature, 'preview signature 동일');
+    });
+    A.deep(gOpen.share.avoidLabels, ['고수']);
+    A.deep(gOpen.share.likeLabels, ['프렌치']);
+    ['새우', '유제품', '해산물', '연어', '땅콩', '튀김', '파스타'].forEach(function (k) { A.eq(gOpen.shareText.indexOf(k), -1, k + ' 누출 0'); });
   });
 
   global.MenuGuideCases = { cases: LIST };

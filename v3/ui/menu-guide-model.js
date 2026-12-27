@@ -116,7 +116,10 @@
   var APPROVED_CONSTANTS_R2 = [SHARE_MENUS_OMITTED_NOTICE];
 
   /* ---------------------------------------------------------------- 문자열 정규화 */
-  function nfc(s) { s = String(s == null ? '' : s); return typeof s.normalize === 'function' ? s.normalize('NFC') : s; }
+  /* R3-I03 후속(2026-12-27) — 폭 0 문자(ZWSP·ZWNJ·ZWJ·WJ·BOM·soft hyphen)는 눈에 보이지 않아 사전 대조·외부 요약 필터를 우회할 수 있다.
+     ('새\u200b우튀김' 은 화면상 '새우튀김' 과 같아 보인다.) 정규화 전에 제거해 공백 제거(compactKey) 대조가 흔들리지 않게 한다. */
+  function stripInvisible(s) { return String(s == null ? '' : s).replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g, ''); }
+  function nfc(s) { s = stripInvisible(s); return typeof s.normalize === 'function' ? s.normalize('NFC') : s; }
   function toHalfWidth(s) {
     return s.replace(/[\uFF01-\uFF5E]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); }).replace(/\u3000/g, ' ');
   }
@@ -262,6 +265,55 @@
     if (!n) return false;
     var keys = allergenLabelKeys(lex, idx);
     return !!(keys[n] || keys[compactKey(label)]);
+  }
+
+  /* QA round 3 — R3-I03: 외부 요약 라벨 안전 필터 — QA-23(사전 완전 일치)의 잔여 우회 경로를 함께 막는다.
+     · ① 복합 표현: '새우튀김'·'땅콩 닭강정'·'토마토 파스타' 처럼 알레르기 사전 키워드를 포함한 요리·메뉴명
+     · ② 부정문 우회: '유제품 없는' → 부정어를 떼고 남는 범주·재료 라벨
+     · ③ 범주 라벨·자유서술: '해산물'·'유제품'·'육류'·'향신료' 등 모호 입력의 avoidCategories/avoidGroups 라벨 + 의학·알레르기 용어
+     · 판정 근거는 라벨 문자열과 정적 사전(lexicon)뿐이다 — 참석자 알레르기 입력·공개·동의·게이트 상태를 참조하지 않는다(차분 추론 0 유지).
+     · 2글자 이상 키워드는 공백 제거 부분 문자열 포함으로 차단, 1글자 키워드('잣'·'게'·'굴'·'밀')는 단어 경계(공백 토큰·접두·접미)만 차단.
+     · 이 필터는 외부 요약(avoidLabelsShare·likeLabelsShare)에만 적용한다 — 내부 화면(예약 참고사항·Must/Better Avoid)은 그대로. */
+  var MEDICAL_ALLERGY_TERMS = ['알레르기', '알러지', '알레르겐', '아나필락시스', '과민', '민감', '두드러기', '쇼크', '호흡곤란', '부종', '에피펜', 'epipen', 'allergy', 'allergic', 'anaphyla', 'intoleran', '큰일'];
+  /* 알레르기 사전(lexicon)에 없지만 흔히 알레르겐 유래 음식으로 읽히는 보완 키워드 — 외부 요약 필터 전용(분류 로직·내부 화면 미변경). */
+  var SHARE_EXTRA_UNSAFE_TERMS = ['치킨', '닭', '삼겹살', '베이컨', '소시지', '햄', '어묵', '게맛살'];
+  function shareUnsafeKeywords(lex, idx) {
+    if (idx && idx.shareUnsafeKeywords) return idx.shareUnsafeKeywords;
+    var longKeys = {}, shortKeys = {};
+    function add(s) { if (s == null) return; var c = compactKey(s); if (!c) return; if (c.length >= 2) longKeys[c] = true; else shortKeys[c] = true; }
+    Object.keys(allergenLabelKeys(lex, idx)).forEach(add);
+    SHARE_EXTRA_UNSAFE_TERMS.forEach(add);
+    ((lex && lex.ambiguousTerms) || []).forEach(function (a) {
+      (a.synonyms || []).forEach(add);
+      (a.avoidCategories || []).forEach(function (c) { var cc = lex.categories && lex.categories[c]; if (cc && cc.labelKo) add(cc.labelKo); });
+      (a.avoidGroups || []).forEach(function (g) { var lab = groupLabel(idx, g); if (lab) add(lab); });
+    });
+    var out = { long: longKeys, short: shortKeys };
+    if (idx) idx.shareUnsafeKeywords = out;
+    return out;
+  }
+  function hasMedicalAllergyTerm(label) {
+    var n = normText(label);
+    if (!n) return false;
+    for (var i = 0; i < MEDICAL_ALLERGY_TERMS.length; i++) {
+      if (n.indexOf(MEDICAL_ALLERGY_TERMS[i].toLowerCase()) >= 0) return true;
+    }
+    return false;
+  }
+  function isExternalShareUnsafeLabel(label, lex, idx) {
+    var n = normText(label);
+    if (!n) return false;
+    if (isAllergenDictLabel(label, lex, idx)) return true;
+    if (hasMedicalAllergyTerm(n)) return true;
+    var comp = compactKey(label);
+    var ks = shareUnsafeKeywords(lex, idx);
+    for (var k in ks.long) { if (Object.prototype.hasOwnProperty.call(ks.long, k) && comp.indexOf(k) >= 0) return true; }
+    var tokens = n.split(/\s+/);
+    for (var j = 0; j < tokens.length; j++) { if (tokens[j] && Object.prototype.hasOwnProperty.call(ks.short, tokens[j])) return true; }
+    for (var s in ks.short) {
+      if (Object.prototype.hasOwnProperty.call(ks.short, s) && (n.indexOf(s) === 0 || n.slice(-s.length) === s)) return true;
+    }
+    return false;
   }
 
   /* ---------------------------------------------------------------- 알레르기 칸 입력 처리 (§2-3-5) */
@@ -934,6 +986,8 @@
     // ---- Layer A — 최우선 비활성 ----
     if (opts.authInvalid) { internal.layer = 'A'; internal.gateId = 'A1'; internal.reason = 'auth_invalid'; return finalize(internal); }
     if (opts.gatheringClosed) { internal.layer = 'A'; internal.gateId = 'A2'; internal.reason = 'gathering_closed'; return finalize(internal); }
+    // R3-I01: 모임 목록에서 현재 모임이 사라짐/멤버십 상실 → 권한 없음(A1)과 같은 Layer A fail-closed.
+    if (opts.membershipLost) { internal.layer = 'A'; internal.gateId = 'A1'; internal.reason = 'membership_lost'; return finalize(internal); }
     if (opts.fetchFailed) { internal.layer = 'A'; internal.gateId = 'A3'; internal.reason = 'fetch_failed'; return finalize(internal); }
     if (!normalized.length) { internal.layer = 'A'; internal.gateId = 'A4'; internal.reason = 'no_public_cards'; return finalize(internal); }
 
@@ -1298,13 +1352,14 @@
     });
     internal.shareAvoid = Object.keys(shareAvoidMap).map(function (k) { return { label: shareAvoidMap[k].label, count: Object.keys(shareAvoidMap[k].users).length }; });
     internal.shareAvoid.sort(function (a, b) { return b.count - a.count || sortKo(a.label, b.label); });
-    // QA round 3 — QA-23: 외부 요약(ShareDTO) 전용 필터 — 알레르기 사전 일치 재료명은 외부 요약에서 뺀다.
+    // QA round 3 — QA-23 + R3-I03: 외부 요약(ShareDTO) 전용 필터 — 알레르기 사전 일치 재료명(완전 일치)과
+    //   복합 표현·부정문 잔여 라벨·범주 라벨·의학 용어까지 외부 요약에서 뺀다.
     //   · 입력값(avoids·likes 부정문·긍정문)만으로 결정 — 알레르기 입력·공개·동의·게이트 상태와 완전히 무관.
     //   · 내부 화면(예약 참고사항·Must/Better Avoid·개인 명함)의 취향 표현은 그대로 유지한다.
     internal.shareExcluded = { avoidLabels: [], likeLabels: [] };
     internal.reservation.avoidLabelsShare = [];
     internal.shareAvoid.forEach(function (x) {
-      if (isAllergenDictLabel(x.label, lex, idx)) internal.shareExcluded.avoidLabels.push(x.label);
+      if (isExternalShareUnsafeLabel(x.label, lex, idx)) internal.shareExcluded.avoidLabels.push(x.label);
       else internal.reservation.avoidLabelsShare.push(x.label);
     });
     const shareLabelMap = [
@@ -1329,7 +1384,7 @@
     internal.reservation.likeLabels = Object.keys(likeLabelCount).sort(function (a, b) { return likeLabelCount[b] - likeLabelCount[a] || sortKo(a, b); });
     internal.reservation.likeLabelsShare = [];
     internal.reservation.likeLabels.forEach(function (l) {
-      if (isAllergenDictLabel(l, lex, idx)) internal.shareExcluded.likeLabels.push(l);
+      if (isExternalShareUnsafeLabel(l, lex, idx)) internal.shareExcluded.likeLabels.push(l);
       else internal.reservation.likeLabelsShare.push(l);
     });
 
@@ -1921,6 +1976,7 @@
     TASTE_MATCH_HEADING: TASTE_MATCH_HEADING, TASTE_MATCH_DESC: TASTE_MATCH_DESC, TASTE_MATCH_SAFETY_NOTE: TASTE_MATCH_SAFETY_NOTE, TASTE_MATCH_EMPTY: TASTE_MATCH_EMPTY,
     BADGE_UNVERIFIED: BADGE_UNVERIFIED, DRINK_CHECK_NEEDED_NOTE: DRINK_CHECK_NEEDED_NOTE, NOTICE_ALLERGEN_DICT_OMITTED: NOTICE_ALLERGEN_DICT_OMITTED,
     allergenLabelKeys: allergenLabelKeys, isAllergenDictLabel: isAllergenDictLabel,
+    shareUnsafeKeywords: shareUnsafeKeywords, hasMedicalAllergyTerm: hasMedicalAllergyTerm, isExternalShareUnsafeLabel: isExternalShareUnsafeLabel,
     APPROVED_CONSTANTS: APPROVED_CONSTANTS.slice(), APPROVED_CONSTANTS_R1: APPROVED_CONSTANTS_R1.slice(), APPROVED_CONSTANTS_R2: APPROVED_CONSTANTS_R2.slice(),
     DINING_LABELS: DINING_LABELS, DRINK_LABELS: DRINK_LABELS,
     STATUS: STATUS, REASON_TEXT: REASON_TEXT, MAY_REASON_LABEL: MAY_REASON_LABEL,

@@ -1,6 +1,6 @@
 # TasteCard v3 — Menu Guide v2.1 구현 문서 (2026-12-24)
 
-- 브랜치: `feat/menu-guide-v2.1` (기준 `feat/v3.0` `e96d942`) → QA round 1 보완: `fix/menu-guide-qa-round1` (`53b237b` 분기, §6)
+- 브랜치: `feat/menu-guide-v2.1` (기준 `feat/v3.0` `e96d942`) → QA round 1 보완: `fix/menu-guide-qa-round1` (`53b237b` 분기, §6) → QA round 3 보완: `fix/menu-guide-qa-round3` (`e003439f`, §8) → QA round 3 추가 안전성 보완 R3-I01~03: `fix/menu-guide-qa-round3-r3i` (`e003439f` 분기, §9) → R3-I01~03 후속 보완: 같은 `fix/menu-guide-qa-round3-r3i` (`4814ca0` 뒤, §10)
 - 기준 설계: `tastecard-menu-guide-design-v2-2026-12-24.md` + `tastecard-menu-guide-v2.1-errata-2026-12-24.md` (v2.1 우선) + 추가 수용 기준 R01~R08 (PO 승인 `[#43059]`)
 - 비용 ₩0 · 외부 AI 0 · 외부 서비스 0 · 신규 DB/RPC 0 · 참석자 개인정보 외부 전송 0
 - 단일 출처: 기존 RLS 필터 `cards_view` 결과(`adapter.demoRoom.cards(slug)`)만 사용. 새 조회 경로 없음.
@@ -297,3 +297,124 @@ Round 1 의 잔여 위험(알레르기 신규 공개 none→disclosed 시 외부
 - **OS 공유 시트**: `navigator.share` 호출 인자 비교까지만 검증 — 실제 OS 공유 시트 표시는 실기기에서 확인 필요.
 - **QA-23 제외 범위**: 사전에 없는 자유 서술은 원래 외부 요약에 포함되지 않았고(`unclassified`), 모호 카테고리 라벨은 제외하지 않는다. 이는 의도한 범위다.
 - **QA-24**: 카탈로그 28개 메뉴 전부 `recipeVerified:false` 이므로 Taste Match 카드 전체에 `레시피 미검증` 배지가 붙는다(카탈로그 검증 전까지 정상).
+
+## 9. QA round 3 추가 안전성 보완 R3-I01~03 (2026-12-27 · 브랜치 `fix/menu-guide-qa-round3-r3i` · 기준 `e003439f`)
+
+> 짚희 Round 3 독립 재검수 지적 3건 — ① 최신 모임 조회 실패·권한 상실 fail-closed(R3-I01) ② 비동기 응답 경합·권한 철회·로그아웃 후 지연 응답 차단(R3-I02) ③ 외부 요약의 복합 표현·자유서술·범주 라벨 누출 가능성(R3-I03). 가상 데이터 · 로컬 Chromium · 외부 요청 0 · 비용 ₩0.
+
+### 9-1. R3-I01 — 최신 모임 조회 실패·권한 상실 시 strict fail-closed (`v3/ui/menu-guide-view.js` · `v3/ui/menu-guide-model.js`)
+
+| 경로 | 이전 | 보완 후 |
+|---|---|---|
+| `loadLatestRoom()` | 성공 시 room, 실패 시 `null` → `optsForGate(latestRoom \|\| undefined)` 로 마운트 시점 `opts.room` 으로 대체(fail-open) | 구조화 결과 `{supported, ok, room, reason}` 반환. `supported:false`(조회 수단 없음 · `loadRoom` 없음 · `adapter.gatherings.list` 없음) 일 때만 마운트 시점 `opts.room` 사용(**§10-1 로 개정: 데모 모드로 명시한 경우만** — 실인증 모드에서는 fail-closed). `adapter.gatherings.list` 는 `nextCursor` 를 따라 최대 10페이지(500모임)까지 찾는다 |
+| `loadRoom` throw/reject | 재검증만 차단 · `refresh()` 는 미호출 | `ok:false, reason:'room_fetch_failed'` → `refresh()`·`pollOnce()`·`revalidateAndRun()` 모두 strict fail-closed · `copy()`/`share()` 는 `{ok:false, reason:'fetch_failed'}` |
+| `loadRoom` 이 `null`/문자열 등 malformed | `null` → 마운트 시점 room 대체(fail-open) · 문자열 → throw 후 대체 | `null`/`undefined` → `reason:'room_not_found'`(멤버십 상실) · 객체 아님·배열 → `reason:'room_malformed'` → 모두 fail-closed |
+| `adapter.gatherings.list` 에서 현재 모임 누락 | `null` → 마운트 시점 room 대체(fail-open) | `reason:'room_not_found'` → 멤버십 상실로 간주 → Layer A A1 또는 auth 오류 패널 · `guide=null` |
+| `gatherings.list` 응답 malformed(`items` 비배열 · null · 비객체 항목) | `(r && r.items) \|\| []` 로 삼킴 | `reason:'room_malformed'` → fail-closed(fetch) |
+| 모임 종료(`status:'closed'` · `active:false` · `closed:true`) | 해제 전까지 `refresh()`는 마운트 시점 room 사용 | `roomClosed` 에 **`expiresAt` 과거(만료)** 추가(서버 `tastecard_gathering_writable` 과 같은 판정) · `refresh()`·`pollOnce()`·`revalidateAndRun()` 모두 Layer A A2 |
+| 멤버십 상실 플래그(`membershipLost:true` · `isMember:false` · `member:false` · `membership/membershipStatus/memberStatus` = removed/left/none/lost/revoked/kicked) | 없음 | `membershipLost(room)` → `buildMenuGuide` 게이트 옵션 `membershipLost:true` → **Layer A A1**(`reason:'membership_lost'` · 메시지는 A1 과 동일) |
+| `sessionStillValid()` throw | false 처리(기존 유지) | false 로 간주 → auth fail-closed · `copy()`/`share()` `{ok:false, reason:'auth_invalid'}` |
+| `loadCards` 비배열 응답 | `opts.loadCards` 경로 미검증 | 모든 경로에서 `Array.isArray` 검사 → 위반 시 `cards_view` 오류 → fail-closed |
+
+- **fail-closed 공통 결과**: `state.guide=null`(또는 Layer A 가이드) · `state.previewSession=null` · 열린 미리보기 대화상자 닫힘 · 오류 패널(`data-mg-error="fetch"|"auth"|"preview-invalidated"`) 또는 Layer A 패널(`data-mg-layer-a="A1"|"A2"`) · 이전 `Must Avoid`/카드 DOM 잔존 0 · `copy()`/`share()` 는 `{ok:false, ...}` 이고 클립보드·`navigator.share` 를 건드리지 않는다.
+- **`copy()`/`share()` 반환 reason 전체**: `no_preview` · `stale` · `fetch_failed`(카드 조회 실패 · 모임 조회 실패/malformed) · `auth_invalid`(세션 무효 · Layer A A1) · `membership_lost`(모임 목록 누락 · loadRoom null) · `gathering_closed`(A2) · `changed`(서명 불일치 · 공개 명함 0 등) · `share_failed` · `share_unsupported` · `aborted`.
+- `refresh()` 도 이제 결과 객체(`{ok, reason?, layerA?}`)를 반환한다(기존 `undefined` → 테스트·후속 동작에 영향 없음).
+
+### 9-2. R3-I02 — `refreshEpoch` 로 비동기 응답 경합·지연 응답 차단 (`v3/ui/menu-guide-view.js`)
+
+- **`state.refreshEpoch`** 신설(메모리 정수 · 초기 0 · 저장소 기록 0 · `state.gen` 도 같은 값으로 동기화). `bumpRefreshEpoch()` 로만 증가.
+- **동기 +1 하는 상태 전이**: `refresh()` · `pollOnce()`(실제 조회 시작 시) · `revalidateAndRun()` · `invalidatePreview()` · `openPreview()`(새 미리보기 세션) · `failClosed()` · `invalidate()` · `destroy()` · `onAdapterSignal()` 의 권한 철회·세션 무효 신호.
+- **폐기 규칙**: 모든 비동기 단계(`loadAssets` · `loadCards` · `loadLatestRoom` · `sessionStillValid` · `navigator.clipboard.writeText` · `navigator.share`)는 시작 전 `epoch` 를 캡처하고, `isEpochCurrent(epoch)`(= `!destroyed && epoch === state.refreshEpoch`) 가 아니면 결과·오류 모두 **DISCARD** — `state.guide` · DOM · `previewSession` · 대화상자 · 토스트 · 클립보드 · 공유 어느 것도 건드리지 않는다.
+- **권한 철회·세션 무효 신호**: `adapter.subscribe` 콜백이 `{type:'permission:revoked'|'permission-revoked'|'auth:invalid'|'auth:logout'|'session:invalid'}` 또는 `permissionRevoked:true`/`sessionInvalid:true`(최상위·payload) 를 받으면 epoch 동기 증가 → `guide=null`·`previewSession=null`·`error='auth'`·대화상자 닫기·재렌더 를 즉시 수행하고 이어서 `refresh()` 로 최신 상태를 재확인한다. 그 밖의 신호는 기존대로 `pollOnce()`.
+- **정리**: `pollOnce()` 가 변화 없음으로 끝나도 직전 in-flight 재검증의 버튼 비활성(busy)이 남지 않게 대화상자 버튼 상태를 최신 전이(폴) 기준으로 정리한다.
+- **민감 참조 해제**: `destroy()` 가 `destroyed=true`·epoch 증가·`guide=null`·`previewSession=null`·`loading=false`·`error=null`·대화상자 제거·타이머 `clearInterval`·구독 해제·리스너 제거를 한다. 로그아웃·권한 상실은 `failClosed()` 또는 `refresh()`/`pollOnce()`/`revalidateAndRun()` 실패 경로가 `guide`·`previewSession`·대화상자를 비운다.
+- **알려진 한계**: epoch 토큰은 화면 메모리 안에서만 유효 — 서버 RLS·실시간 신호의 실제 도착 시점은 실서버 E2E 검증이 필요하다(§9-6).
+
+### 9-3. R3-I03 — 외부 요약 복합 표현·자유서술·범주 라벨 누출 차단 (`v3/ui/menu-guide-model.js`)
+
+- **재현(수정 전 · `e003439f`)** — `avoidLabelsShare`/`likeLabelsShare` 는 QA-23 완전 일치 필터만 거쳐 아래가 외부 요약(`share.avoidLabels`/`likeLabels`/`shareText` → 미리보기·클립보드·공유 인자)에 그대로 나갔다.
+  - 복합 표현: `새우튀김`·`연어구이`·`생굴`·`땅콩 닭강정`·`고등어 구이`·`토마토 파스타`·`버터 파스타`·`콘 치즈`·`꿀 요거트`·`전복 버터구이`·`두부 샐러드`·`치킨 샐러드`(카탈로그 28개 메뉴 중 알레르기 키워드를 포함한 12개 식당 메뉴명) → avoids·likes 모두 `avoidLabels`/`likeLabels`·`shareText` 에 포함.
+  - 부정문 잔여 라벨: `유제품 없는` → `유제품` 이 `avoidLabels` 에 포함.
+  - 범주 라벨: `해산물`·`유제품`·`육류` → 그대로 포함(QA-23 은 완전 일치 방향으로 적용되지 않았음) · `향신료`·`갑각류` 는 그룹 라벨로 제외됨.
+  - 자유서술: `새우 알레르기 있어요`·`땅콩 먹으면 큰일남`·`견과류 민감`, 및 `새우볶음밥`·`땅콩소스`·`계란말이`·`밀가루 음식`·`해산물 알러지` → 미분류(`unclassified`)로 외부 요약에 새지 않았음(수정 전에도 누출 0). 알레르기 칸 자유서술도 외부 요약 무관.
+  - 정확한 before/after JSON 증적: `/workspace/working/tastecard-r3i-beforeafter-i03-2026-12-27.json`.
+- **보완** — `isExternalShareUnsafeLabel(label, lex, idx)` 신설(외부 요약 전용 · `avoidLabelsShare`/`likeLabelsShare` 필터에만 사용). 다음 중 하나면 외부 요약에서 제외하고 `internal.shareExcluded` 에 기록한다.
+  1. QA-23: 알레르기 사전 라벨 완전 일치(`isAllergenDictLabel`) — 기존 유지.
+  2. **복합 표현**: 알레르기 사전 키워드(그룹·subtype·subgroup 라벨, `allergen` 매핑 term, `containsAllergens` 보유 가공·파생·복합 term 의 `labelKo`+동의어)를 공백 제거 기준 **부분 문자열로 포함**하면 차단. 2글자 이상 키워드만 부분 매칭하고, 1글자 키워드(`잣`·`게`·`굴`·`밀`·`콩`·`깨`·`닭`·`햄`)는 공백 토큰·접두·접미 경계만 차단(과잉 필터 방지).
+  3. **부정문 잔여·범주 라벨**: `ambiguousTerms` 동의어(`해산물`·`유제품`·`육류`/`고기`·`향신료`·`shellfish`·`nuts`·`콩`·`깨` 등)와 그 `avoidCategories` 라벨(`해산물`·`유제품`·`육류`)·`avoidGroups` 라벨을 차단.
+  4. **의학·알레르기 용어**: `알레르기`·`알러지`·`알레르겐`·`아나필락시스`·`과민`·`민감`·`두드러기`·`쇼크`·`호흡곤란`·`부종`·`에피펜`/`epipen`·`allergy`·`allergic`·`anaphyla`·`intoleran`·`큰일` 포함 시 차단(자유서술 방어).
+  5. **사전 보완 키워드**(외부 요약 전용 · 분류 로직 미변경): `치킨`·`닭`·`삼겹살`·`베이컨`·`소시지`·`햄`·`어묵`·`게맛살`.
+- **차분 추론 0 유지**: 판정은 라벨 문자열과 정적 사전(lexicon)만으로 한다 — 참석자 알레르기 입력·공개·동의·철회·게이트(B1) 상태를 참조하지 않는다. `R3-23-04`, `Q2-01~10`, `R3-I03-05`, `R3-I03-B1` 로 확인(공개/비공개/없음/미분류 B1 외부 요약 canonicalJSON·shareText 완전 동일).
+- **내부 화면 유지**: `예약 참고사항`(`피해 주실 재료`) · `Must Avoid` · `Better Avoid` · 개인 선호는 필터 이전 값을 그대로 표시한다 — 내부 `view` 는 바뀌지 않았고 `shareExcluded` 에만 기록된다.
+- **의도된 제외·트레이드오프(외부 요약)** — 알레르기 키워드를 하나라도 품은 메뉴·요리명은 외부 요약에서 빠진다. 예: `토마토 파스타`(토마토·파스타=밀가루 면) · `버터 파스타` · `콘 치즈` · `꿀 요거트` · `두부 샐러드` · `연어구이` · `고등어 구이` · `전복 버터구이` · `땅콩 닭강정` · `새우튀김` · `생굴` · `치킨 샐러드` · `닭곰탕` · `삼겹살`. 스타일(`프렌치`·`일식`·`이탈리안`·`한식`·`스페인`·`중식`)과 비민감 메뉴명(`사시미`·`볶음밥`·`채소 볶음`·`버섯 리조또`·`스테이크`·`쌀국수`)·일반 회피(`고수`·`내장`·`오이`·`보리`)는 유지된다. `봉골레`·`사시미`·`튀김`·`부침개` 처럼 사전 키워드를 포함하지 않는 메뉴명은 여전히 외부 요약에 나갈 수 있다(의도한 범위 · 추가 확대는 정책 지시 시).
+- **문서 정정**: §8-8 의 "모호 카테고리 라벨은 제외하지 않는다" 는 R3-I03 으로 대체되었다(`해산물`·`유제품`·`육류` 는 이제 외부 요약에서 제외).
+
+### 9-4. R3-I03 로 기대값이 바뀐 기존 테스트 (ID 유지 · 조건 완화·삭제·skip 0)
+
+| 테스트 ID | 이전 기대 | 신규 기대 | 사유 |
+|---|---|---|---|
+| `R3-23-03` | `likeLabels` 에 `새우튀김`·`생굴`·`연어구이`·`땅콩 닭강정`·`고등어 구이`·`토마토 파스타` 포함(오탐 0) | 같은 6개는 R3-I03 으로 제외 · 비민감 메뉴명·스타일(`일식`·`이탈리안`·`한식`·`사시미`·`볶음밥`·`버섯 리조또`)만 유지 | R3-I03 복합 표현 누출 차단 |
+
+### 9-5. R3-I01~03 추가 테스트 (총 27 checks)
+
+- 순수(`tests/v3/menu_guide_v21_cases.js`): `R3-I03-01~05` = **5** (복합 표현·부정문/범주 라벨·자유서술/의학 용어·과잉 필터링 0·차분 추론 0).
+- 브라우저(`tests/v3/menu_guide_v21_browser.py` · 전용 픽스처 `/__mg_r3i.html`): `R3-I01-a~j` = **10**, `R3-I02-a~j` = **10**, `R3-I03-B1~B2` = **2** → **22**.
+  - R3-I01: loadRoom throw · loadRoom null · 목록 누락 · malformed 3종 · 종료/만료(A2) · membershipLost(A1) · sessionStillValid throw · 미리보기 중 copy(loadRoom throw) · share(목록 누락) · copy(세션 throw).
+  - R3-I02: 느린 refresh A→최신 refresh B · 느린 pollOnce→최신 refresh B · 느린 pollOnce→로그아웃 · destroy 뒤 지연 응답 · 느린 copy→로그아웃 · 느린 share→invalidate · 권한 철회 subscribe 신호 · 느린 copy→invalidatePreview · 느린 copy→새 openPreview · 미리보기 중 destroy.
+  - R3-I03: 미리보기 DOM·텍스트·canonicalJSON·클립보드·navigator.share 인자 완전 동일(상태 3종) · 일반 취향/내부 화면 유지.
+- Menu Guide 총 **264 → 291 checks** (전부 PASS) · v3 회귀 351/351 (adapter 58 · host_bridge 25 · storage_otp 23 · realtime_adapter 11 · Stage 4B.3 234) PASS.
+
+### 9-6. 잔여 위험·미검증 (R3-I01~03 시점)
+
+- **실서버 E2E 미검증**: 본 보완은 fixture 주입(`loadCards`·`loadRoom`·`sessionStillValid`·`subscribe`) 수준 검증이다. 실제 Supabase RLS 로 cards_view 가 비거나, 멤버 탈퇴 후 `tastecard_v3_list_gatherings` 목록에서 사라지는 흐름, 서버 세션 만료·로그아웃 신호와 화면 연결은 실서버 E2E 가 필요하다(Stage 5.5 미결 유지).
+- **권한 변경 push 부재**: 실서버 Realtime 은 `follow_requests` 전용 — 권한 철회·강퇴 신호를 서버가 push 하지 않으므로 실제 보호는 20초 폴링·focus 재조회·복사/공유 직전 재검증(now epoch 로 경합 차단)에 의존한다.
+- **페이지네이션 상한**: 모임 목록은 최대 10페이지(500모임)까지만 탐색 — 그 이상 보유한 사용자는 현재 모임을 못 찾을 수 있어 fail-closed(보수적)된다.
+- **1글자 키워드 경계 매칭**: `게`·`굴`·`밀`·`잣` 등은 접두·접미·공백 토큰 경계만 차단하므로 단어 중간에 들어간 변형(예: `생선굴국` 아님 — `생굴`은 접미로 차단)은 부분 매칭되지 않는다. 2글자 이상 키워드(새우·땅콩·계란·우유·토마토·연어·고등어 등)는 부분 문자열로 차단한다.
+- **과잉 필터링 트레이드오프**: 외부 요약에서 알레르기 키워드 포함 메뉴명이 빠지면서 외부 요약의 선호·회피 목록이 줄어든다(안전·개인정보 우선 의도). 사전에 없는 일반 단어(`봉골레`·`사시미`·`튀김`·`부침개` 등)는 차단하지 않는다.
+- **OS 공유 시트·실기기**: `navigator.share` 호출 인자까지 검증 — 실제 OS 공유 시트 표시·클립보드 실기기는 실기기 검수 필요.
+
+## 10. R3-I01~03 후속 보완 (2026-12-27 2차 · 브랜치 `fix/menu-guide-qa-round3-r3i` · 기준 `4814ca0`)
+
+> 짚희 1차 재검수 후속 지적 3건 — ① 실인증/데모 어댑터 구분 · roomId 정합성 · 페이지네이션(R3-I01) ② 경합 6경계(연속 신호·지연 오류/성공·mid-flight 철회·화면 전환·신호 누락/재접속·DOM/대화상자 정리)(R3-I02) ③ 공백/폭0 문자·동의어·과잉 필터·간접 누출·상태 차분(R3-I03). 가상 데이터 · 로컬 Chromium · 외부 요청 0 · 비용 ₩0.
+
+### 10-1. R3-I01 후속 — 실인증 모드 기본 · demo 모드 명시 분리 · roomId 정합성 (`v3/ui/menu-guide-view.js` · `v3/ui/room-view.js` · `v3/mock/memory-adapter.js`)
+
+- **어댑터 모드 구분**: 기본은 **strict 실인증 모드**. 검수용 목업/데모로 인정하는 것은 불리언 `true` 로 정확히 표시된 경우뿐 — `opts.demoMode === true` 또는 `opts.adapter.isMock === true`. 문자열 `'true'` · 숫자 `1` · `adapter.mode='mock'` · `adapter.isMock:'true'` 는 인정하지 않는다(형식 오류 플래그로 폴백이 열리지 않게).
+- **실인증 모드에서 조회 수단 없음**: `loadRoom` 과 `adapter.gatherings.list` 가 모두 없으면 `loadLatestRoom()` 이 `{supported:false, ok:false, reason:'room_check_unavailable'}` → `refresh()` `{ok:false, reason:'auth_invalid'}` · `pollOnce()` `failClosed('auth')` · `revalidateAndRun()` `{ok:false, reason:'auth_invalid'}` → `error='auth'` · `guide=null` · `previewSession=null` · 대화상자 닫힘 · copy/share 차단(`no_preview`).
+- **데모 폴백은 데모 모드 전용**: `supported:false, reason:'unsupported_demo_fallback'` 일 때만 `opts.room`(마운트 시점 room)으로 게이트를 판정한다.
+- **roomId 정합성 검증(`roomIdentityMismatch`)**: `loadRoom(roomId)` · `gatherings.list` 가 반환한 모임이 요청한 `opts.slug`/`opts.roomId`/`opts.room.id`/`opts.room.slug` 와 대조한다. ① id·slug 가 하나도 없는 모임 DTO → 거부 ② 요청이 아는 id·slug 와 반환값이 서로 다르면 거부 ③ 반환된 id 또는 slug 가 요청 식별자와 하나도 겹치지 않으면 거부 ④ 대조할 요청 식별자가 없으면 거부 → 모두 `room_malformed` → `fetch` 오류로 fail-closed. `loadRoom` 은 이제 식별자(`opts.slug` 우선)를 인자로 넘겨 호출한다.
+- **페이지네이션**: `nextCursor` 를 따라 최대 10페이지(500모임) — 2페이지째·10페이지째 발견은 정상 가이드, 11페이지째(상한 초과)는 `room_not_found` → auth fail-closed(fetch 호출 정확히 10회에서 중단).
+- **호출부 정리**: `v3/ui/room-view.js` 는 검수용 메모리 어댑터일 때만 `demoMode: true` 를 명시(`a.isMock === true` 또는 `host.flags.cardColorSource === 'mock-local-cache'`), 실서버 어댑터는 기본값(strict 실인증 모드). `v3/mock/memory-adapter.js` 의 어댑터 객체에 `isMock: true` 를 추가했다.
+
+### 10-2. R3-I02 후속 — 경합 6경계 (`v3/ui/menu-guide-view.js`)
+
+1. **연속 권한 신호**(철회 → 복구 → 철회, fetch 겹침): 매 신호가 epoch 를 동기 +1 · 마지막 신호만 유효 · 앞선 지연 응답 전부 폐기. 일반 신호가 왔을 때 보호 데이터가 비어 있거나 오류 상태(직전 철회로 fail-closed)면 `pollOnce()` 대신 `refresh()` 로 전체 재조회(복구·재차단 확인).
+2. **지연 응답 도착 순서**: ① 늦은 성공이 최신 실패 뒤 도착 → `stale` 폐기, 최신 실패(auth fail-closed) 유지 ② 늦은 실패가 최신 성공 뒤 도착 → `stale` 폐기, 최신 성공 유지(오류가 성공을 덮지 않는다) ③ 느린 pollOnce/refresh 들이 뒤섞여 도착해도 epoch 불일치분은 result·error 모두 폐기.
+3. **copy()/share() 재검증 중 로그아웃·권한 철회**: 재검증 중 권한 철회 신호(`permission:revoked`)·로그아웃 신호(`auth:logout`, `host.session()` userId null)가 오면 즉시 epoch 증가·대화상자 닫힘·`previewSession=null`·`guide=null` → 늦은 응답은 `stale` · 클립보드 쓰기 0 · `navigator.share` 호출 0 · 완료 토스트 0.
+4. **destroy() · 화면 전환(탭/view 언마운트)**: `destroy()` 가 epoch 증가·타이머·구독·리스너(`visibilitychange`·`pageshow`·`focus`·`online`) 해제·대화상자 제거·컨테이너 비움. `room-view.js` 는 탭 전환 때 `activeGuide.destroy()` 를 호출한다. destroy 뒤 새 뷰를 마운트해도 이전 뷰의 지연 응답은 새 뷰 DOM·state 를 건드리지 못한다.
+5. **구독 신호 누락 + 재접속**: `window` `online` 이벤트에서 `refresh()` 로 최신 상태를 재검증(철회면 fail-closed, 복구면 정상 복원). 신호 없이 수동 `refresh()` 도 동일하게 fail-closed. 폴링(`pollOnce`)은 기존대로 경량 재조회.
+6. **보호 데이터 완전 정리**: 철회 신호·로그아웃 신호·destroy 후 `[data-mg-section]`·`[data-mg-must-item]`·미리보기 `<dialog>`·`state.guide`·`previewSession`·`dialog` 모두 0 및 body 텍스트에 알레르기 라벨·회피 라벨 잔존 0.
+- **한계 고지(코드 주석·문서 명시)**: ① 클립보드 쓰기(`navigator.clipboard.writeText`)·OS 공유 시트(`navigator.share`)는 **OS 에 넘긴 순간 되돌릴 수 없다** — 호출 전까지의 epoch 검사로 늦은 재검증·로그아웃을 막을 뿐, 이미 전달된 사본은 회수 불가(미리보기 고지와 같은 원칙). ② **20초 폴링은 즉시 권한 철회 보장이 아니다** — 현재 실서버 어댑터는 권한 철회 push 를 보내지 않는다. ③ 실서버 철회 신호·다기기 E2E 는 **D9 보류**(자동화 테스트 계획만 준비).
+
+### 10-3. R3-I03 후속 — 정규화 보강·동의어 스윕·과잉 필터·간접 누출·상태 차분 (`v3/ui/menu-guide-model.js`)
+
+- **정규화 보강**: `stripInvisible()` 을 정규화(`nfc`) 앞에 추가해 폭0 문자(ZWSP·ZWNJ·ZWJ·WJ·BOM·soft hyphen)를 제거한다 — `새\u200b우튀김` 처럼 눈에 보이지 않는 문자가 필터 부분 문자열 대조를 우회하지 못한다. 공백 변형(`새 우`·`땅 콩`·`유 제 품`·`해 산 물`)은 `compactKey` 공백 제거 대조로 차단되고, 입력 단계에서도 재료·범주로 분류된다(공백으로 쪼갠 메뉴명 일부는 미분류 → 외부 라벨에 실리지 않음).
+- **전수 스윕**: 알레르기 용어 동의어·모호어 동의어·범주·그룹/subtype/subgroup 라벨 322개를 avoids/likes 에 넣어 외부 요약 누출 0 · 필터 미적용 0. 카탈로그 메뉴 28종 × avoids/likes 누출 0. 범주 표현 18개 · 자유서술 16개 · 공백 9개 · 폭0 문자 6개 모두 누출 0.
+- **과잉 필터링(정확한 목록)**: 카탈로그 메뉴 28종 중 **14종 제외**(연어구이·치킨 샐러드·땅콩 닭강정·새우튀김·두부 샐러드·버터 파스타·고등어 구이·생굴·전복 버터구이·콘 치즈·꿀 요거트·닭곰탕·삼겹살·토마토 파스타) / 14종 유지(프렌치 코스·사시미·봉골레·스테이크·쌀국수·튀김·면 요리·셰프 특선·부침개·버섯 리조또·채소 볶음·젤리 디저트·구운 채소·볶음밥). 스타일 6·음료 11 제외 0. 일반 취향 어휘 35개 중 15개 제외(토마토·우유·계란·치킨·삼겹살·햄·소시지·베이컨·어묵·게맛살·해산물·유제품·육류·고기·향신료 — 모두 알레르기 사전 키워드·범주 라벨과 겹치는 일반 회피/선호). 알레르기와 무관한 사전 term 중에는 `호밀` 1건이 1글자 키워드 `밀` 접미 경계로 차단됨(글루텐 곡물 — 수용 가능한 보수적 오탐). 트레이드오프: 외부 요약의 선호·회피 목록이 짧아지는 대신 개인정보·안전 우선.
+- **간접 누출(필터 순서·개수·순서·잘림) 0**: 외부 DTO 는 9키 화이트리스트(`header, notices, avoidLabels, likeLabels, menuNames, diningLabels, drinkLabels, noAlcohol, footer`) · `shareExcluded`·개수·잘림 표기 없음 · 제외 라벨 5종을 더해도 DTO·shareText·미리보기 텍스트가 A 와 완전 동일(길이 delta 0 · 순서 유지). `shareText` 에 숫자·`…`·`외 N개` 0.
+- **상태 차분**: 공개/비공개/철회/재동의(다른 알레르기)/미입력/B1 6상태에서 외부 DTO·shareText·미리보기 서명 완전 동일 · 그룹 규모 1·3·8인에서도 상태 간 동일.
+- **명시적 한계**: "시험한 반례로 0 누출" 은 **가능한 모든 PII 노출 경로가 제거되었다는 뜻이 아니다**. 사전 키워드를 포함하지 않는 메뉴명(`봉골레`·`사시미`·`튀김`·`부침개`)·새 카탈로그 메뉴·새 언어/표기·향후 입력 경로 변화는 새 검토가 필요하다.
+
+### 10-4. 후속 추가 테스트 (총 23 checks)
+
+- 순수(`tests/v3/menu_guide_v21_cases.js`): `R3-I03-06~09` = **4** (공백·폭0 문자 정규화 · 동의어 전수 스윕 · 간접 누출 · 상태 차분).
+- 브라우저(`tests/v3/menu_guide_v21_browser.py` · `/__mg_r3i.html`): `R3-I01-k~q` = **7** · `R3-I02-k~s` = **9** · `R3-I03-B3~B5` = **3** → **19**.
+- Menu Guide 총 **291 → 314 checks** (전부 PASS) · v3 회귀 351/351 (adapter 58 · host_bridge 25 · storage_otp 23 · realtime_adapter 11 · Stage 4B.3 234) PASS · Node adapter 58/58 pass.
+- 후속 기대값 개정·조건 완화·삭제·skip **0** (기존 케이스는 레거시 가상 픽스처에 `demoMode:true` 명시만 추가).
+
+### 10-5. 잔여 위험·미검증 (후속 시점)
+
+- 실서버 RLS·실인증 E2E · 권한 철회 실시간 push · 다기기 E2E · 실기기 OS 공유 시트 — 기존 §9-6 그대로 **D9 보류**.
+- `online` 이벤트는 브라우저·네트워크 환경에 따라 누락될 수 있다 — 폴링·focus·visibilitychange·수동 재시도가 함께 작동한다.
+- `host.session()` 이 없는 호출 환경에서는 `sessionStillValid()` 가 true 로 남는다 — 실인증 모드에서는 최신 모임 조회(`loadRoom`/`gatherings.list`)가 반드시 있어야 하므로 조회 수단이 없으면 fail-closed 된다.
+- `isMock` 은 메모리 어댑터에서만 `true` 로 명시된다 — 새 목업 어댑터를 추가하면 같은 표시(또는 `opts.demoMode:true`)가 필요하다.
