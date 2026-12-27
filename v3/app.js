@@ -131,6 +131,97 @@
       currentRoute: function () { return { name: state.mode, params: state.params }; }
     };
 
+    /* ---------- Stage 5.5 보안 보완 — 로그아웃·세션 만료 시 보호 데이터 잔존 차단 (2026-12-27) ----------
+       · 서버 모드(__TASTECARD_V3_SERVER__ 주입)에서만 동작합니다. 가상 데이터 목업 모드는 종전 그대로.
+       · SIGNED_OUT(이 탭 · 다른 탭 · 전체 로그아웃) · pageshow(BFCache 복원 포함) · visibilitychange ·
+         online 시점에 세션을 다시 확인해, 세션이 없으면 열린 화면을 destroy 하고 #root 보호 DOM 을
+         전부 지운 뒤 로그아웃 안내만 남깁니다. 지연 응답은 destroy 의 epoch/dead 가 막습니다. */
+    var serverMode = !!serverFactory;
+    var authUnsubscribe = null;
+    var loggedOutReason = null;
+
+    function sessionValid() {
+      if (!serverMode) return true;
+      try {
+        var s = host.session();
+        return !!(s && s.userId);
+      } catch (e) { return false; }
+    }
+
+    function clearProtectedState() {
+      // 1) 이전 세대 async 결과 무효화 — 늦게 온 응답이 DOM 을 되살리지 못하게 한다.
+      state.generation++;
+      // 2) 구독 해지 · 열린 화면 destroy
+      if (unsubscribe) { try { unsubscribe(); } catch (eU) { /* ignore */ } unsubscribe = null; }
+      if (mounted && typeof mounted.destroy === 'function') { try { mounted.destroy(); } catch (eD) { /* ignore */ } }
+      mounted = null;
+      currentInvalidate = null;
+      // 3) 어댑터 캐시 비움 — 이전 세션의 어댑터/데이터 재사용 방지
+      adapterCache = {};
+      // 4) 보호 데이터 DOM 제거(명함 · 명함첩 · 비공개 메모 · 개인 기록 · Menu Guide · 외부 요약 미리보기 포함)
+      $root.replaceChildren();
+      if ($top) $top.replaceChildren();
+      if ($sub) $sub.replaceChildren();
+      // 5) 남아 있는 다이얼로그·토스트 정리
+      try {
+        var dlgs = doc.querySelectorAll('dialog');
+        for (var k = 0; k < dlgs.length; k++) {
+          try { dlgs[k].close(); } catch (eC) { /* ignore */ }
+          try { dlgs[k].remove(); } catch (eR2) { /* ignore */ }
+        }
+      } catch (eQ) { /* ignore */ }
+      clearTimeout(toastTimer);
+      if ($status) { $status.textContent = ''; $status.className = ''; }
+    }
+
+    function showLoggedOut(reason) {
+      clearProtectedState();
+      loggedOutReason = reason || 'signed_out';
+      state.mode = 'loggedOut'; state.params = {};
+      $root.classList.add('tc3-network');
+      var box = doc.createElement('section');
+      box.className = 'tc3-panel';
+      box.setAttribute('data-logged-out', 'true');
+      var h = doc.createElement('h1'); h.textContent = '로그아웃되었습니다';
+      box.appendChild(h);
+      var p = doc.createElement('p');
+      p.textContent = loggedOutReason === 'session_expired'
+        ? '세션이 만료되어 보호된 명함 정보를 화면에서 지웠습니다. 다시 로그인해 주세요.'
+        : '보호된 명함 정보를 화면에서 지웠습니다. 다시 사용하려면 다시 로그인해 주세요.';
+      box.appendChild(p);
+      var b = V.RequestFlow.button(box, '다시 시작', function () { resumeAfterLogout(); }, 'primary');
+      b.setAttribute('data-action', 'resume-session');
+      $root.appendChild(box);
+    }
+
+    async function resumeAfterLogout() {
+      if (!serverMode) { return show('card', {}); }
+      try {
+        var conn2 = await serverFactory.connect();
+        if (!conn2 || !conn2.viewer || !conn2.viewer.userId) { showLoggedOut('signed_out'); return; }
+        applyServerConn(conn2);
+        loggedOutReason = null;
+        await hydrate(seed[0].userId);
+        await show('card', {});
+      } catch (eR) {
+        showLoggedOut('signed_out');
+        toast('세션을 다시 연결하지 못했습니다.', 'error');
+      }
+    }
+
+    function onServerResumeCheck() {
+      // 세션 만료가 확인되면 로그아웃 화면으로 — 호출자는 더 이상 refresh 하지 않는다.
+      if (!serverMode) return false;
+      if (state.mode === 'loggedOut') return true;
+      if (!sessionValid()) { showLoggedOut('signed_out'); return true; }
+      return false;
+    }
+
+    function refreshCurrent() {
+      try { if (currentInvalidate) currentInvalidate(); } catch (e1) { /* ignore */ }
+      try { if (mounted && typeof mounted.refresh === 'function') mounted.refresh(); } catch (e2) { /* ignore */ }
+    }
+
     /* ---------- localStorage 설정 복원(목업 전용 · 새로고침·재접속 데모) ----------
        P1-4: 실제 서버 어댑터(비목업)에서는 카드 컬러를 localStorage 에서 덮어쓰지 않습니다.
               서버 DTO 가 단일 출처입니다. 앱 테마(appTheme)만 항상 로컬(localStorage)입니다. */
@@ -169,6 +260,8 @@
     async function show(mode, params) {
       mode = mode || 'card';
       params = params || {};
+      // Stage 5.5: 서버 모드에서 세션이 없으면 보호 화면을 열지 않는다(로그아웃 화면만).
+      if (serverMode && mode !== 'loggedOut' && !sessionValid()) { showLoggedOut('signed_out'); return; }
       var e = ++state.generation;
       if (unsubscribe) { try { unsubscribe(); } catch (err) { /* ignore */ } unsubscribe = null; }
       if (mounted && mounted.destroy) mounted.destroy();
@@ -351,40 +444,71 @@
 
     doc.onvisibilitychange = function () {
       if (doc.hidden) return;
+      if (onServerResumeCheck()) return;
       // Stage 5.4 — 실시간 대신 재조회: 탭으로 돌아오면 배지와 현재 화면을 서버에서 다시 읽습니다.
-      try { if (currentInvalidate) currentInvalidate(); } catch (e1) { /* ignore */ }
-      try { if (mounted && typeof mounted.refresh === 'function') mounted.refresh(); } catch (e2) { /* ignore */ }
+      // Stage 5.5 — 서버 모드에서는 먼저 세션을 다시 확인하고, 없으면 보호 DOM 을 지웁니다.
+      refreshCurrent();
     };
+
+    if (serverMode) {
+      // BFCache(뒤로 가기로 되살아난 페이지 · persisted) — 세션을 다시 확인하고 보호 화면을 재검증/제거한다.
+      global.addEventListener('pageshow', function (ev) {
+        var persisted = !!(ev && ev.persisted);
+        if (onServerResumeCheck()) return;
+        if (persisted) refreshCurrent();
+      });
+      // 네트워크 재연결 — 세션을 다시 확인하고 현재 화면을 서버 기준으로 다시 읽는다.
+      global.addEventListener('online', function () {
+        if (onServerResumeCheck()) return;
+        refreshCurrent();
+      });
+    }
+
+    function applyServerConn(conn) {
+      // Stage 5.3 — 실제 서버 연결: 세션·프로필에서 화면용 사용자 한 명을 만듭니다.
+      seed = [{
+        userId: conn.viewer.userId, handle: conn.viewer.handle || null, isPermanent: conn.viewer.isPermanent === true,
+        card: conn.viewer.card || {}, displayName: conn.viewer.displayName || { ko: '', en: '' }
+      }];
+      db = { adapter: function () { return conn.adapter; } };
+      isMock = false;
+      adapterCache = {};
+      var bar = doc.querySelector('.demo-bar');
+      if (bar) bar.style.display = 'none';
+      var note = doc.querySelector('.demo-note');
+      if (note) note.textContent = '실제 서버 연결 · 테스트 데이터 전용';
+      host.auth = conn.auth || null;
+      // QA round 1 — 로그아웃 뒤 host.session() 이 실제 세션을 따르도록(서버 모드: conn.session).
+      // 세션이 비면 Menu Guide 등이 세션 없음으로 보고 보호 데이터를 즉시 제거한다.
+      if (conn && (typeof conn.session === 'function' || (conn.session && typeof conn.session === 'object'))) {
+        host.session = function () {
+          var s = null;
+          try { s = typeof conn.session === 'function' ? conn.session() : conn.session; } catch (eS) { s = null; }
+          if (s && s.userId) return { userId: s.userId, isPermanent: s.isPermanent === true, handle: s.handle || null };
+          return { userId: null, isPermanent: false, handle: null };
+        };
+      }
+      host.flags.cardColorSource = 'server';
+      host.flags.auth = conn.auth ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
+      host.version = '5.3';
+      // Stage 5.5 — 인증 상태 변경 구독: SIGNED_OUT(이 탭/다른 탭/전체 로그아웃) → 보호 DOM 즉시 제거.
+      if (authUnsubscribe) { try { authUnsubscribe(); } catch (eA0) { /* ignore */ } authUnsubscribe = null; }
+      if (conn && conn.auth && typeof conn.auth.onChange === 'function') {
+        try {
+          authUnsubscribe = conn.auth.onChange(function (evt) {
+            if (evt === 'SIGNED_OUT') {
+              showLoggedOut('signed_out');
+            } else if ((evt === 'SIGNED_IN' || evt === 'USER_UPDATED') && state.mode === 'loggedOut' && sessionValid()) {
+              hydrate(seed[0] && seed[0].userId).then(function () { if (sessionValid()) show('card', {}); });
+            }
+          });
+        } catch (eA1) { authUnsubscribe = null; }
+      }
+    }
 
     var ready = (async function () {
       if (serverFactory) {
-        // Stage 5.3 — 실제 서버 연결: 세션·프로필에서 화면용 사용자 한 명을 만듭니다.
-        var conn = await serverFactory.connect();
-        seed = [{
-          userId: conn.viewer.userId, handle: conn.viewer.handle || null, isPermanent: conn.viewer.isPermanent === true,
-          card: conn.viewer.card || {}, displayName: conn.viewer.displayName || { ko: '', en: '' }
-        }];
-        db = { adapter: function () { return conn.adapter; } };
-        isMock = false;
-        adapterCache = {};
-        var bar = doc.querySelector('.demo-bar');
-        if (bar) bar.style.display = 'none';
-        var note = doc.querySelector('.demo-note');
-        if (note) note.textContent = '실제 서버 연결 · 테스트 데이터 전용';
-        host.auth = conn.auth || null;
-        // QA round 1 — 로그아웃 뒤 host.session() 이 실제 세션을 따르도록(서버 모드: conn.session).
-        // 세션이 비면 Menu Guide 등이 세션 없음으로 보고 보호 데이터를 즉시 제거한다.
-        if (conn && (typeof conn.session === 'function' || (conn.session && typeof conn.session === 'object'))) {
-          host.session = function () {
-            var s = null;
-            try { s = typeof conn.session === 'function' ? conn.session() : conn.session; } catch (eS) { s = null; }
-            if (s && s.userId) return { userId: s.userId, isPermanent: s.isPermanent === true, handle: s.handle || null };
-            return { userId: null, isPermanent: false, handle: null };
-          };
-        }
-        host.flags.cardColorSource = 'server';
-        host.flags.auth = conn.auth ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
-        host.version = '5.3';
+        applyServerConn(await serverFactory.connect());
       } else if (!options.skipSeedRelationships) {
         await seedRelationships();
       }
@@ -393,7 +517,8 @@
     })();
 
     return ready.then(function () {
-      return { db: db, host: host, state: state, show: show, getAdapter: getAdapter, seed: seed, gatherings: gatherings, hydrate: hydrate };
+      return { db: db, host: host, state: state, show: show, getAdapter: getAdapter, seed: seed, gatherings: gatherings, hydrate: hydrate,
+               resumeAfterLogout: resumeAfterLogout, sessionValid: sessionValid };
     });
   }
 
