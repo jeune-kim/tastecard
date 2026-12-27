@@ -23,7 +23,7 @@
     var doc = global.document;
     var V = global.TasteCardV3;
     var a = o.adapter, h = o.host;
-    var dead = false, epoch = 0, tab = 'attendees';
+    var dead = false, epoch = 0, tab = 'attendees', tasteView = 'stats', activeGuide = null;
     var slug = (o.target && o.target.slug) || o.slug;
     root.classList.add('tc3-network');
     var add = function (p, t, s) { var n = doc.createElement(t); if (s != null) n.textContent = s; p.appendChild(n); return n; };
@@ -37,6 +37,7 @@
 
     async function refresh() {
       var e = ++epoch;
+      if (activeGuide) { try { activeGuide.destroy(); } catch (err0) { /* ignore */ } activeGuide = null; }
       root.replaceChildren();
       var live = function () { return !dead && e === epoch; };
       try {
@@ -209,6 +210,25 @@
         // ---- 모임 취향 탭 ----
         var taste = add(root, 'section', null);
         taste.setAttribute('data-section', 'taste');
+        // v2.1 — 최상위 탭 추가 없이 '모임 취향' 내부 세그먼트 전환 (기본: 취향 통계 = 회귀 0)
+        var seg = add(taste, 'div', null);
+        seg.className = 'tabs';
+        seg.setAttribute('data-taste-switch', 'true');
+        [['stats', '취향 통계'], ['menu-guide', 'Menu Guide']].forEach(function (pair) {
+          var sb = btn(seg, pair[1], function () { tasteView = pair[0]; refresh(); });
+          sb.setAttribute('aria-pressed', String(tasteView === pair[0]));
+          sb.setAttribute('data-taste-view', pair[0]);
+        });
+        if (tasteView === 'menu-guide') {
+          var mgHost = add(taste, 'div', null);
+          mgHost.setAttribute('data-menu-guide-host', 'true');
+          if (V.MenuGuideView && typeof V.MenuGuideView.mount === 'function') {
+            activeGuide = V.MenuGuideView.mount(mgHost, { adapter: a, host: h, viewer: o.viewer, slug: slug, room: room });
+          } else {
+            add(mgHost, 'p', '메뉴 가이드를 불러오지 못했습니다.', 'muted');
+          }
+          return;
+        }
         var total = cards.length;
 
         function barPanel(title, items, note, warn) {
@@ -273,7 +293,11 @@
     refresh();
     return {
       refresh: refresh,
-      destroy: function () { dead = true; epoch++; root.replaceChildren(); }
+      destroy: function () {
+        dead = true; epoch++;
+        if (activeGuide) { try { activeGuide.destroy(); } catch (err1) { /* ignore */ } activeGuide = null; }
+        root.replaceChildren();
+      }
     };
   }
 

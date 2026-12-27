@@ -4,7 +4,7 @@
    · 20 라우트(4A.7 18 + theme/share) 와 19+ 화면을 한 셸에서 구동합니다.
    · 어댑터: 기본은 검수용 MemoryAdapter(가상 데이터 · 외부 요청 0).
      실제 서버 어댑터(v3/store-v3.js)는 Stage 5 에서 window.__TASTECARD_V3_ADAPTER__ 로 주입합니다.
-   · 헤더: 브랜드 · 사용자 전환(검수용, 가상 이름) · 상위 3탭(내 카드/내 모임/네트워크) · 하위 탭 · 토스트.
+   · 헤더: 브랜드 · 사용자 전환(검수용, 가상 이름) · 상위 3탭(내 카드/내 모임/명함첩 — QA round 2 PO 확정) · 하위 탭 · 토스트.
    · 화면 이동은 toast 를 지우지 않습니다(Stage 4B.3 UX 1: 팔로우 종료 → Archive 이동 뒤 토스트 유지).
    · 앱 테마는 사용자 자기 화면 전용(Theme · localStorage). 어댑터로 보내지 않습니다.
    ============================================================ */
@@ -189,7 +189,7 @@
           if (e !== state.generation) return;
           var count = (r.counts && r.counts.pending) || 0;
           var topBtn = $top.querySelector('[data-mode="following"]');
-          if (topBtn) topBtn.textContent = '네트워크' + (count ? ' (' + count + ')' : '');
+          if (topBtn) topBtn.textContent = '명함첩' + (count ? ' (' + count + ')' : '');
           var inboxBtn = $sub.querySelector('[data-sub="inbox"]');
           if (inboxBtn) inboxBtn.textContent = '요청' + (count ? ' (' + count + ')' : '');
         } catch (err) { /* ignore */ }
@@ -372,6 +372,16 @@
         var note = doc.querySelector('.demo-note');
         if (note) note.textContent = '실제 서버 연결 · 테스트 데이터 전용';
         host.auth = conn.auth || null;
+        // QA round 1 — 로그아웃 뒤 host.session() 이 실제 세션을 따르도록(서버 모드: conn.session).
+        // 세션이 비면 Menu Guide 등이 세션 없음으로 보고 보호 데이터를 즉시 제거한다.
+        if (conn && (typeof conn.session === 'function' || (conn.session && typeof conn.session === 'object'))) {
+          host.session = function () {
+            var s = null;
+            try { s = typeof conn.session === 'function' ? conn.session() : conn.session; } catch (eS) { s = null; }
+            if (s && s.userId) return { userId: s.userId, isPermanent: s.isPermanent === true, handle: s.handle || null };
+            return { userId: null, isPermanent: false, handle: null };
+          };
+        }
         host.flags.cardColorSource = 'server';
         host.flags.auth = conn.auth ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
         host.version = '5.3';
