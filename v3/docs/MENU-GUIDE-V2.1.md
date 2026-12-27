@@ -384,7 +384,7 @@ Round 1 의 잔여 위험(알레르기 신규 공개 none→disclosed 시 외부
 - **데모 폴백은 데모 모드 전용**: `supported:false, reason:'unsupported_demo_fallback'` 일 때만 `opts.room`(마운트 시점 room)으로 게이트를 판정한다.
 - **roomId 정합성 검증(`roomIdentityMismatch`)**: `loadRoom(roomId)` · `gatherings.list` 가 반환한 모임이 요청한 `opts.slug`/`opts.roomId`/`opts.room.id`/`opts.room.slug` 와 대조한다. ① id·slug 가 하나도 없는 모임 DTO → 거부 ② 요청이 아는 id·slug 와 반환값이 서로 다르면 거부 ③ 반환된 id 또는 slug 가 요청 식별자와 하나도 겹치지 않으면 거부 ④ 대조할 요청 식별자가 없으면 거부 → 모두 `room_malformed` → `fetch` 오류로 fail-closed. `loadRoom` 은 이제 식별자(`opts.slug` 우선)를 인자로 넘겨 호출한다.
 - **페이지네이션**: `nextCursor` 를 따라 최대 10페이지(500모임) — 2페이지째·10페이지째 발견은 정상 가이드, 11페이지째(상한 초과)는 `room_not_found` → auth fail-closed(fetch 호출 정확히 10회에서 중단).
-- **호출부 정리**: `v3/ui/room-view.js` 는 검수용 메모리 어댑터일 때만 `demoMode: true` 를 명시(`a.isMock === true` 또는 `host.flags.cardColorSource === 'mock-local-cache'`), 실서버 어댑터는 기본값(strict 실인증 모드). `v3/mock/memory-adapter.js` 의 어댑터 객체에 `isMock: true` 를 추가했다.
+- **호출부 정리**: `v3/ui/room-view.js` 는 검수용 메모리 어댑터일 때만 `demoMode: true` 를 명시(`a.isMock === true` — 문자열 플래그 `host.flags.cardColorSource` 는 읽지 않게 §11 SEC-I03 에서 분리), 실서버 어댑터는 기본값(strict 실인증 모드). `v3/mock/memory-adapter.js` 의 어댑터 객체에 `isMock: true` 를 추가했다.
 
 ### 10-2. R3-I02 후속 — 경합 6경계 (`v3/ui/menu-guide-view.js`)
 
@@ -416,5 +416,48 @@ Round 1 의 잔여 위험(알레르기 신규 공개 none→disclosed 시 외부
 
 - 실서버 RLS·실인증 E2E · 권한 철회 실시간 push · 다기기 E2E · 실기기 OS 공유 시트 — 기존 §9-6 그대로 **D9 보류**.
 - `online` 이벤트는 브라우저·네트워크 환경에 따라 누락될 수 있다 — 폴링·focus·visibilitychange·수동 재시도가 함께 작동한다.
-- `host.session()` 이 없는 호출 환경에서는 `sessionStillValid()` 가 true 로 남는다 — 실인증 모드에서는 최신 모임 조회(`loadRoom`/`gatherings.list`)가 반드시 있어야 하므로 조회 수단이 없으면 fail-closed 된다.
-- `isMock` 은 메모리 어댑터에서만 `true` 로 명시된다 — 새 목업 어댑터를 추가하면 같은 표시(또는 `opts.demoMode:true`)가 필요하다.
+- ~~`host.session()` 이 없는 호출 환경에서는 `sessionStillValid()` 가 true 로 남는다 — 실인증 모드에서는 최신 모임 조회(`loadRoom`/`gatherings.list`)가 반드시 있어야 하므로 조회 수단이 없으면 fail-closed 된다.~~ → **§11 SEC-I01 로 개정**: 검증 수단이 모두 없으면 실인증 모드 기본값은 **false(fail-closed)** 다.
+- `isMock` 은 메모리 어댑터에서만 `true` 로 명시된다 — 새 목업 어댑터를 추가하면 같은 표시(또는 `opts.demoMode:true`, 단 세션 검증 예외는 `isMock === true` 만)가 필요하다.
+
+## 11. SEC-I01~04 보완 (2026-12-27 · 브랜치 `fix/sec-i01-04-session-failclosed` · 기준 `66234ab`)
+
+> 보안 검토 지적 4건 — ① Menu Guide 세션 fail-closed(SEC-I01) ② 서버 커넥터 세션 계약(SEC-I02) ③ 데모 판정 분리(SEC-I03) ④ 비동기 세션 재검증(SEC-I04). 가상 데이터 · 로컬 Chromium · 외부 요청 0 · 비용 ₩0. 실제 GoTrue·실서버 커넥터 검증은 D9 보류.
+
+### 11-1. SEC-I01 — `sessionStillValid()` 는 실인증 모드 기본값 false (fail-closed)
+
+| 입력 | 이전 | 보완 후(`sessionCheck()`) |
+|---|---|---|
+| `opts.sessionStillValid` · `host.session` 모두 부재 | **`return true` (fail-open)** | **무효(false)** — `error='auth'` fail-closed. 예외는 엄격한 불리언 `opts.adapter.isMock === true` 인 가상 어댑터뿐(`opts.demoMode === true` 만으로는 불인정) |
+| `opts.sessionStillValid()` 결과 | `=== true` 만 통과 | 정확히 불리언 `true` 만 유효. `'true'` 문자열·`1`·`null`·`undefined`·객체·Promise/thenable·throw → 무효. 뷰어(`opts.viewer.userId`) 식별자 필수. `host.session` 이 함께 주어지면 신원까지 교차 확인 |
+| `host.session()` 결과 | 객체면 `userId \|\| id`, 원시값은 truthy 판정 | 동기 세션 스냅샷 `{ userId: '<비어 있지 않은 문자열>' }` 만 유효. null·undefined·원시값·함수·배열·빈 객체·userId 누락·Promise/thenable·throw → 무효 |
+| 만료·폐기 | 없음 | `expired:true` · `valid:false` · `revoked:true` · `signedOut:true` · `expiresAt`/`expires_at`/`exp`/`notAfter`/`not_after` 과거·파싱 불가 → 무효 |
+| 뷰어 정합성 | 없음 | `viewer.userId` 없음 또는 `session.userId !== viewer.userId` → 무효 |
+| 실패 시 정리 | 일부 경로만 | `refresh()`·`pollOnce()`·`revalidateAndRun()`·`doCopy()`·`doShare()` 모두 즉시 fail-closed — `guide=null` · `previewSession=null` · 대화상자 닫힘 · 보호 DOM 제거 · 클립보드/공유 0 |
+
+### 11-2. SEC-I02 — 서버 커넥터 세션 계약 (`v3/app.js`) · 계약 상세는 `v3/docs/STAGE53-INTEGRATION.md` §6
+
+- `conn.session` **필수**. 미제공 시 `host.session()` 은 `{userId:null}` → 보호 화면 전부 차단(로그아웃 화면). **`seed[0]`·`conn.viewer` 기반 폴백 금지**(이전: `conn.session` 이 없으면 기본 `host.session` 이 `seed[0]` 를 반환해 fail-open).
+- 반환 형식 엄격 검증(동기만 · `userId` 비어 있지 않은 문자열 · 만료·폐기 표시 무효 · 만료 시각 없는 정적 객체 무효).
+- 앱 수준 사용자 정합성: `session.userId === conn.viewer.userId` (불일치 → 무효).
+- `SIGNED_OUT` 이벤트가 누락돼도 `sessionValid()` 실패 시 라우팅(`show`) · `visibilitychange` · `pageshow(persisted)` · `online` · Menu Guide 재조회·재검증에서 보호 화면 차단·제거.
+- 정상 커넥터·목업 모드 기존 기능 유지(회귀: Stage 5.5 23/23 · SEC S02 섹션).
+
+### 11-3. SEC-I03 — 데모 판정 분리 (`v3/ui/room-view.js`)
+
+- `mgDemoMode = !!(a && a.isMock === true)` — 문자열 플래그 `host.flags.cardColorSource === 'mock-local-cache'` OR 조건을 제거했다. 색상 캐시 정책(`cardColorSource`)과 인증·보안 정책(`demoMode`)을 완전히 분리.
+- 서버 어댑터에서 색상 플래그가 `'mock-local-cache'` 로 오설정돼도 데모 폴백이 열리지 않고 실인증 fail-closed(`room_check_unavailable` → auth).
+- 기존 명함 색상 기능·캐시 정책(`cardColorSource` 분기·`Theme` 캐시) 무변경.
+
+### 11-4. SEC-I04 — 비동기 세션 재검증 (`v3/ui/menu-guide-view.js`)
+
+- **조회 시작 전**: `refresh()` · `pollOnce()` · `revalidateAndRun()` 이 비동기 조회를 시작하기 전에 `sessionStillValid()` 확인(이미 무효면 조회 자체를 하지 않는다).
+- **응답 완료 후·렌더 직전**: `loadCards` · `loadLatestRoom` await 뒤·`buildMenuGuide` 직전·`state.guide` 대입 직전에 epoch 와 세션을 다시 확인. 조회 중 로그아웃 · 만료 · 사용자 변경 · 모임 종료가 생기면 응답 폐기(DISCARD) · fail-closed.
+- **외부 호출 직전**: `doCopy()` 의 `navigator.clipboard.writeText` 직전 · `doShare()` 의 `navigator.share` 직전에 epoch + 세션을 재검증(재검증 응답 뒤·호출 앞 사이의 만료·로그아웃·사용자 변경 차단).
+- **미리보기 닫기**: `closePreview()` 신설 — 닫기 버튼·ESC(`cancel`) 시 epoch +1 · `previewSession=null` → 진행 중 재검증·지연 응답은 모두 `stale` 폐기, 닫는 시점에 세션이 무효면 즉시 fail-closed.
+- **destroy()**: 기존 epoch 증가·`destroyed` 로 지연 응답 폐기(세션 무효 상태여도 화면 복원 0).
+- **한계 유지**: `writeText`·`navigator.share` 는 OS 에 넘긴 순간 회수/취소 불가 — 호출 전까지의 재검증으로 막는다. 20초 폴링은 즉시 철회 보장이 아니며 실서버 철회 신호는 D9 보류.
+
+### 11-5. 회귀 테스트
+
+- 신규 `tests/v3/sec_i01_04_browser.py` — **65 checks**(A SEC-I01 16 · B SEC-I04 17 · C SEC-I02 26 · D SEC-I03 6) · 전부 PASS.
+- 기존 회귀: Menu Guide 314/314 · Stage 5.5 session/logout 23/23 · v3 UI/adapter/host_bridge/storage_otp/realtime/Node adapter — 실행 로그 참조.

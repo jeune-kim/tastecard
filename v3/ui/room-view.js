@@ -224,7 +224,10 @@
           mgHost.setAttribute('data-menu-guide-host', 'true');
           if (V.MenuGuideView && typeof V.MenuGuideView.mount === 'function') {
             // R3-I01 후속(2026-12-27): 검수용 메모리 어댑터(목업)일 때만 demoMode 를 명시한다 — 실서버 어댑터는 strict 실인증 모드.
-            var mgDemoMode = !!(a && a.isMock === true) || !!(h && h.flags && h.flags.cardColorSource === 'mock-local-cache');
+            // SEC-I03(2026-12-27): 인증·보안 정책과 색상 캐시 정책을 분리한다. 데모 판정은 엄격한 불리언 어댑터 표시
+            //   (isMock === true)만 사용한다 — 문자열 플래그 cardColorSource('mock-local-cache' 등)는 여기서 읽지 않는다.
+            //   (cardColorSource 는 명함 색 localStorage 캐시 정책 전용이며 아래 색상 캐시 분기에서만 쓰인다.)
+            var mgDemoMode = !!(a && a.isMock === true);
             activeGuide = V.MenuGuideView.mount(mgHost, { adapter: a, host: h, viewer: o.viewer, slug: slug, room: room, demoMode: mgDemoMode });
           } else {
             add(mgHost, 'p', '메뉴 가이드를 불러오지 못했습니다.', 'muted');

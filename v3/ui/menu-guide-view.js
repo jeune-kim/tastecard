@@ -14,6 +14,10 @@
      '마운트 시점 opts.room' 폴백을 쓸 수 있다(문자열 'true'·adapter.mode='mock' 같은 형식 오류는 인정하지 않는다).
    · R3-I02 후속 한계 고지: 클립보드 쓰기·OS 공유 시트는 OS 에 넘긴 순간 되돌릴 수 없다(이미 전달된 내용은 회수 불가).
      주기 재조회(기본 20초)는 즉시 권한 철회 보장이 아니다 — 서버 push 철회 신호·다기기 E2E 는 D9 보류.
+   · SEC-I01~04 (2026-12-27) — 세션 검증은 fail-closed 기본값 false. 검증 수단 부재·예외·null/형식 오류·
+     비동기(Promise/thenable)·만료·뷰어 불일치는 모두 무효. 예외는 엄격한 불리언 adapter.isMock === true 로
+     명시된 가상 어댑터뿐. 비동기 조회 응답 완료 후·렌더 직전·복사/공유 호출 직전에 세션과 epoch 를 재검증하고,
+     미리보기 닫기·destroy() 뒤 지연 응답은 폐기(DISCARD)한다.
    ============================================================ */
 (function (global, factory) {
   var api = factory(global);
@@ -77,7 +81,10 @@
        · 데모로 인정하는 것은 불리언 true 로 정확히 표시된 경우뿐: opts.demoMode === true 또는 opts.adapter.isMock === true.
          'true' 문자열 · 1 · adapter.mode='mock' 같은 값은 인정하지 않는다(형식 오류 플래그로 폴백이 열리지 않게).
        · 데모 모드에서만 '최신 모임 조회 수단 없음 → 마운트 시점 opts.room 사용' 폴백을 허용한다.
-         실인증 모드에서 조회 수단(loadRoom · adapter.gatherings.list)이 모두 없으면 fail-closed. */
+         실인증 모드에서 조회 수단(loadRoom · adapter.gatherings.list)이 모두 없으면 fail-closed.
+       · SEC-I01(2026-12-27): 이 데모 판정은 '모임 조회 폴백' 전용이다. 세션 검증 예외(검증 수단 부재 시 통과)는
+         훨씬 좁다 — 엄격한 불리언 adapter.isMock === true 인 가상 어댑터만 인정한다(opts.demoMode === true 만으로는
+         세션 예외가 열리지 않는다 · sessionCheck 참조). 색상 캐시 플래그(cardColorSource)는 이 판정에 쓰지 않는다(SEC-I03). */
     function isDemoMode() {
       return opts.demoMode === true || !!(opts.adapter && opts.adapter.isMock === true);
     }
@@ -151,20 +158,72 @@
       return p.then(function (r) { if (!Array.isArray(r)) throw new Error('cards_view'); return r; });
     }
 
-    function sessionStillValid() {
-      // R3-I01: sessionStillValid 가 throw 여도 false(세션 무효)로 간주한다.
+    /* SEC-I01 (2026-12-27) — 세션 검증 계약(fail-closed). 실인증 모드의 기본값은 false 다.
+       · 허용 입력은 둘 중 하나다.
+         ① opts.sessionStillValid() — 동기 호출 결과가 정확히 불리언 true. 문자열 'true'·1·undefined·Promise/thenable 은 무효.
+         ② host.session() — 동기 반환된 세션 스냅샷 { userId: '<비어 있지 않은 문자열>', ... }.
+       · 세션 스냅샷은 현재 뷰어(opts.viewer.userId)와 정합해야 한다 — 뷰어 식별자 누락·세션 userId 불일치 → 무효.
+       · null/undefined/원시값/함수/배열/빈 객체/userId 누락/만료 표시(expired:true·valid:false·revoked:true·
+         expiresAt·expires_at·exp·notAfter 과거 또는 파싱 불가)/Promise·thenable → 모두 무효(검증 불가로 차단).
+       · 검증 수단(opts.sessionStillValid · host.session)이 모두 없을 때 통과시키는 유일한 예외는
+         엄격한 불리언 opts.adapter.isMock === true 로 명시된 가상 어댑터뿐이다(문자열 'true'·1·opts.demoMode 만은 불인정).
+       · 실패 시 호출측(refresh·pollOnce·revalidateAndRun·doCopy·doShare)이 즉시 fail-closed 한다 —
+         보호 DOM·미리보기 대화상자·previewSession·guide·복사/공유 가능 상태를 제거한다. */
+    function isThenableValue(v) { return !!(v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function'); }
+    function isNonEmptyId(v) { return typeof v === 'string' && v.trim().length > 0; }
+    function isExplicitMockAdapter() { return !!(opts.adapter && opts.adapter.isMock === true); }
+    function viewerUserId() { return (viewer && isNonEmptyId(viewer.userId)) ? viewer.userId : null; }
+    function sessionExpiredByTime(s) {
+      var exp;
+      if (s.expiresAt !== undefined) exp = s.expiresAt;
+      else if (s.expires_at !== undefined) exp = s.expires_at;
+      else if (s.exp !== undefined) exp = s.exp;
+      else if (s.notAfter !== undefined) exp = s.notAfter;
+      else if (s.not_after !== undefined) exp = s.not_after;
+      if (exp == null) return false;
+      var t = (typeof exp === 'number') ? (exp < 1e12 ? exp * 1000 : exp) : Date.parse(String(exp));
+      return !isFinite(t) || t <= Date.now();
+    }
+    function sessionSnapshotCheck(sess) {
+      // 반환: { valid, source, reason } — reason 은 진단용(화면·외부 전달 없음).
+      var base = { source: 'host.session' };
+      if (sess === null || sess === undefined) return { valid: false, source: base.source, reason: 'null_session' };
+      if (isThenableValue(sess)) return { valid: false, source: base.source, reason: 'async_session' };
+      if (typeof sess !== 'object' || Array.isArray(sess)) return { valid: false, source: base.source, reason: 'primitive_or_array' };
+      if (sess.expired === true || sess.valid === false || sess.revoked === true || sess.signedOut === true) return { valid: false, source: base.source, reason: 'expired_or_revoked' };
+      if (sessionExpiredByTime(sess)) return { valid: false, source: base.source, reason: 'expired_time' };
+      if (!isNonEmptyId(sess.userId)) return { valid: false, source: base.source, reason: 'missing_userId' };
+      var vid = viewerUserId();
+      if (!vid) return { valid: false, source: base.source, reason: 'viewer_missing' };
+      if (sess.userId !== vid) return { valid: false, source: base.source, reason: 'user_mismatch' };
+      return { valid: true, source: base.source, reason: 'ok' };
+    }
+    function sessionCheck() {
       if (typeof opts.sessionStillValid === 'function') {
-        try { return opts.sessionStillValid() === true; } catch (e) { return false; }
+        var r;
+        try { r = opts.sessionStillValid(); } catch (e) { return { valid: false, source: 'validator', reason: 'throw' }; }
+        if (isThenableValue(r)) return { valid: false, source: 'validator', reason: 'async_result' };
+        if (r !== true) return { valid: false, source: 'validator', reason: 'not_true' };
+        if (!viewerUserId()) return { valid: false, source: 'validator', reason: 'viewer_missing' };
+        // host.session 이 함께 주어졌으면 신원까지 교차 확인한다(둘 중 하나라도 무효면 무효).
+        if (host && typeof host.session === 'function') {
+          var hs;
+          try { hs = host.session(); } catch (e2) { return { valid: false, source: 'validator', reason: 'host_session_throw' }; }
+          var cross = sessionSnapshotCheck(hs);
+          if (!cross.valid) return cross;
+        }
+        return { valid: true, source: 'validator', reason: 'ok' };
       }
       if (host && typeof host.session === 'function') {
-        try {
-          var sess = host.session();
-          if (sess && typeof sess === 'object') return !!(sess.userId || sess.id); // 로그아웃 후 userId 가 비면 세션 없음
-          return !!sess;
-        } catch (e) { return false; }
+        var sess;
+        try { sess = host.session(); } catch (eH) { return { valid: false, source: 'host.session', reason: 'throw' }; }
+        return sessionSnapshotCheck(sess);
       }
-      return true;
+      if (isExplicitMockAdapter()) return { valid: true, source: 'mock-adapter', reason: 'mock_local_demo' };
+      return { valid: false, source: 'none', reason: 'no_session_verifier' };
     }
+    function sessionStillValid() { return sessionCheck().valid === true; }
+    var AUTH_INVALID_MSG = '세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.';
 
     /* QA Round 3 — P1-3 + R3-I01: 옵션의 room 은 마운트 시점 값이다. 재검증·주기 재조회·새로고침 시점에 최신 모임 상태를 다시 읽고,
        종료(A2)·멤버십 상실(A1)·조회 실패/malformed/목록에서 사라짐 모두 strict fail-closed 로 처리한다. */
@@ -260,6 +319,19 @@
         clearNode(state.dialog);
         state.dialog = null;
       }
+    }
+
+    /* SEC-I04: 사용자가 미리보기를 닫으면(=닫기 버튼·ESC·closePreview) 상태 전이로 취급한다.
+       · epoch 를 즉시 +1 → 진행 중인 재검증(복사·공유)·주기 재조회·지연 조회 응답을 모두 폐기(DISCARD).
+       · previewSession = null → 이전 서명에 대한 확인을 재사용하지 않고 복사/공유를 차단한다.
+       · 닫는 시점에 세션이 이미 무효면 보호 DOM·가이드도 즉시 fail-closed 로 제거한다. */
+    function closePreview() {
+      bumpRefreshEpoch();
+      state.previewSession = null;
+      state.lastAction = 'close_preview';
+      closeDialog();
+      if (state.destroyed) return;
+      if (!sessionStillValid()) { failClosed('auth'); return; }
     }
 
     function el(tag, cls, text) {
@@ -550,7 +622,9 @@
       var closeBtn = el('button', '', '닫기');
       closeBtn.type = 'button';
       closeBtn.setAttribute('data-mg-action', 'close-preview');
-      closeBtn.onclick = function () { closeDialog(); };
+      closeBtn.onclick = function () { closePreview(); };
+      // ESC/기본 닫기(cancel) 도 같은 미리보기 닫기 상태 전이로 처리한다.
+      d.addEventListener('cancel', function (ev) { if (ev && ev.preventDefault) ev.preventDefault(); closePreview(); });
       row.appendChild(copyBtn); row.appendChild(shareBtn); row.appendChild(closeBtn);
       d.appendChild(row);
       (doc.body || container).appendChild(d);
@@ -613,6 +687,8 @@
       var epoch = bumpRefreshEpoch();
       setDialogBusy(true);
       setDialogMsg('최신 정보를 다시 확인하는 중…');
+      // SEC-I04: 비동기 조회를 시작하기 전에도 세션을 검증한다(이미 무효면 조회·복사·공유 진행 안 함).
+      if (!sessionStillValid()) { invalidatePreview(AUTH_INVALID_MSG); return { ok: false, reason: 'auth_invalid' }; }
       var cards;
       try {
         cards = await loadCards();
@@ -623,7 +699,7 @@
       }
       if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
       if (!sessionStillValid()) {
-        invalidatePreview('세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.');
+        invalidatePreview(AUTH_INVALID_MSG);
         return { ok: false, reason: 'auth_invalid' };
       }
       // P1-3 + R3-I01: 재검증 시점의 최신 모임 상태를 게이트에 반영한다.
@@ -637,6 +713,11 @@
         return { ok: false, reason: 'fetch_failed' };
       }
       if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
+      // SEC-I04: 비동기 응답 완료 후·렌더링 직전에 세션을 다시 검증한다(조회 중 로그아웃·만료·사용자 변경 → 폐기·차단).
+      if (!sessionStillValid()) {
+        invalidatePreview(AUTH_INVALID_MSG);
+        return { ok: false, reason: 'auth_invalid' };
+      }
       if (latestRoom && !latestRoom.ok && latestRoom.reason !== 'unsupported_demo_fallback') {
         if (latestRoom.reason === 'room_not_found' || latestRoom.reason === 'room_check_unavailable') {
           invalidatePreview('세션이 만료되었거나 권한이 없습니다 — 다시 로그인해 주세요.');
@@ -664,6 +745,11 @@
       // P1-1: 서명 일치로 복사·공유를 계속하더라도 최신 가이드로 즉시 교체하고 화면을 다시 그린다
       //   (철회된 알레르기가 Must Avoid·요약 줄·internal.mustAvoid 에 남기지 않게). 미리보기 대화상자는 유지한다.
       var changed = !state.guide || guideFingerprint(state.guide) !== guideFingerprint(fresh);
+      // SEC-I04: 보호 데이터를 렌더링하기 직전에 세션을 다시 검증한다.
+      if (!sessionStillValid()) {
+        invalidatePreview(AUTH_INVALID_MSG);
+        return { ok: false, reason: 'auth_invalid' };
+      }
       state.guide = fresh;
       if (changed) render({ keepDialog: true });
       setDialogBusy(false);
@@ -677,8 +763,10 @@
       if (!r.ok) return r;
       // R3-I02: 재검증 뒤 클립보드에 쓰기 직전에도 epoch 확인 — 그 사이 로그아웃·권한 상실·재조회가 있으면 쓰지 않는다.
       if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
+      // SEC-I04: 외부(클립보드) 호출 직전에도 세션을 다시 검증한다 — 재검증 응답 뒤·writeText 앞 사이의 만료·로그아웃·사용자 변경을 막는다.
+      if (!sessionStillValid()) { invalidatePreview(AUTH_INVALID_MSG); return { ok: false, reason: 'auth_invalid' }; }
       // R3-I02 후속 한계: writeText 호출 순간 클립보드는 OS 로 넘어가 되돌릴 수 없다.
-      //   호출 '전'까지의 epoch 검사로 늦게 도착한 재검증·로그아웃은 막지만, 이미 전달된 클립보드 내용은 회수할 수 없다.
+      //   호출 '전'까지의 epoch·세션 검사로 늦게 도착한 재검증·로그아웃을 막지만, 이미 전달된 클립보드 내용은 회수할 수 없다.
       try {
         await global.navigator.clipboard.writeText(r.text);
         if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
@@ -705,6 +793,8 @@
       var r = await revalidateAndRun('share');
       if (!r.ok) return r;
       if (!isEpochCurrent(r.epoch)) return { ok: false, reason: 'stale' };
+      // SEC-I04: 외부(OS 공유 시트) 호출 직전에도 세션을 다시 검증한다.
+      if (!sessionStillValid()) { invalidatePreview(AUTH_INVALID_MSG); return { ok: false, reason: 'auth_invalid' }; }
       if (global.navigator && typeof global.navigator.share === 'function') {
         try {
           state.shareCalls++;
@@ -744,6 +834,8 @@
       var epoch = bumpRefreshEpoch(); // R3-I02: 폴 시작도 상태 전이 — 이전 in-flight 응답을 폐기한다.
       state.pollCount++;
       try {
+        // SEC-I04: 비동기 조회를 시작하기 전에도 세션을 검증한다(이미 무효면 조회 결과로 화면을 갱신하지 않는다).
+        if (!sessionStillValid()) { failClosed('auth'); return { changed: true, error: 'auth' }; }
         var cards;
         try {
           cards = await loadCards();
@@ -763,10 +855,13 @@
           return { changed: true, error: 'fetch' };
         }
         if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
+        // SEC-I04: 모임 조회 응답 완료 후·렌더링 직전에 세션을 다시 검증한다(조회 중 로그아웃·만료·사용자 변경 → 폐기·차단).
+        if (!sessionStillValid()) { failClosed('auth'); return { changed: true, error: 'auth' }; }
         var roomFail = roomResultFailureKind(latestRoom);
         if (roomFail) { failClosed(roomFail); return { changed: true, error: roomFail, membership_lost: roomFail === 'auth' }; }
         var fresh = M.buildMenuGuide(cards, state.lexicon, state.catalog, roomResultToGateOptions(latestRoom));
         if (!isEpochCurrent(epoch)) return { skipped: true, reason: 'stale' };
+        if (!sessionStillValid()) { failClosed('auth'); return { changed: true, error: 'auth' }; }
         if (guideFingerprint(fresh) === guideFingerprint(state.guide)) {
           // 최신 전이(폴) 기준으로 대화상자 버튼 상태만 정리 — 이전 in-flight 재검증은 이미 폐기됐다.
           if (state.dialog) setDialogBusy(false);
@@ -789,16 +884,20 @@
       state.loading = true; state.error = null; state.previewSession = null; state.guide = null;
       closeDialog();
       render();
+      // SEC-I04: 비동기 조회를 시작하기 전에도 세션을 검증한다(이미 무효면 보호 조회 자체를 하지 않는다).
+      if (!sessionStillValid()) { failClosed('auth'); return { ok: false, reason: 'auth_invalid' }; }
       try {
         var assets = await loadAssets(opts);
         if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
         state.lexicon = assets.lexicon; state.catalog = assets.catalog;
         var cards = await loadCards();
         if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
-        if (!sessionStillValid()) { state.loading = false; state.error = 'auth'; state.guide = null; render(); return { ok: false, reason: 'auth_invalid' }; }
+        if (!sessionStillValid()) { failClosed('auth'); return { ok: false, reason: 'auth_invalid' }; }
         // R3-I01: 새로고침에서도 최신 모임 상태를 다시 읽는다 — 조회 실패·목록에서 사라짐도 strict fail-closed.
         var latestRoom = await loadLatestRoom();
         if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
+        // SEC-I04: 비동기 응답 완료 후·렌더링 직전에 세션을 다시 검증한다(조회 중 로그아웃·만료·사용자 변경 → 폐기·차단).
+        if (!sessionStillValid()) { failClosed('auth'); return { ok: false, reason: 'auth_invalid' }; }
         var roomFail = roomResultFailureKind(latestRoom);
         if (roomFail) {
           state.loading = false; state.error = roomFail; state.guide = null; closeDialog(); render();
@@ -806,6 +905,7 @@
         }
         var guide = M.buildMenuGuide(cards, assets.lexicon, assets.catalog, roomResultToGateOptions(latestRoom));
         if (!isEpochCurrent(epoch)) return { ok: false, reason: 'stale' };
+        if (!sessionStillValid()) { failClosed('auth'); return { ok: false, reason: 'auth_invalid' }; }
         state.guide = guide; state.loading = false; state.error = null;
         render();
         if (isLayerA(guide)) {
@@ -887,7 +987,7 @@
     return {
       refresh: refresh, invalidate: invalidate, destroy: destroy,
       openPreview: openPreview, copy: doCopy, share: doShare,
-      invalidatePreview: invalidatePreview, closeDialog: closeDialog,
+      invalidatePreview: invalidatePreview, closeDialog: closeDialog, closePreview: closePreview,
       pollOnce: pollOnce,
       getState: function () { return state; },
       getGuide: function () { return state.guide; }
