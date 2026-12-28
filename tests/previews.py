@@ -35,8 +35,8 @@ def main():
         # ── 카드 만들기
         p.goto(BASE + "#/new", wait_until="networkidle")
         p.wait_for_timeout(300)
-        p.fill('[data-field="nameKo"]', "김지현")
-        p.fill('[data-field="nameEn"]', "Ji-hyun Kim")
+        p.fill('[data-field="nameKo"]', "가상테스터A")
+        p.fill('[data-field="nameEn"]', "Tester A")
         for sel, val in [("likes", "이탈리안"), ("likes", "사시미·일식"), ("likes", "브런치"),
                          ("avoids", "고수"), ("avoids", "과하게 매운 음식"),
                          ("drinks", "와인"), ("drinks", "사케"),
@@ -53,7 +53,7 @@ def main():
         p.click(".back-details > summary")
         p.wait_for_timeout(200)
         p.fill('[data-field="role"]', "Principal Professional")
-        p.fill('[data-field="contact"]', "to.jihyun@gmail.com")
+        p.fill('[data-field="contact"]', "tester.a@example.com")
         p.click('button[type="submit"]')
         p.wait_for_timeout(600)
         shot(p, "my-card-desktop.png")

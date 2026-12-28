@@ -132,8 +132,8 @@ def result(res):
 
 def payload(**kw):
     base = {
-        "name_ko": "김소영",
-        "name_en": "So-young Kim",
+        "name_ko": "가상테스터B",
+        "name_en": "Tester B",
         "likes": ["이탈리안", "사시미·일식"],
         "avoids": ["고수"],
         "notes": ["디저트는 필수"],

@@ -1,4 +1,4 @@
-# TasteCard v3 — Phase 1 통합 노트 (픽희 → 짚희·김지현 님)
+# TasteCard v3 — Phase 1 통합 노트 (픽희 → 짚희·가상테스터A 님)
 
 > **Stage 3(2026-12-18)에서 갱신됨** — 이 문서 §4 의 질문 7개는 모두 처리됐고,
 > 답과 서버 변경 내역은 [`STAGE3-INTEGRATION.md`](./STAGE3-INTEGRATION.md) §6 에 있습니다.

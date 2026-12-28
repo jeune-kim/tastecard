@@ -2621,7 +2621,7 @@
   function demoPeople() {
     return [
       {
-        nameKo: '김소영', nameEn: 'So-young Kim',
+        nameKo: '가상테스터B', nameEn: 'Tester B',
         likes: ['이탈리안', '사시미·일식', '브런치', '와인 페어링'],
         avoids: ['과하게 매운 음식'],
         drinkPrefs: ['와인', '사케'],
