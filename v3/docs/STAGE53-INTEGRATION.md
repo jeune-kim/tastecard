@@ -125,3 +125,19 @@
 - 임시 프로젝트 스코프 액세스 토큰(`tastecard-stage53-v3-temp-1223`, `tastecard-seoul-v3` only · 7일) → 대시보드에서 **삭제**(`Successfully deleted access token`) → API 재호출 **401 `Invalid access token`** → `vault delete-secret SUPABASE_V3_ACCESS_TOKEN` → 브라우저 닫기.
 - `tastecard-seoul-v3` 에 남은 DB 변경: `tastecard_v3_list_gatherings`(require_uid) 1개 함수 + 테스트 데이터 정리. Auth 설정은 Stage 5.2 상태(`site_url=http://127.0.0.1:4173` 등) 그대로.
 - 작업 산출물에서 액세스 토큰/JWT 패턴 0건.
+
+## 6. 서버 커넥터 세션 계약 — SEC-I02 (2026-12-27 · fail-closed)
+
+`window.__TASTECARD_V3_SERVER__ = { connect: async () => conn }` 을 주입하는 호스트(서버 커넥터)는 아래 계약을 지켜야 합니다. **실제 GoTrue·실서버 커넥터로의 검증은 D9 보류(로컬 스텁 커넥터만 검증)**.
+
+| 필드 | 계약 | 위반 시 |
+|---|---|---|
+| `conn.session` | **필수**. `() => SessionSnapshot` (권장 — 매 호출 현재 세션을 읽는다) 또는 `SessionSnapshot` 객체 | 없으면 `host.session()` 이 `{userId:null}` → 로그아웃 화면(fail-closed). `seed[0]`/`conn.viewer` 폴백 금지 |
+| `SessionSnapshot` | `{ userId: '<비어 있지 않은 문자열>', isPermanent?, handle? }` = 유효 · `{ userId: null }` = 로그아웃 · 동기 값만 허용 | `null`/`undefined`/원시값/배열/빈 객체/userId 누락/Promise·thenable 반환 → 검증 불가 → 무효 |
+| 만료·폐기 | `expired:true` · `valid:false` · `revoked:true` · `signedOut:true` · `expiresAt`/`expires_at`/`exp`/`notAfter`/`not_after`(과거·파싱 불가) → 무효 | 로그아웃 화면 |
+| 정적(캐시) 세션 객체 | `conn.session` 이 함수가 아닌 객체일 때는 **만료 시각이 미래로 명시된 경우만** 허용 | 만료 시각 없는 정적 객체 = 신선도 확인 불가 → 무효 |
+| `conn.viewer` | 부트 시 표시용 스냅샷(이름·카드) — 세션 유효성 판단에 쓰지 않는다. `userId` 필수 | 뷰어 없음 → 보호 화면 없이 로그아웃 화면 |
+| 사용자 정합성 | `session.userId === conn.viewer.userId` 여야 한다(재로그인·사용자 변경은 `connect()` 재호출로 새 `conn` 을 준다) | 불일치 → 무효 → 로그아웃 화면 |
+| `conn.auth.onChange(cb)` | 선택. `'SIGNED_OUT'` → 보호 DOM 즉시 제거. `'SIGNED_IN'`·`'USER_UPDATED'`(로그아웃 상태 + 세션 유효) → `resumeAfterLogout()` 으로 재연결 | 이벤트 누락돼도 `sessionValid()` 실패 시 라우팅(`show`) · `visibilitychange` · `pageshow(persisted)` · `online` · Menu Guide 재조회·복사·공유 직전에서 보호 화면 차단·제거 |
+
+- 구현: `v3/app.js` `connectorSessionSnapshot()` · `sessionValid()` · `applyServerConn()` · `host.session`. 회귀: `tests/v3/sec_i01_04_browser.py` S02 섹션 · 기존 `tests/v3/stage55_session_logout_browser.py` 23.

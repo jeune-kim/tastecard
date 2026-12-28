@@ -127,6 +127,8 @@
       flags: { v3Enabled: true, schemaExpect: '3.0-stage4b3-draft', gatheringBlockPolicy: 'hide_cards',
                cardColorSource: isMock ? 'mock-local-cache' : 'server', auth: null, notify: null },
       version: '4B.3',
+      // 가상 데이터(목업) 모드 전용 기본값 — SEC-I02: 서버 모드(__TASTECARD_V3_SERVER__)에서는 applyServerConn 이
+      //   이 함수를 커넥터 세션 계약(conn.session) 기반으로 반드시 교체한다. seed[0] 기반 폴백은 금지.
       session: function () { var u = currentUser(); return { userId: u.userId, isPermanent: u.isPermanent, handle: u.handle }; },
       currentRoute: function () { return { name: state.mode, params: state.params }; }
     };
@@ -140,11 +142,65 @@
     var authUnsubscribe = null;
     var loggedOutReason = null;
 
+    /* ---------- SEC-I02 — 서버 커넥터 세션 계약 (2026-12-27 · fail-closed) ----------
+       serverFactory.connect() 가 돌려주는 conn:
+         · conn.session — **필수**. () => SessionSnapshot (권장 — 매 호출 현재 세션을 읽는다) 또는 SessionSnapshot 객체.
+             · 동기 값만 허용한다. Promise/thenable 반환 → 검증 불가 → 무효.
+             · SessionSnapshot: { userId: '<비어 있지 않은 문자열>', ... } (유효) | { userId: null } (로그아웃)
+               그 밖의 null/undefined/원시값/배열/빈 객체/userId 누락 → 무효.
+             · 만료·폐기 표시: expired:true · valid:false · revoked:true · signedOut:true ·
+               expiresAt/expires_at/exp/notAfter/not_after 가 과거(또는 파싱 불가) → 무효.
+             · 정적(캐시) 세션 객체는 만료 시각이 미래로 명시된 경우에만 허용한다 — 없으면 신선도 확인 불가(stale) → 무효.
+               부트 때 잡은 사용자 객체(conn.viewer)나 캐시된 세션 객체만으로는 유효성을 보장하지 않는다.
+         · conn.viewer — 부트 시 표시·화면용 스냅샷(이름·카드). 세션 유효성 판단에 쓰지 않는다.
+         · conn.auth.onChange(cb) — 'SIGNED_OUT' 등 보조 신호. 이벤트가 누락돼도 sessionValid() 가 실패하면
+           라우팅(show) 진입 · 탭 복귀(visibilitychange) · BFCache(pageshow) · 재연결(online) ·
+           Menu Guide 재조회·재검증(폴링·복사·공유 직전)에서 보호 화면을 차단·제거한다.
+         · conn.session 미제공 커넥터 → 세션 검증 불가 → 보호 화면 전부 차단(로그아웃 화면). seed[0] 기반 폴백 금지.
+       실제 GoTrue·실서버 커넥터로의 검증은 D9 보류(로컬 스텁 커넥터만 검증). */
+    var connSessionSource = null; // 서버 커넥터가 준 session(함수|객체) — 없으면 null(fail-closed)
+    function isThenableValue(v) { return !!(v && (typeof v === 'object' || typeof v === 'function') && typeof v.then === 'function'); }
+    function connectorSessionSnapshot() {
+      // 반환: { ok:boolean, userId:string|null, isPermanent:boolean, handle:string|null, reason:string }
+      function invalid(reason) { return { ok: false, userId: null, isPermanent: false, handle: null, reason: reason }; }
+      function signedOut(reason) { return { ok: true, userId: null, isPermanent: false, handle: null, reason: reason }; }
+      var src = connSessionSource;
+      if (src == null) return invalid('no_session_contract');
+      var raw;
+      try { raw = (typeof src === 'function') ? src() : src; } catch (e) { return invalid('session_throw'); }
+      if (isThenableValue(raw)) return invalid('async_session');
+      if (raw === null || raw === undefined) return signedOut('no_session');
+      if (typeof raw !== 'object' || Array.isArray(raw)) return invalid('bad_session_shape');
+      if (raw.expired === true || raw.valid === false || raw.revoked === true || raw.signedOut === true) return signedOut('session_revoked');
+      var expRaw = null;
+      if (raw.expiresAt !== undefined) expRaw = raw.expiresAt;
+      else if (raw.expires_at !== undefined) expRaw = raw.expires_at;
+      else if (raw.exp !== undefined) expRaw = raw.exp;
+      else if (raw.notAfter !== undefined) expRaw = raw.notAfter;
+      else if (raw.not_after !== undefined) expRaw = raw.not_after;
+      if (expRaw != null) {
+        var t = (typeof expRaw === 'number') ? (expRaw < 1e12 ? expRaw * 1000 : expRaw) : Date.parse(String(expRaw));
+        if (!isFinite(t) || t <= Date.now()) return signedOut('session_expired');
+      } else if (typeof src !== 'function') {
+        return invalid('stale_session_object'); // 정적 객체 — 만료 시각 없이는 신선도 확인 불가
+      }
+      if (raw.userId === null) return signedOut('signed_out');
+      if (typeof raw.userId !== 'string' || !raw.userId.trim()) return invalid('missing_userId');
+      return { ok: true, userId: raw.userId, isPermanent: raw.isPermanent === true, handle: typeof raw.handle === 'string' ? raw.handle : null, reason: 'ok' };
+    }
+
+    function currentViewerSessionId() {
+      return (seed[0] && typeof seed[0].userId === 'string' && seed[0].userId) ? seed[0].userId : null;
+    }
     function sessionValid() {
       if (!serverMode) return true;
       try {
-        var s = host.session();
-        return !!(s && s.userId);
+        var snap = connectorSessionSnapshot();
+        if (!snap || !snap.ok || !snap.userId) return false;
+        // 현재 화면 뷰어(부트·재연결로 확정된 conn.viewer.userId)와 세션 사용자 정합성 — 불일치·뷰어 미확정 → 무효.
+        var viewerId = currentViewerSessionId();
+        if (!viewerId || snap.userId !== viewerId) return false;
+        return true;
       } catch (e) { return false; }
     }
 
@@ -198,10 +254,10 @@
       if (!serverMode) { return show('card', {}); }
       try {
         var conn2 = await serverFactory.connect();
-        if (!conn2 || !conn2.viewer || !conn2.viewer.userId) { showLoggedOut('signed_out'); return; }
-        applyServerConn(conn2);
+        if (!applyServerConn(conn2) || !sessionValid()) { showLoggedOut('signed_out'); return; }
         loggedOutReason = null;
         await hydrate(seed[0].userId);
+        if (!sessionValid()) { showLoggedOut('signed_out'); return; }
         await show('card', {});
       } catch (eR) {
         showLoggedOut('signed_out');
@@ -466,6 +522,29 @@
 
     function applyServerConn(conn) {
       // Stage 5.3 — 실제 서버 연결: 세션·프로필에서 화면용 사용자 한 명을 만듭니다.
+      conn = conn || null;
+      // SEC-I02: 커넥터 세션 계약 — conn.session 이 없으면 세션 검증 불가(fail-closed). seed[0]/viewer 로 대체하지 않는다.
+      connSessionSource = (conn && conn.session !== undefined && conn.session !== null) ? conn.session : null;
+      host.session = function () {
+        var snap = connectorSessionSnapshot();
+        if (!snap.ok || !snap.userId) return { userId: null, isPermanent: false, handle: null };
+        // 뷰어와 불일치하는 세션은 유효 세션으로 노출하지 않는다(Menu Guide 등이 세션 없음으로 보고 차단).
+        if (!currentViewerSessionId() || snap.userId !== currentViewerSessionId()) return { userId: null, isPermanent: false, handle: null };
+        return { userId: snap.userId, isPermanent: snap.isPermanent === true, handle: snap.handle || null };
+      };
+      host.flags.cardColorSource = 'server';
+      host.flags.auth = (conn && conn.auth) ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
+      host.version = '5.3';
+      host.auth = (conn && conn.auth) || null;
+      if (!conn || !conn.viewer || typeof conn.viewer.userId !== 'string' || !conn.viewer.userId.trim()) {
+        // viewer 가 없으면 화면용 사용자를 확정할 수 없다 → 보호 화면 없이 fail-closed.
+        seed = [];
+        db = { adapter: function () { return conn && conn.adapter ? conn.adapter : null; } };
+        isMock = false;
+        adapterCache = {};
+        if (authUnsubscribe) { try { authUnsubscribe(); } catch (eA00) { /* ignore */ } authUnsubscribe = null; }
+        return false;
+      }
       seed = [{
         userId: conn.viewer.userId, handle: conn.viewer.handle || null, isPermanent: conn.viewer.isPermanent === true,
         card: conn.viewer.card || {}, displayName: conn.viewer.displayName || { ko: '', en: '' }
@@ -477,38 +556,28 @@
       if (bar) bar.style.display = 'none';
       var note = doc.querySelector('.demo-note');
       if (note) note.textContent = '실제 서버 연결 · 테스트 데이터 전용';
-      host.auth = conn.auth || null;
-      // QA round 1 — 로그아웃 뒤 host.session() 이 실제 세션을 따르도록(서버 모드: conn.session).
-      // 세션이 비면 Menu Guide 등이 세션 없음으로 보고 보호 데이터를 즉시 제거한다.
-      if (conn && (typeof conn.session === 'function' || (conn.session && typeof conn.session === 'object'))) {
-        host.session = function () {
-          var s = null;
-          try { s = typeof conn.session === 'function' ? conn.session() : conn.session; } catch (eS) { s = null; }
-          if (s && s.userId) return { userId: s.userId, isPermanent: s.isPermanent === true, handle: s.handle || null };
-          return { userId: null, isPermanent: false, handle: null };
-        };
-      }
-      host.flags.cardColorSource = 'server';
-      host.flags.auth = conn.auth ? { methods: ['email_otp'], logoutScope: 'local', logoutAllScope: 'global' } : null;
-      host.version = '5.3';
       // Stage 5.5 — 인증 상태 변경 구독: SIGNED_OUT(이 탭/다른 탭/전체 로그아웃) → 보호 DOM 즉시 제거.
       if (authUnsubscribe) { try { authUnsubscribe(); } catch (eA0) { /* ignore */ } authUnsubscribe = null; }
-      if (conn && conn.auth && typeof conn.auth.onChange === 'function') {
+      if (conn.auth && typeof conn.auth.onChange === 'function') {
         try {
           authUnsubscribe = conn.auth.onChange(function (evt) {
             if (evt === 'SIGNED_OUT') {
               showLoggedOut('signed_out');
             } else if ((evt === 'SIGNED_IN' || evt === 'USER_UPDATED') && state.mode === 'loggedOut' && sessionValid()) {
-              hydrate(seed[0] && seed[0].userId).then(function () { if (sessionValid()) show('card', {}); });
+              // 재로그인·사용자 변경 → 커넥터 재연결로 새 viewer·세션을 확정한다(이전 사용자 화면 재사용 금지).
+              resumeAfterLogout();
             }
           });
         } catch (eA1) { authUnsubscribe = null; }
       }
+      return true;
     }
 
     var ready = (async function () {
       if (serverFactory) {
-        applyServerConn(await serverFactory.connect());
+        var conn0 = null;
+        try { conn0 = await serverFactory.connect(); } catch (eBootConn) { conn0 = null; }
+        if (!applyServerConn(conn0) || !sessionValid()) { showLoggedOut('signed_out'); return; }
       } else if (!options.skipSeedRelationships) {
         await seedRelationships();
       }
