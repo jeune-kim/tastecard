@@ -100,7 +100,7 @@ archived(*)        --내가 보관 삭제--> 삭제
 
 ```json
 {
-  "userId": "…", "handle": "soyoung_s3", "displayName": {"ko": "김소영", "en": "…"},
+  "userId": "…", "handle": "tester_b_s3", "displayName": {"ko": "가상테스터B", "en": "…"},
   "card": { "nameKo": "…", "likes": ["…"], "…": "기본 10필드" },
   "cardStatus": "preserved | not_consented | revoked | purged",
   "archivedAt": "…", "lastUpdatedAt": "…", "frozen": true,

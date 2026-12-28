@@ -1,7 +1,7 @@
-# TasteCard v3 — Stage 3 통합 노트 (픽희 → 짚희·김지현 님)
+# TasteCard v3 — Stage 3 통합 노트 (픽희 → 짚희·가상테스터A 님)
 
 - 작성: 2026-12-18 (픽희) · 브랜치 `feat/v3.0` (main 병합·배포 없음)
-- 기준 계약: 짚희 Stage 3 API 계약 문서(Stage 1 + Stage 2 delta + Stage 3 delta) + 지현 님 확정 정책(Archive · Block 강화 · 이름 검색 분리)
+- 기준 계약: 짚희 Stage 3 API 계약 문서(Stage 1 + Stage 2 delta + Stage 3 delta) + 가상테스터A 님 확정 정책(Archive · Block 강화 · 이름 검색 분리)
 - 설계·스키마 초안: [`ARCHIVE-BLOCK-STAGE3.md`](./ARCHIVE-BLOCK-STAGE3.md)
 - 파일: `v3/schema_v3.sql` · `v3/store-v3.js` · `tests/sql/run_v3_stage3_tests.py` · `tests/v3/adapter_cases.js` · `migrations/v3.0/*`
 
@@ -66,7 +66,7 @@
 
 ## 4. 짚희에게 확인이 필요한 것
 
-1. **`blocked` 코드 제거** — Stage 2 mock 은 차단 시 `blocked` 를 던집니다. 서버는 `not_found` 로 통일했습니다(지현 님 확정: "차단 여부 추론 불가"). mock·UI 도 `blocked` 를 `not_found` 와 같은 문구로 처리해 주세요. `KNOWN_CODES` 에는 호환을 위해 남겨 두었습니다.
+1. **`blocked` 코드 제거** — Stage 2 mock 은 차단 시 `blocked` 를 던집니다. 서버는 `not_found` 로 통일했습니다(가상테스터A 님 확정: "차단 여부 추론 불가"). mock·UI 도 `blocked` 를 `not_found` 와 같은 문구로 처리해 주세요. `KNOWN_CODES` 에는 호환을 위해 남겨 두었습니다.
 2. **`request_stage` 의 요청자 시점** — 요청자는 `intro` 키 없이 `requestId`·`requestDirection:'out'`·`requestExpiresAt` 만 받습니다. UI 가 "보낸 요청" 화면을 `people.get` 으로 그린다면 이 필드로 그려 주세요(내 소개 내용은 `requests.list({direction:'out'})` 에 있습니다).
 3. **`ArchiveEntryDTO` 의 `frozen`** — 계약에 없던 필드입니다("업데이트 중단" 표시). UI 가 `cardStatus` 로만 판단해도 되고, `frozen:true` 를 쓰면 됩니다.
 4. **동의 없는 Archive 의 표시** — `cardStatus='not_consented'` 이면 `displayName`·`card` 가 null 입니다. 화면에서 "상대가 보존에 동의하지 않아 명함을 보관하지 않았습니다 + 내 메모/그룹만 표시"로 안내해 주세요.

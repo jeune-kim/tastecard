@@ -1,7 +1,7 @@
-# TasteCard v3 — Stage 4A.1 통합 검토 (픽희 → 짚희·김지현 님)
+# TasteCard v3 — Stage 4A.1 통합 검토 (픽희 → 짚희·가상테스터A 님)
 
 - 작성: 2026-12-18 (픽희) · 브랜치 `feat/v3.0` (기준 HEAD `d7b0ef7`) · main 병합·운영 DB 변경·배포 없음
-- 입력: 짚희 Stage 4A 검토 회신(2026-12-18) + 지현 님 사용자 검수 결과 + 12-18 추가 확정 정책
+- 입력: 짚희 Stage 4A 검토 회신(2026-12-18) + 가상테스터A 님 사용자 검수 결과 + 12-18 추가 확정 정책
 - 기준 파일: `v3/schema_v3.sql` · `v3/store-v3.js` · `app.js`(호스트 브리지) · `v3/HOST` 계약은 §5
 - 테스트: `tests/sql/run_v3_sql_tests.py` · `tests/sql/run_v3_stage3_tests.py`(§16 신규) · `tests/v3/adapter_cases.js` · `tests/v3/host_bridge_browser.py`(신규)
 - `v3_settings.schema_version` 은 `3.0-stage3` 유지(추가형 변경). `config.js` 의 빈 키·`V3.enabled:false`·`CAPTCHA:null` 그대로.
@@ -82,7 +82,7 @@
 ### 2-5. 보낸 요청(outgoing) 다섯 상태 조회·구분 ✅ 보완
 
 - `tastecard_v3_list_follow_requests(p_direction, p_cursor, p_limit, p_status)` — **`p_status` 선택 필터 추가**(`pending|accepted|rejected|cancelled|expired`, null=전체), 반환에 **`status`**(적용된 필터)와 **`counts`**(방향별 상태별 건수, 필터 전) 추가. 기존 3인자 호출과 하위 호환(구 시그니처는 DROP 후 4인자로 재생성).
-- 상태 문자열은 계약·mock 과 같이 **`cancelled`**(영국식, 두 개 l)입니다. 지현 님 회신의 `canceled` 표기는 이 값과 같은 의미 — mock/UI 매핑도 `cancelled` 로 맞춰 주세요(`request-flow.js` 는 이미 `cancelled` 매핑).
+- 상태 문자열은 계약·mock 과 같이 **`cancelled`**(영국식, 두 개 l)입니다. 가상테스터A 님 회신의 `canceled` 표기는 이 값과 같은 의미 — mock/UI 매핑도 `cancelled` 로 맞춰 주세요(`request-flow.js` 는 이미 `cancelled` 매핑).
 - 다섯 상태 모두 종결 요청도 목록에 그대로 남습니다(차단 관계만 제외). 각 항목 DTO 에 `status`, `respondedAt` 포함. 종결 요청에는 `intro`·`sourceGathering` 키와 `requester.card`/`contact`/`allergy` 가 없습니다(기존 규칙 유지).
 - 어댑터: `requests.list({direction, cursor, limit, status})` → `p_status` 전달, 반환에 `status`·`counts` 유지.
 - 테스트: §16-2 (보낸 요청에 다섯 상태 모두 · counts · status 필터 · 잘못된 status `invalid_input` · 종결 DTO 키 없음), adapter `requests.list` 테스트.

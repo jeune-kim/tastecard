@@ -677,6 +677,23 @@
     try { global.localStorage.removeItem(EMAIL_OTP_KEY); } catch (e) { /* ignore */ }
   }
 
+  /* ---------- Stage 5.5 보안 보완 — 로그아웃 잔존 정리 (2026-12-27) ----------
+     · 대기 중인 이메일 OTP 상태(이메일 주소 = 개인정보)와 이 탭 세션 보관 초대 토큰을 지웁니다.
+     · 앱 테마·명함 색 캐시는 민감정보가 아니므로 남깁니다(내 화면 설정). */
+  function clearAuthResidue() {
+    clearEmailOtp();
+    try {
+      if (global.sessionStorage) {
+        var keys = [];
+        for (var i = 0; i < global.sessionStorage.length; i++) {
+          var k = global.sessionStorage.key(i);
+          if (k && k.indexOf(INVITE_KEY_PREFIX) === 0) keys.push(k);
+        }
+        for (var j = 0; j < keys.length; j++) global.sessionStorage.removeItem(keys[j]);
+      }
+    } catch (e) { /* ignore */ }
+  }
+
   function applySession(ns, created) {
     var id = ns.user.id;
     var prev = readStoredUid();
@@ -1270,6 +1287,7 @@
           session.anonymous = null;
           session.ready = true;
           storeUid('');
+          clearAuthResidue();
           return { ok: true, scope: scope };
         }).catch(function (err) { throw mapError(err); });
       },
@@ -1289,6 +1307,7 @@
               session.anonymous = null;
               session.ready = true;
               storeUid('');
+              clearAuthResidue();
             }
             cb(evt, { userId: session.userId, anonymous: session.anonymous });
           });
@@ -2602,7 +2621,7 @@
   function demoPeople() {
     return [
       {
-        nameKo: '김소영', nameEn: 'So-young Kim',
+        nameKo: '가상테스터B', nameEn: 'Tester B',
         likes: ['이탈리안', '사시미·일식', '브런치', '와인 페어링'],
         avoids: ['과하게 매운 음식'],
         drinkPrefs: ['와인', '사케'],

@@ -68,9 +68,9 @@ def toast_text(pg):
         return ""
 
 
-def fill_card(pg, name="김지현", extra=True):
+def fill_card(pg, name="가상테스터A", extra=True):
     pg.fill('[data-field="nameKo"]', name)
-    pg.fill('[data-field="nameEn"]', "Ji-hyun Kim")
+    pg.fill('[data-field="nameEn"]', "Tester A")
     pg.click('[data-chips="likes"] .chip[data-value="이탈리안"]')
     pg.click('[data-chips="avoids"] .chip[data-value="고수"]')
     pg.click('[data-chips="notes"] .chip[data-value="조용한 자리 선호"]')
@@ -109,7 +109,7 @@ def gathering_by_slug(pg, slug):
 def make_host(pg, title="연말 와인 모임", region="서초 · 강남", with_card=True):
     """방장 카드 → 모임 생성(동의 체크) → (slug, token, url) 반환."""
     if with_card:
-        fill_card(pg, "김지현")
+        fill_card(pg, "가상테스터A")
         pg.click('button[type="submit"]')
         pg.wait_for_timeout(300)
     pg.goto(BASE + "#/host", wait_until="networkidle")
@@ -272,11 +272,11 @@ def main():
         r.section("4. 내 카드 · 공유 개인정보 기본값")
         ctx2 = browser.new_context(viewport={"width": 1440, "height": 1000})
         pg4, errs4 = open_page(ctx2, "#/new")
-        fill_card(pg4, "김지현")
+        fill_card(pg4, "가상테스터A")
         pg4.click(".back-details > summary")
         pg4.wait_for_timeout(200)
         pg4.fill('[data-field="role"]', "Principal Professional")
-        pg4.fill('[data-field="contact"]', "to.jihyun@gmail.com")
+        pg4.fill('[data-field="contact"]', "tester.a@example.com")
         pg4.click('button[type="submit"]')
         pg4.wait_for_timeout(500)
         r.check("입력 완료 후 내 카드 화면으로 이동", "#/me" in pg4.url)
@@ -297,9 +297,9 @@ def main():
         }""")
         r.check("공유 링크는 연락처를 기본 제외", decoded["def"]["contact"] == "" and decoded["def"]["allergies"] == [], json.dumps(decoded["def"], ensure_ascii=False)[:200])
         r.check("공유 링크는 알레르기를 기본 제외", "갑각류" not in json.dumps(decoded["def"], ensure_ascii=False))
-        r.check("옵션을 주면 링크에 연락처·알레르기가 포함", decoded["full"]["contact"] == "to.jihyun@gmail.com" and decoded["full"]["allergies"] == ["갑각류", "땅콩"], json.dumps(decoded["full"], ensure_ascii=False)[:200])
+        r.check("옵션을 주면 링크에 연락처·알레르기가 포함", decoded["full"]["contact"] == "tester.a@example.com" and decoded["full"]["allergies"] == ["갑각류", "땅콩"], json.dumps(decoded["full"], ensure_ascii=False)[:200])
         r.check("텍스트 공유도 연락처·알레르기를 기본 제외", "연락처" not in decoded["txtDef"] and "Allergy" not in decoded["txtDef"], decoded["txtDef"][:200])
-        r.check("텍스트 공유 옵션 포함 시 연락처·알레르기 표시", "to.jihyun@gmail.com" in decoded["txtFull"] and "갑각류" in decoded["txtFull"], decoded["txtFull"][:220])
+        r.check("텍스트 공유 옵션 포함 시 연락처·알레르기 표시", "tester.a@example.com" in decoded["txtFull"] and "갑각류" in decoded["txtFull"], decoded["txtFull"][:220])
 
         # 공유 모달 — 기본 체크 해제 + 정확한 안내 문구
         pg4.click("#meCopyLink")
@@ -333,10 +333,10 @@ def main():
             };
         }""")
         r.check("기본 PNG/카드에는 연락처·ALLEGY 가 그려지지 않는다",
-                "to.jihyun@gmail.com" not in png_info["plainMarkup"] and "갑각류" not in png_info["plainMarkup"] and "ALLERGY" not in png_info["plainMarkup"],
+                "tester.a@example.com" not in png_info["plainMarkup"] and "갑각류" not in png_info["plainMarkup"] and "ALLERGY" not in png_info["plainMarkup"],
                 png_info["plainMarkup"][:200])
         r.check("원본 카드에는 연락처·알레르기가 그려진다",
-                "to.jihyun@gmail.com" in png_info["fullMarkup"] and "갑각류" in png_info["fullMarkup"], png_info["fullMarkup"][:200])
+                "tester.a@example.com" in png_info["fullMarkup"] and "갑각류" in png_info["fullMarkup"], png_info["fullMarkup"][:200])
         r.check("연락처·알레르기를 빼면(소속 없음) 뒷면이 필요 없어 한 면만 저장", png_info["plainBack"] == 1, json.dumps(png_info)[:200])
         r.check("포함하면 앞+뒷면 두 면이 된다", png_info["fullBack"] == 2, json.dumps(png_info)[:200])
         r.check("PNG 폭 2160 유지", png_info["width"] == 2160, json.dumps(png_info)[:200])
@@ -404,7 +404,7 @@ def main():
         r.section("6. 모임방 생성 · 공유 동의 · 초대 토큰")
         ctx4 = browser.new_context(viewport={"width": 1440, "height": 1100})
         host, herrs = open_page(ctx4, "#/new")
-        fill_card(host, "김지현")
+        fill_card(host, "가상테스터A")
         host.click(".back-details > summary")
         host.wait_for_timeout(200)
         host.fill('[data-field="role"]', "Principal Professional")
@@ -520,7 +520,7 @@ def main():
             return out;
         }""", [gid, host_card_id])
         r.check("남의 카드는 삭제되지 않고 오류를 돌려준다", res.get("deleteError") and res.get("hostOwned"), json.dumps(res, ensure_ascii=False)[:250])
-        r.check("내 카드는 새로 만들고 남의 카드는 그대로", res["cards"].count("김지현") == 1 and "게스트2" in res["cards"], str(res["cards"]))
+        r.check("내 카드는 새로 만들고 남의 카드는 그대로", res["cards"].count("가상테스터A") == 1 and "게스트2" in res["cards"], str(res["cards"]))
 
         res = guest.evaluate("async (gid) => { try { await TasteCardStore.closeGathering(gid); return 'closed'; } catch (e) { return e.message; } }", gid)
         r.check("게스트는 모임을 종료할 수 없다", "방장만" in res, res)
@@ -583,7 +583,7 @@ def main():
         host.wait_for_timeout(600)
         r.check("방장 카드에도 공유 동의 상태가 표시된다", "참석자에게 공유 중" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
 
-        before = guest.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '김지현'); return h ? {contact: h.contact, allergies: h.allergies, redacted: h.redacted} : null; }", gid)
+        before = guest.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '가상테스터A'); return h ? {contact: h.contact, allergies: h.allergies, redacted: h.redacted} : null; }", gid)
         r.check("동의한 방장의 연락처·알레르기가 게스트에게 보인다", before and before["contact"] == "host@example.com" and "갑각류" in before["allergies"], json.dumps(before, ensure_ascii=False))
 
         host.click('[data-act="card-off"]')
@@ -592,12 +592,12 @@ def main():
         host.click("#confirmYes")
         host.wait_for_timeout(900)
         r.check("철회 후 상태 문구가 바뀐다", "공유 철회됨" in host.inner_text("#gJoin"), host.inner_text("#gJoin")[:300])
-        after = guest.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '김지현'); return h ? {contact: h.contact, allergies: h.allergies, redacted: h.redacted} : null; }", gid)
+        after = guest.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '가상테스터A'); return h ? {contact: h.contact, allergies: h.allergies, redacted: h.redacted} : null; }", gid)
         r.check("기본 공유를 철회하면 게스트에게 카드 자체가 사라진다", after is None, json.dumps(after, ensure_ascii=False))
-        own = host.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '김지현'); return {contact: h.contact, allergies: h.allergies}; }", gid)
+        own = host.evaluate("async (gid) => { const cs = await TasteCardStore.listCards(gid); const h = cs.find(c => c.nameKo === '가상테스터A'); return {contact: h.contact, allergies: h.allergies}; }", gid)
         r.check("철회해도 내 카드 내용은 지워지지 않는다", own["contact"] == "host@example.com" and "갑각류" in own["allergies"], json.dumps(own, ensure_ascii=False))
 
-        rev = host.evaluate("async (gid) => { try { await TasteCardStore.saveCard(gid, {nameKo:'김지현'}, {}); return 'ok'; } catch(e){ return e.message; } }", gid)
+        rev = host.evaluate("async (gid) => { try { await TasteCardStore.saveCard(gid, {nameKo:'가상테스터A'}, {}); return 'ok'; } catch(e){ return e.message; } }", gid)
         r.check("동의를 철회한 뒤에는 동의 없이 카드를 저장할 수 없다", "동의" in rev, rev)
 
         host.click('[data-act="card-on"]')
@@ -898,7 +898,7 @@ def main():
         # 모임방 · 대시보드 스크린샷 (데모 시드)
         c = browser.new_context(viewport={"width": 1440, "height": 1100})
         p6, e6 = open_page(c, "#/new")
-        fill_card(p6, "김지현")
+        fill_card(p6, "가상테스터A")
         p6.click('button[type="submit"]')
         p6.wait_for_timeout(250)
         p6.goto(BASE + "#/host", wait_until="networkidle")
@@ -924,7 +924,7 @@ def main():
 
         m = browser.new_context(viewport={"width": 390, "height": 860})
         p7, e7 = open_page(m, "#/new")
-        fill_card(p7, "김지현")
+        fill_card(p7, "가상테스터A")
         p7.click('button[type="submit"]')
         p7.wait_for_timeout(250)
         p7.goto(BASE + "#/me", wait_until="networkidle")
@@ -1055,8 +1055,8 @@ def main():
         # (2) 카드 저장은 RPC 로만 + p_consent
         res = p8.evaluate("""async () => {
             window.__calls.length = 0;
-            window.__cfg.rpc = { tastecard_save_card: { data: { id:'c1', gathering_id:'g1', owner_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name_ko:'김지현', likes:['한식'], drink_preferences:['와인'], allergies:['땅콩'], schema_version:2, theme:'ivory' } } };
-            const saved = await TasteCardStore.saveCard('g1', {nameKo:'김지현', likes:['한식'], drinkPrefs:['와인'], allergies:['땅콩']}, {consent:true});
+            window.__cfg.rpc = { tastecard_save_card: { data: { id:'c1', gathering_id:'g1', owner_id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name_ko:'가상테스터A', likes:['한식'], drink_preferences:['와인'], allergies:['땅콩'], schema_version:2, theme:'ivory' } } };
+            const saved = await TasteCardStore.saveCard('g1', {nameKo:'가상테스터A', likes:['한식'], drinkPrefs:['와인'], allergies:['땅콩']}, {consent:true});
             const calls = window.__calls.filter(c => c[0] !== 'auth.getSession');
             return {saved, calls, sess: TasteCardStore.session()};
         }""")
@@ -1112,12 +1112,12 @@ def main():
         # (4) 목록은 cards_view 에서
         res = p8.evaluate("""async () => {
             window.__calls.length = 0;
-            window.__cfg.select = { cards_view: { data: [{id:'c1', gathering_id:'g1', owner_id:'aaaa', name_ko:'김지현', contact:'', allergies:[], allergy_none:false, allergy_state:'private', contact_shared:false, allergy_shared:false, owner_consent_shared:false, owner_consent_contact:false, owner_consent_allergy:false, likes:['한식']}], error:null } };
+            window.__cfg.select = { cards_view: { data: [{id:'c1', gathering_id:'g1', owner_id:'aaaa', name_ko:'가상테스터A', contact:'', allergies:[], allergy_none:false, allergy_state:'private', contact_shared:false, allergy_shared:false, owner_consent_shared:false, owner_consent_contact:false, owner_consent_allergy:false, likes:['한식']}], error:null } };
             const cards = await TasteCardStore.listCards('g1');
             return {cards, froms: window.__calls.filter(c=>c[0]==='from').map(c=>c[1])};
         }""")
         r.check("카드 목록은 cards_view(동의 범위가 적용된 뷰)에서 읽는다", res["froms"] == ["cards_view"], str(res["froms"]))
-        r.check("뷰 응답이 카드 객체로 매핑된다", res["cards"][0]["nameKo"] == "김지현" and res["cards"][0]["ownerConsentShared"] is False and res["cards"][0]["allergyState"] == "private")
+        r.check("뷰 응답이 카드 객체로 매핑된다", res["cards"][0]["nameKo"] == "가상테스터A" and res["cards"][0]["ownerConsentShared"] is False and res["cards"][0]["allergyState"] == "private")
 
         # (5) 오류 매핑
         res = p8.evaluate("""async () => {
@@ -1683,11 +1683,11 @@ def main():
         ctx_o = browser.new_context(viewport={"width": 1440, "height": 1000})
         og, errs_o = open_page(ctx_o, "#/new")
         fresh(og, "#/new")
-        fill_card(og, "김지현")
+        fill_card(og, "가상테스터A")
         og.click('#buildFormHost button[type="submit"]')
         og.wait_for_timeout(350)
         orig = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
-        r.check("개인 원본은 브라우저 localStorage 에 저장된다", orig and orig["nameKo"] == "김지현", orig)
+        r.check("개인 원본은 브라우저 localStorage 에 저장된다", orig and orig["nameKo"] == "가상테스터A", orig)
 
         slug_a, token_a, url_a = make_host(og, title="첫 모임", with_card=False)
         r.check("모임 A 생성", bool(slug_a), slug_a)
@@ -1760,7 +1760,7 @@ def main():
         og.wait_for_timeout(600)
         after_exp = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
         r.check("만료된 모임을 열어도 개인 원본은 남는다",
-                after_exp and after_exp.get("nameKo") == "김지현", after_exp)
+                after_exp and after_exp.get("nameKo") == "가상테스터A", after_exp)
 
         # 다른 탭(다른 참석자) — 초대 링크로 참여, 원본 불러오기 · 나가기 · 강제 퇴장
         tab2 = ctx_o.new_page()
@@ -1769,21 +1769,21 @@ def main():
         tab2.goto(BASE + "#g/%s?t=%s" % (slug_a, token_a), wait_until="networkidle")
         tab2.wait_for_timeout(600)
         pref = tab2.evaluate("() => document.querySelector('#joinFormHost [data-field=\"nameKo\"]') ? document.querySelector('#joinFormHost [data-field=\"nameKo\"]').value : ''")
-        r.check("같은 브라우저의 다른 탭도 개인 원본 이름을 불러온다(반복 사용)", pref == "김지현", pref)
+        r.check("같은 브라우저의 다른 탭도 개인 원본 이름을 불러온다(반복 사용)", pref == "가상테스터A", pref)
         if tab2.locator('#joinFormHost .consent-check').count():
             tab2.click('#joinFormHost .consent-check')
             tab2.check("#consentAdult", force=True)
         submit_join(tab2, 900)
         joined_ok = tab2.evaluate("() => !!document.querySelector('[data-act=\"leave\"]')")
         orig_tab = tab2.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
-        r.check("다른 참석자로 참여해도 개인 원본은 그대로", joined_ok and orig_tab and orig_tab.get("nameKo") == "김지현", orig_tab)
+        r.check("다른 참석자로 참여해도 개인 원본은 그대로", joined_ok and orig_tab and orig_tab.get("nameKo") == "가상테스터A", orig_tab)
         # 나가기
         tab2.click('[data-act="leave"]')
         tab2.wait_for_timeout(250)
         tab2.click("#confirmYes")
         tab2.wait_for_timeout(800)
         after_leave = tab2.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
-        r.check("모임을 나가도 개인 원본은 남는다", after_leave and after_leave.get("nameKo") == "김지현", after_leave)
+        r.check("모임을 나가도 개인 원본은 남는다", after_leave and after_leave.get("nameKo") == "가상테스터A", after_leave)
 
         # 방장이 참석자를 강제 퇴장 → 그 브라우저의 원본도 남는다
         tab2.goto(BASE + "#g/%s?t=%s" % (slug_a, token_a), wait_until="networkidle")
@@ -1805,7 +1805,7 @@ def main():
             print("  (kick failed: %s)" % exc)
         after_kick = tab2.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
         r.check("강제 퇴장 뒤에도 그 브라우저의 개인 원본은 남는다",
-                kicked and after_kick and after_kick.get("nameKo") == "김지현", after_kick)
+                kicked and after_kick and after_kick.get("nameKo") == "가상테스터A", after_kick)
         tab2.close()
 
         # 모임 종료 후 원본 유지 (방장)
@@ -1821,17 +1821,17 @@ def main():
         except Exception as exc:
             print("  (close failed: %s)" % exc)
         after_close = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
-        r.check("모임을 종료해도 개인 원본은 남는다", closed and after_close and after_close.get("nameKo") == "김지현", after_close)
+        r.check("모임을 종료해도 개인 원본은 남는다", closed and after_close and after_close.get("nameKo") == "가상테스터A", after_close)
 
         # 익명 세션/브라우저 상태 초기화 후 원본 유지 · 새 세션에서 정상 동작
         og.evaluate("() => { sessionStorage.clear(); localStorage.removeItem('tastecard.auth.uid'); localStorage.removeItem('tastecard.auth'); }")
         og.reload(wait_until="networkidle")
         og.wait_for_timeout(300)
         after_reset = og.evaluate("() => JSON.parse(localStorage.getItem('tastecard.mycard.v1'))")
-        r.check("익명 세션이 초기화돼도 개인 원본은 남는다", after_reset and after_reset.get("nameKo") == "김지현", after_reset)
+        r.check("익명 세션이 초기화돼도 개인 원본은 남는다", after_reset and after_reset.get("nameKo") == "가상테스터A", after_reset)
         og.goto(BASE + "#/me", wait_until="networkidle")
         og.wait_for_timeout(350)
-        r.check("원본 초기화 뒤에도 내 카드 화면이 정상 동작한다", "김지현" in og.inner_text("#meStage"), og.inner_text("#meStage")[:160])
+        r.check("원본 초기화 뒤에도 내 카드 화면이 정상 동작한다", "가상테스터A" in og.inner_text("#meStage"), og.inner_text("#meStage")[:160])
         r.check("v2.4 개인 원본/사본 구간에 페이지 오류가 없다", not (errs_o + errs_t2), (errs_o + errs_t2)[:3])
         ctx_o.close()
 

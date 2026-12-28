@@ -15,6 +15,10 @@
      로그아웃(세션 삭제) 0행 · session_id claim 누락 0행 · anon 0행
   D. 메모 FK 제거 보강: 임의 UID 메모 생성 차단(not_followed) · 팔로우 관계 메모 저장 ·
      타인 메모 무단 조회 0행 · rate limit(rl:note 300/h) 우회 없음
+  E. Stage 5.5 계정 삭제 로컬 보강(2026-12-27): 호스트 삭제 → 모임 종료·초대 무효 · 즉시 파기 ·
+     삭제 계정 기존 토큰 차단(session_alive false·RPC 403·RLS 0행·realtime 세션 topic 0행) ·
+     동일 이메일 재가입(새 UID)이 이전 UID 데이터와 연결되지 않음 · 보존 메모 정책 유지
+  F. verify.sql §22
 
 실행:
     python3 -m http.server 8811 --bind 127.0.0.1   (tastecard-web 루트)
@@ -308,9 +312,121 @@ def main():
         db.as_owner()
 
         # ============================================================
-        r.section("E. verify.sql §22")
+        r.section("E. 계정 삭제 · 동일 이메일 재가입 비연결 · 삭제 계정 기존 토큰 차단 (Stage 5.5 로컬 보강)")
+        # 준비: H·A 세션 복구(로그인) · H 호스트 모임 + 초대 토큰 · A→H 팔로우/메모(기존 D2)
+        db.as_owner()
+        db.exec("insert into auth.sessions (id, user_id) values ('%s','%s') on conflict (id) do nothing" % (H, H))
+        db.exec("insert into auth.sessions (id, user_id) values ('%s','%s') on conflict (id) do nothing" % (A, A))
+        db.exec("insert into public.follows (follower_id, followee_id) values ('%s','%s') on conflict do nothing" % (A, H))
+        set_claims(db, H)
+        g_h = result(db.rpc("tastecard_create_gathering", {
+            "p_title": "Stage 5.5 삭제 검증 모임(가상)", "p_default_region": "서초",
+            "p_max_members": 30, "p_adult_confirmed": True}))
+        gid55 = g_h.get("id")
+        tok55 = result(db.rpc("tastecard_get_invite_token", {"p_gathering": gid55})).get("invite_token") if gid55 else None
+        db.as_owner()
+        r.check("E1 준비 — H 호스트 모임 · 초대 토큰 · A→H 팔로우/메모(내용 유지)",
+                bool(gid55) and bool(tok55)
+                and cnt(db, "select count(*)::int as n from public.personal_notes where owner_id=$1 and followee_id=$2 and note=$3",
+                        [A, H, "A가 H에게 남긴 메모"]) == 1,
+                (gid55, tok55))
+
+        # H 삭제(본인 세션으로)
+        db.exec("delete from realtime.messages;")
+        set_claims(db, H)
+        del55 = result(db.rpc("tastecard_v3_delete_my_profile", {"p_confirm": True}))
+        db.as_owner()
+        r.check("E2 호스트 삭제 — deleted·authAccountDeleted · 호스트 모임 종료 · 초대 무효(행 0) · H 세션/유저 0",
+                del55.get("ok") is True and del55.get("deleted") is True and del55.get("authAccountDeleted") is True
+                and (del55.get("gatheringsClosed") or 0) >= 1
+                and one(db.q("select status from public.gatherings where id=$1", [gid55])).get("status") == "closed"
+                and cnt(db, "select count(*)::int as n from public.gathering_invites where gathering_id=$1", [gid55]) == 0
+                and cnt(db, "select count(*)::int as n from auth.sessions where user_id=$1", [H]) == 0
+                and cnt(db, "select count(*)::int as n from auth.users where id=$1", [H]) == 0, del55)
+
+        # 삭제 계정 기존 토큰: 세션 생존 false · 보호 RPC 403 · RLS 0행 · realtime 세션 topic 0행
+        set_claims(db, H, H)
+        sa = one(db.q("select public.tastecard_v3_session_alive() as v")).get("v")
+        mp = db.rpc("tastecard_v3_get_my_profile", {})
+        db.as_owner()
+        r.check("E3 삭제 계정 기존 JWT — session_alive false · 보호 RPC 403 session_expired(계정 부활 0)",
+                sa is False and err_hint(mp) == "session_expired"
+                and cnt(db, "select count(*)::int as n from auth.users where id=$1", [H]) == 0,
+                (sa, err_hint(mp)))
+        set_claims(db, H, H)
+        db.exec("select set_config('realtime.topic', 'session:%s', false);" % H)
+        rm_old = one(db.q("select count(*)::int as n from realtime.messages where topic=$1", ["session:%s" % H])).get("n")
+        rls_old = one(db.q("select count(*)::int as n from public.profile_cards")).get("n")
+        db.as_owner()
+        r.check("E4 삭제 계정 기존 JWT — realtime.messages 자기 세션 topic 0행(RLS) · 직접 SELECT profile_cards 0행",
+                (rm_old or 0) == 0 and (rls_old or 0) == 0, (rm_old, rls_old))
+
+        # 즉시 파기 — H 명함·연락처·알레르기·멤버십·팔로우·요청·차단 0행
+        purge = {
+            "profile_cards": "user_id=$1",
+            "gathering_members": "user_id=$1",
+            "follows": "follower_id=$1 or followee_id=$1",
+            "follow_requests": "requester_id=$1 or target_id=$1",
+            "blocks": "blocker_id=$1 or blocked_id=$1",
+        }
+        left = {t: cnt(db, "select count(*)::int as n from public.%s where %s" % (t, cond), [H]) for t, cond in purge.items()}
+        left["cards"] = cnt(db, "select count(*)::int as n from public.cards where owner_id=$1", [H])
+        left["card_contact"] = cnt(db, "select count(*)::int as n from public.card_contact where owner_id=$1", [H])
+        left["card_allergy"] = cnt(db, "select count(*)::int as n from public.card_allergy where owner_id=$1", [H])
+        r.check("E5 삭제 즉시 파기 — H 프로필·모임명함·연락처·알레르기·멤버십·팔로우·요청·차단 0행",
+                all(v == 0 for v in left.values()), left)
+
+        # 보존 정책(무변경) — 타인 A 가 H 에게 쓴 비공개 메모는 내용 그대로 · 삭제 H 의 프로필은 not_found
+        set_claims(db, A)
+        gn55 = result(db.rpc("tastecard_v3_get_note", {"p_user": H}))
+        gs55 = db.rpc("tastecard_v3_get_shared_profile", {"p_user": H})
+        db.as_owner()
+        r.check("E6 보존 메모 정책 유지 — A→H 비공개 메모 내용 그대로(get_note) · 삭제 계정 프로필 not_found",
+                gn55.get("note") == "A가 H에게 남긴 메모" and err_hint(gs55) == "not_found", (gn55, err_hint(gs55)))
+
+        # 동일 이메일 재가입 → 새 UID(H2). 이전 H 와 자동 연결 0
+        H2 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        db.as_perm(H2, MAIL[H])
+        db.as_owner()
+        r.check("E7 동일 이메일 재가입 — 새 auth.users 행(H2) 생성 · H2 ≠ H · 이메일 동일",
+                cnt(db, "select count(*)::int as n from auth.users where id=$1 and email=$2", [H2, MAIL[H]]) == 1 and H2 != H,
+                (H2, MAIL[H]))
+        set_claims(db, H2)
+        sa2 = one(db.q("select public.tastecard_v3_session_alive() as v")).get("v")
+        prof2 = result(db.rpc("tastecard_v3_get_my_profile", {}))
+        gl2 = result(db.rpc("tastecard_v3_list_gatherings", {"p_limit": 50}))
+        note2 = result(db.rpc("tastecard_v3_get_note", {"p_user": A}))
+        db.as_owner()
+        prof_txt = json.dumps(prof2, ensure_ascii=False)
+        r.check("E8 재가입 새 UID 프로필 — session_alive true · 새 계정은 빈 상태(이전 핸들·명함·모임 0 · A 메모 비연결)",
+                sa2 is True
+                and HANDLE[H] not in prof_txt
+                and (prof2.get("exists") is False or not (prof2.get("card") or {}).get("nameKo"))
+                and len(gl2.get("items") or []) == 0
+                and (note2.get("note") in (None, ""))
+                and cnt(db, "select count(*)::int as n from public.personal_notes where followee_id=$1", [H2]) == 0,
+                (sa2, prof_txt[:160], len(gl2.get("items") or []), note2))
+        set_claims(db, H2)
+        old_prof = db.rpc("tastecard_v3_get_shared_profile", {"p_user": H})
+        old_note = result(db.rpc("tastecard_v3_get_note", {"p_user": H}))
+        db.as_owner()
+        r.check("E9 재가입 계정은 이전 UID 데이터와 연결되지 않는다 — 옛 H 프로필 not_found · H2→H 메모 0 · H2 팔로우 0",
+                err_hint(old_prof) == "not_found"
+                and (old_note.get("note") in (None, ""))
+                and cnt(db, "select count(*)::int as n from public.follows where follower_id=$1 or followee_id=$1", [H2]) == 0,
+                (err_hint(old_prof), old_note))
+        # 삭제 계정 토큰은 재가입 뒤에도 차단 유지
+        set_claims(db, H, H)
+        sa_old2 = one(db.q("select public.tastecard_v3_session_alive() as v")).get("v")
+        mp_old2 = db.rpc("tastecard_v3_get_my_profile", {})
+        db.as_owner()
+        r.check("E10 동일 이메일 재가입 뒤에도 삭제 계정(H) 기존 토큰은 계속 차단 — session_alive false · 403 session_expired",
+                sa_old2 is False and err_hint(mp_old2) == "session_expired", (sa_old2, err_hint(mp_old2)))
+
+        # ============================================================
+        r.section("F. verify.sql §22")
         verify_sql = db.p.evaluate("fetch('/migrations/v3.0/verify.sql').then(r => r.text())")
-        r.check("E1 verify.sql 에 §22 Stage 5.5 확인이 있다(stage55_realtime_session_topic · stage55_session_topic_policy)",
+        r.check("F1 verify.sql 에 §22 Stage 5.5 확인이 있다(stage55_realtime_session_topic · stage55_session_topic_policy)",
                 "stage55_realtime_session_topic" in verify_sql and "stage55_session_topic_policy" in verify_sql, None)
 
         browser.close()

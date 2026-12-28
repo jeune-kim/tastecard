@@ -27,8 +27,8 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_v3_sql_tests import Db, Runner, card_payload, err_code, err_hint, err_msg, result
 
-U1 = "11111111-1111-4111-8111-111111111111"   # 지현 — 보존 동의 ON
-U2 = "22222222-2222-4222-8222-222222222222"   # 소영 — 보존 동의 OFF
+U1 = "11111111-1111-4111-8111-111111111111"   # 가상테스터A — 보존 동의 ON
+U2 = "22222222-2222-4222-8222-222222222222"   # 가상테스터B — 보존 동의 OFF
 U3 = "33333333-3333-4333-8333-333333333333"   # 상대
 U4 = "44444444-4444-4444-8444-444444444444"   # 모르는 사람
 U5 = "55555555-5555-4555-8555-555555555555"   # 모임용 / 기타
@@ -37,7 +37,7 @@ U7 = "77777777-7777-4777-8777-777777777777"
 U8 = "88888888-8888-4888-8888-888888888888"
 
 EMAIL = {
-    U1: "jihyun@example.com", U2: "soyoung@example.com", U3: "third@example.com",
+    U1: "tester.a@example.com", U2: "tester.b@example.com", U3: "third@example.com",
     U4: "stranger@example.com", U5: "five@example.com", U6: "six@example.com",
     U7: "seven@example.com", U8: "eight@example.com",
 }
@@ -117,8 +117,8 @@ def main():
 
         # ============================================================
         r.section("1. 준비 — 명함 4장")
-        make_profile(db, U1, "jihyun_s3", "김지현")
-        make_profile(db, U2, "soyoung_s3", "김소영")
+        make_profile(db, U1, "tester_a_s3", "가상테스터A")
+        make_profile(db, U2, "tester_b_s3", "가상테스터B")
         make_profile(db, U3, "third_s3", "박상대")
         make_profile(db, U4, "stranger_s3", "이모름")
         make_profile(db, U5, "five_s3", "오번")
@@ -215,7 +215,7 @@ def main():
                           from public.archive_entries where owner_id=$1 and subject_id=$2""", [U1, U2])
         card = (row or {}).get("card") or {}
         r.check("Archive 행이 같은 트랜잭션에서 생겼다(card_status=preserved)", (row or {}).get("card_status") == "preserved", row)
-        r.check("보존된 명함에 기본 필드가 들어 있다", card.get("nameKo") == "김소영" and "likes" in card, card)
+        r.check("보존된 명함에 기본 필드가 들어 있다", card.get("nameKo") == "가상테스터B" and "likes" in card, card)
         r.check("Archive 에 연락처·알레르기 키가 없다",
                 not ({"contact", "allergies", "allergyStatus", "allergy"} & set(card.keys())), list(card.keys()))
         r.check("마지막 업데이트 날짜가 명함의 updated_at 과 같다",
@@ -361,13 +361,13 @@ def main():
         db.exec(f"""insert into public.follow_requests (requester_id, target_id, status)
                     values ('{U2}', '{U1}', 'pending')""")
         req_id = one_row(db.q("select id from public.follow_requests where requester_id=$1 and target_id=$2 and status='pending'", [U2, U1])).get("id")
-        db.exec(f"""insert into public.follow_request_intros (request_id, company) values ('{req_id}', 'SDI')""")
+        db.exec(f"""insert into public.follow_request_intros (request_id, company) values ('{req_id}', '샘플컴퍼니')""")
         # 양쪽 Archive 에 상대 명함이 있는 상태(받는 쪽 Archive 도 함께 지우는지 확인).
         #  [R-01 반영 · 픽스처] preserved 행은 card 안에 유효한 cardColor 문자열을 반드시 가져야 한다
         #  (archive_entries_card_color_valid_check 강화). 카드 스냅샷에 cardColor 를 넣는다.
         db.exec(f"""insert into public.archive_entries (owner_id, subject_id, card, card_status, status)
-                    values ('{U1}', '{U2}', '{{"nameKo":"김소영","cardColor":"Rose"}}'::jsonb, 'preserved', 'archived'),
-                           ('{U2}', '{U1}', '{{"nameKo":"김지현","cardColor":"Navy"}}'::jsonb, 'preserved', 'archived')
+                    values ('{U1}', '{U2}', '{{"nameKo":"가상테스터B","cardColor":"Rose"}}'::jsonb, 'preserved', 'archived'),
+                           ('{U2}', '{U1}', '{{"nameKo":"가상테스터A","cardColor":"Navy"}}'::jsonb, 'preserved', 'archived')
                     on conflict (owner_id, subject_id) do nothing""")
         r.check("차단 전 조건: 양쪽 Archive 에 서로의 명함",
                 (one_row(db.q("select count(*) as n from public.archive_entries where (owner_id=$1 and subject_id=$2) or (owner_id=$2 and subject_id=$1)", [U1, U2])) or {}).get("n") == 2, None)
@@ -410,7 +410,7 @@ def main():
         res = db.rpc("tastecard_v3_send_follow_request", {"p_target": "99999999-9999-4999-8999-999999999999"})
         r.check("요청도 차단/없는 상대를 같은 코드·문구로 거절한다(차단 은닉)",
                 err_hint(res) == "not_found" and err_msg(res) == send_blocked_msg, (err_hint(res), err_msg(res)[:120]))
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "jihyun_s3", "p_mode": "handle"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "tester_a_s3", "p_mode": "handle"})
         r.check("차단당한 쪽 검색에도 안 나온다", (result(res).get("items") or []) == [], result(res))
         res = db.rpc("tastecard_v3_list_archive", {})
         r.check("차단당한 쪽 Archive 목록에도 안 나온다", (result(res).get("items") or []) == [], result(res))
@@ -548,11 +548,11 @@ def main():
         pol = result(db.rpc("tastecard_v3_account_state")).get("searchPolicy") or {}
         r.check("검색 정책: 이름 노출 opt_out · 기본 searchable=true",
                 pol.get("nameExposure") == "opt_out" and pol.get("defaultSearchable") is True, pol)
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "가상테스터B", "p_mode": "name"})
         items = result(res).get("items") or []
         r.check("기본값(opt-out)에서는 이름으로 찾힌다",
                 any(x.get("userId") == U2 for x in items), result(res))
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "soyoung_s3", "p_mode": "handle"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "tester_b_s3", "p_mode": "handle"})
         r.check("핸들 검색은 searchable 과 무관하게 동작한다",
                 any(x.get("userId") == U2 for x in (result(res).get("items") or [])), result(res))
 
@@ -563,16 +563,16 @@ def main():
         res = db.rpc("tastecard_v3_set_searchable", {"p_enabled": False, "p_policy_version": "2026-12-v2.4"})
         r.check("본인이 이름 노출을 끈다(searchable=false)", result(res).get("searchable") is False, result(res))
         as_user(db, U1)
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "가상테스터B", "p_mode": "name"})
         r.check("끄면 이름으로 찾히지 않는다", (result(res).get("items") or []) == [], result(res))
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "soyoung_s3", "p_mode": "handle"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "tester_b_s3", "p_mode": "handle"})
         r.check("이름을 꺼도 핸들 검색은 그대로 동작한다",
                 any(x.get("userId") == U2 for x in (result(res).get("items") or [])), result(res))
         as_user(db, U2)
         res = db.rpc("tastecard_v3_set_searchable", {"p_enabled": True, "p_policy_version": "2026-12-v2.4"})
         r.check("다시 켜면 이름 노출이 허용된다", result(res).get("searchable") is True, result(res))
         as_user(db, U1)
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "가상테스터B", "p_mode": "name"})
         items = result(res).get("items") or []
         r.check("이름 검색 결과가 나온다(matchKind=name)",
                 items and items[0].get("matchKind") == "name" and items[0].get("userId") == U2, result(res))
@@ -975,7 +975,7 @@ def main():
             as_user(db, S3)
             res = db.rpc("tastecard_v3_send_follow_request", {
                 "p_target": target,
-                "p_intro": {"company": "삼성SDI", "greeting": "안녕하세요"},
+                "p_intro": {"company": "샘플컴퍼니", "greeting": "안녕하세요"},
                 "p_disclosure_contact": True, "p_disclosure_allergy": True})
             rid = result(res).get("id")
             db.as_owner()
@@ -1254,7 +1254,7 @@ def main():
                     on conflict (gathering_id, owner_id) do nothing""")
         db.exec(f"""insert into public.card_contact (card_id, gathering_id, owner_id, contact)
                     select id, gathering_id, owner_id,
-                           case owner_id when '{G1}' then '010-4200-0001' when '{G2}' then '010-4200-0002' else '010-4200-0003' end
+                           case owner_id when '{G1}' then '010-0000-4201' when '{G2}' then '010-0000-4202' else '010-0000-4203' end
                       from public.cards where gathering_id = '{G42}'
                     on conflict (card_id) do update set contact = excluded.contact""")
         db.exec(f"""insert into public.card_allergy (card_id, gathering_id, owner_id, allergies, allergy_none)
@@ -1333,7 +1333,7 @@ def main():
         as_user(db, G1)
         txt = (one_row(db.q("select coalesce(string_agg(to_jsonb(cv)::text, '|'), '') as t from public.cards_view cv where gathering_id=$1", [G42])) or {}).get("t") or ""
         r.check("17 ★ 차단한 쪽이 받은 cards_view 어디에도 B 의 취향·연락처·알레르기가 없다",
-                "비밀메뉴B" not in txt and "010-4200-0002" not in txt and "땅콩B" not in txt
+                "비밀메뉴B" not in txt and "010-0000-4202" not in txt and "땅콩B" not in txt
                 and "비밀메뉴A" in txt and "유제품C" in txt, txt[:300])
 
         # 차단당한 쪽(B) — A 의 카드·민감정보를 볼 수 없고 자기 카드·C 카드는 그대로
@@ -1358,7 +1358,7 @@ def main():
         as_user(db, G2)
         txt_b = (one_row(db.q("select coalesce(string_agg(to_jsonb(cv)::text, '|'), '') as t from public.cards_view cv where gathering_id=$1", [G42])) or {}).get("t") or ""
         r.check("17 ★ 차단당한 쪽 B 가 받은 응답 어디에도 A 의 취향·연락처·알레르기가 없다",
-                "비밀메뉴A" not in txt_b and "010-4200-0001" not in txt_b and "갑각류A" not in txt_b
+                "비밀메뉴A" not in txt_b and "010-0000-4201" not in txt_b and "갑각류A" not in txt_b
                 and "비밀메뉴B" in txt_b and "유제품C" in txt_b, txt_b[:300])
 
         # 중립 C — 차단 관계가 없으므로 세 사람 모두 그대로
@@ -1473,7 +1473,7 @@ def main():
         mk_user(H1, "s42_hist1", "사이력일")
         mk_user(H2, "s42_hist2", "사이력이")
         mk_user(H3, "s42_hist3", "사이력삼")
-        for hu, hcontact, hallergy in ((H1, "010-4242-0001", "우유"), (H2, "010-4242-0002", "메밀")):
+        for hu, hcontact, hallergy in ((H1, "010-0000-4241", "우유"), (H2, "010-0000-4242", "메밀")):
             as_user(db, hu)
             res = db.rpc("tastecard_v3_set_profile_sensitive", {
                 "p_contact": hcontact, "p_allergies": [hallergy], "p_allergy_status": "listed",
@@ -1572,7 +1572,7 @@ def main():
         # 즉시 삭제 재확인 — 승인/거절/취소/만료/차단 시 종료 즉시 소개·임시 공개 회수(이력 행은 90일 보관)
         as_user(db, H2)
         res = db.rpc("tastecard_v3_send_follow_request", {
-            "p_target": H3, "p_intro": {"company": "SDI", "greeting": "안녕하세요"},
+            "p_target": H3, "p_intro": {"company": "샘플컴퍼니", "greeting": "안녕하세요"},
             "p_disclosure_contact": True, "p_disclosure_allergy": True})
         imm_id = result(res).get("id")
         db.as_owner()

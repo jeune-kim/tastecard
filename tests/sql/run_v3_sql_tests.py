@@ -118,8 +118,8 @@ def result(res):
 
 def card_payload(**kw):
     base = {
-        "nameKo": "김지현",
-        "nameEn": "Ji Hyun Kim",
+        "nameKo": "가상테스터A",
+        "nameEn": "Tester A",
         "likes": ["프렌치", "사시미·일식"],
         "avoids": ["고수"],
         "notes": ["조용한 자리 선호"],
@@ -217,7 +217,7 @@ def main():
 
         # ============================================================
         r.section("2. 계정 상태 · 정식 계정 판정")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_account_state", {})
         st = result(res) or ((res.get("rows") or [{}])[0].get("result") or {})
         r.check("정식 계정: isPermanent=true · emailLinked=true · hasProfile=false",
@@ -257,7 +257,7 @@ def main():
 
         # ============================================================
         r.section("3. 개인 명함 저장 · 버전")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_save_profile_card",
                      {"p_card": card_payload(), "p_expected_version": 0, "p_adult_confirmed": False})
         r.check("19세 자기확인 없이는 명함을 만들 수 없다(adult_required)", err_hint(res) == "adult_required", err_hint(res))
@@ -266,10 +266,10 @@ def main():
         r.check("이름이 비면 name_required", err_hint(res) == "name_required", err_hint(res))
 
         res = db.rpc("tastecard_v3_save_profile_card",
-                     {"p_card": card_payload(), "p_expected_version": 0, "p_adult_confirmed": True, "p_handle": "jihyun"})
+                     {"p_card": card_payload(), "p_expected_version": 0, "p_adult_confirmed": True, "p_handle": "tester_a"})
         out = (res.get("rows") or [{}])[0].get("result") or {}
-        r.check("명함 생성: ok·created·version=1·handle=jihyun",
-                out.get("ok") is True and out.get("created") is True and out.get("version") == 1 and out.get("handle") == "jihyun",
+        r.check("명함 생성: ok·created·version=1·handle=tester_a",
+                out.get("ok") is True and out.get("created") is True and out.get("version") == 1 and out.get("handle") == "tester_a",
                 json.dumps(out, ensure_ascii=False)[:400])
         r.check("응답 카드 필드가 v2.4 normCard 키와 같다(likes/avoids/notes/into/regions/drinkPrefs/noAlcohol/theme)",
                 set(out.get("card", {}).keys()) >= {"nameKo", "nameEn", "likes", "avoids", "notes", "into",
@@ -319,7 +319,7 @@ def main():
                 and (mine.get("searchPolicy") or {}).get("nameExposure") == "opt_out",
                 json.dumps({k: mine.get(k) for k in ("searchable", "searchableExplicit", "searchPolicy")}, ensure_ascii=False))
         r.check("내 명함 조회: exists·handle·card·sensitive·recovery 블록",
-                mine.get("exists") is True and mine.get("handle") == "jihyun"
+                mine.get("exists") is True and mine.get("handle") == "tester_a"
                 and "card" in mine and "sensitive" in mine and "recovery" in mine,
                 json.dumps(mine, ensure_ascii=False)[:300])
         r.check("민감정보 기본값: 연락처 없음 · 알레르기 unknown · 수집 동의 false",
@@ -336,37 +336,37 @@ def main():
             r.check(f"잘못된 핸들({label})은 invalid_handle", err_hint(res) == "invalid_handle", (bad, err_hint(res)))
         res = db.rpc("tastecard_v3_set_handle", {"p_handle": "Admin"})
         r.check("예약어(Admin)는 handle_reserved", err_hint(res) == "handle_reserved", err_hint(res))
-        res = db.rpc("tastecard_v3_set_handle", {"p_handle": "  Jihyun_Kim  "})
+        res = db.rpc("tastecard_v3_set_handle", {"p_handle": "  Tester_A_Full  "})
         okh = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("정상 핸들은 소문자로 정규화되어 저장된다",
-                okh.get("ok") is True and okh.get("handle") == "jihyun_kim" and okh.get("changed") is True,
+                okh.get("ok") is True and okh.get("handle") == "tester_a_full" and okh.get("changed") is True,
                 json.dumps(okh, ensure_ascii=False)[:300])
 
-        db.as_perm(U2, "soyoung@example.com")
+        db.as_perm(U2, "tester.b@example.com")
         db.rpc("tastecard_v3_save_profile_card",
-               {"p_card": card_payload(nameKo="김소영"), "p_expected_version": 0,
-                "p_adult_confirmed": True, "p_handle": "soyoung"})
-        res = db.rpc("tastecard_v3_set_handle", {"p_handle": "jihyun_kim"})
+               {"p_card": card_payload(nameKo="가상테스터B"), "p_expected_version": 0,
+                "p_adult_confirmed": True, "p_handle": "tester_b"})
+        res = db.rpc("tastecard_v3_set_handle", {"p_handle": "tester_a_full"})
         r.check("다른 사람이 쓰는 핸들은 handle_taken", err_hint(res) == "handle_taken", err_hint(res))
-        res = db.rpc("tastecard_v3_handle_available", {"p_handle": "jihyun_kim"})
+        res = db.rpc("tastecard_v3_handle_available", {"p_handle": "tester_a_full"})
         r.check("handle_available: 사용 중 → false", (result(res) or {}).get("available") is False, result(res))
-        res = db.rpc("tastecard_v3_handle_available", {"p_handle": "soyoung2"})
+        res = db.rpc("tastecard_v3_handle_available", {"p_handle": "tester_b2"})
         r.check("handle_available: 비어 있음 → true", (result(res) or {}).get("available") is True, result(res))
 
-        res = db.rpc("tastecard_v3_suggest_handle", {"p_seed": "Jihyun.Kim@example.com"})
+        res = db.rpc("tastecard_v3_suggest_handle", {"p_seed": "Tester.A@example.com"})
         sug = (result(res) or {}).get("suggestions") or []
         r.check("자동 제안은 3개, 3~24자 [a-z0-9_], 모두 사용 가능",
                 len(sug) == 3 and all(__import__("re").fullmatch(r"[a-z0-9_]{3,24}", s) for s in sug), sug)
         rows = db.q("select handle from public.profile_cards where handle = any($1)", [sug])
         r.check("자동 제안 값은 실제로 비어 있다", not (rows.get("rows") or []), rows.get("rows"))
-        res = db.rpc("tastecard_v3_suggest_handle", {"p_seed": "김지현"})
+        res = db.rpc("tastecard_v3_suggest_handle", {"p_seed": "가상테스터A"})
         sug_kr = (result(res) or {}).get("suggestions") or []
         r.check("한글 씨앗은 영문 기본어+숫자로 제안한다(규칙 위반 없음)",
                 len(sug_kr) == 3 and all(__import__("re").fullmatch(r"[a-z0-9_]{3,24}", s) for s in sug_kr), sug_kr)
 
         # ============================================================
         r.section("5. 민감정보 · 알레르기 3상태(미공개 승격 금지)")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_set_profile_sensitive",
                      {"p_contact": "010-1234-5678", "p_allergies": ["갑각류"], "p_allergy_status": "listed",
                       "p_allergy_collect_consent": False})
@@ -423,7 +423,7 @@ def main():
                     values ('{U3}', '{U1}', 'pending', true, true)""")
         req_id = db.one("select id from public.follow_requests where requester_id = $1 and target_id = $2", [U3, U1])["id"]
         db.exec(f"""insert into public.follow_request_intros (request_id, company, met_context, intro)
-                    values ('{req_id}', '삼성SDI', '연말 와인 모임에서 뵈었습니다', '안녕하세요')""")
+                    values ('{req_id}', '샘플컴퍼니', '연말 와인 모임에서 뵈었습니다', '안녕하세요')""")
         db.as_perm(U3, "third@example.com")
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U1})
         stage = (res.get("rows") or [{}])[0].get("result") or {}
@@ -433,12 +433,12 @@ def main():
                 not (set(stage.keys()) & {"intro", "card", "contact", "allergy"})
                 and stage.get("requestDirection") == "out" and stage.get("requestId"),
                 list(stage.keys()))
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U3})
         stage_in = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("수신자(받은 쪽)에게는 request_stage 에 요청 소개가 실린다",
                 stage_in.get("view") == "request_stage"
-                and (stage_in.get("intro") or {}).get("company") == "삼성SDI"
+                and (stage_in.get("intro") or {}).get("company") == "샘플컴퍼니"
                 and not (set(stage_in.keys()) & {"card", "contact", "allergy"}),
                 json.dumps(stage_in, ensure_ascii=False)[:300])
         r.check("요청 단계에서는 요청자·수신자 모두 상대의 취향 카드를 받지 않는다",
@@ -452,7 +452,7 @@ def main():
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U1})
         fol = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("팔로우 승인 뒤에는 following 뷰 + 취향 카드", 
-                fol.get("view") == "following" and (fol.get("card") or {}).get("nameKo") == "김지현",
+                fol.get("view") == "following" and (fol.get("card") or {}).get("nameKo") == "가상테스터A",
                 json.dumps(fol, ensure_ascii=False)[:300])
         r.check("권한 기본값은 연락처·알레르기 모두 not_shared/not_disclosed",
                 fol.get("contact", {}).get("state") == "not_shared"
@@ -474,7 +474,7 @@ def main():
                 fol2.get("allergy"))
 
         # 알레르기 미공개는 '없음'으로 승격되지 않는다: 수집 동의 철회 → 권한이 켜져 있어도 not_disclosed
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         db.rpc("tastecard_v3_set_profile_sensitive",
                {"p_contact": "010-1234-5678", "p_allergies": [], "p_allergy_status": "none",
                 "p_allergy_collect_consent": False})
@@ -501,7 +501,7 @@ def main():
         db.as_owner()
         db.exec(f"""delete from public.blocks where blocker_id='{U1}' and blocked_id='{U3}'""")
 
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_get_shared_profile", {"p_user": U1})
         selfv = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("내 프로필 조회는 following 뷰로 내 민감정보까지 보여 준다",
@@ -536,14 +536,14 @@ def main():
         r.check("프로필 없는 대상은 not_found", err_hint(res) == "not_found", err_hint(res))
 
         res = db.rpc("tastecard_v3_send_follow_request",
-                     {"p_target": V2, "p_intro": {"company": "<b>삼성SDI</b>", "metContext": "와인 모임"},
+                     {"p_target": V2, "p_intro": {"company": "<b>샘플컴퍼니</b>", "metContext": "와인 모임"},
                       "p_disclosure_contact": True, "p_disclosure_allergy": True})
         req = (res.get("rows") or [{}])[0].get("result") or {}
         rid = req.get("id")
         r.check("요청 보내기: pending · direction=out · 요청자 명함 포함",
                 req.get("status") == "pending" and req.get("direction") == "out"
                 and (req.get("requester") or {}).get("card", {}).get("nameKo") == "요청자", json.dumps(req, ensure_ascii=False)[:300])
-        r.check("소개는 정제되어 저장된다(HTML 제거)", (req.get("intro") or {}).get("company") == "삼성SDI", req.get("intro"))
+        r.check("소개는 정제되어 저장된다(HTML 제거)", (req.get("intro") or {}).get("company") == "샘플컴퍼니", req.get("intro"))
         r.check("요청 단계 임시 공개: 요청자 연락처·알레르기가 DTO 에 실린다",
                 (req.get("requester") or {}).get("contact", {}).get("state") == "shared"
                 and (req.get("requester") or {}).get("allergy", {}).get("state") == "disclosed",
@@ -812,13 +812,13 @@ def main():
         r.section("7. 검색 — 최소 필드 · 이름 검색 opt-out(기본 허용) · 차단 제외")
         db.as_owner()
         db.exec(f"""delete from public.blocks where blocker_id='{U1}' or blocked_id='{U1}'""")
-        # 2026-12-18 확정: 이름 검색은 기본 허용(opt-out). searchable 을 건드리지 않은 U2(김소영)가 이름으로 찾혀야 한다.
-        db.as_perm(U1, "jihyun@example.com")
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        # 2026-12-18 확정: 이름 검색은 기본 허용(opt-out). searchable 을 건드리지 않은 U2(가상테스터B)가 이름으로 찾혀야 한다.
+        db.as_perm(U1, "tester.a@example.com")
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "가상테스터B", "p_mode": "name"})
         opt_out_items = ((res.get("rows") or [{}])[0].get("result") or {}).get("items") or []
         r.check("이름 검색 opt-out 기본값: 선택하지 않은 명함이 이름으로 찾힌다",
                 any(x.get("userId") == U2 and x.get("matchKind") == "name" for x in opt_out_items), opt_out_items)
-        db.as_perm(U2, "soyoung@example.com")
+        db.as_perm(U2, "tester.b@example.com")
         res = db.rpc("tastecard_v3_set_searchable", {"p_enabled": False, "p_policy_version": "2026-12-v2.4"})
         r.check("본인이 이름 검색을 끌 수 있다(searchable=false)",
                 (result(res) or {}).get("searchable") is False
@@ -826,15 +826,15 @@ def main():
         row = db.one("select searchable, searchable_explicit from public.profile_cards where user_id = $1", [U2])
         r.check("끈 선택은 searchable_explicit=true 로 기록된다",
                 row == {"searchable": False, "searchable_explicit": True}, row)
-        db.as_perm(U1, "jihyun@example.com")
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "소영", "p_mode": "name"})
+        db.as_perm(U1, "tester.a@example.com")
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "가상테스터B", "p_mode": "name"})
         r.check("끄면 이름으로 찾히지 않는다",
                 ((res.get("rows") or [{}])[0].get("result") or {}).get("items") == [], (res.get("rows") or [{}])[0].get("result"))
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "soyoung", "p_mode": "handle"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "tester_b", "p_mode": "handle"})
         r.check("이름을 꺼도 핸들 검색은 유지된다",
                 any(x.get("userId") == U2 for x in (((res.get("rows") or [{}])[0].get("result") or {}).get("items") or [])),
                 (res.get("rows") or [{}])[0].get("result"))
-        db.as_perm(U2, "soyoung@example.com")
+        db.as_perm(U2, "tester.b@example.com")
         res = db.rpc("tastecard_v3_set_searchable", {"p_enabled": True, "p_policy_version": "2026-12-v2.4"})
         r.check("다시 켜면 searchable=true", (result(res) or {}).get("searchable") is True, result(res))
 
@@ -872,7 +872,7 @@ def main():
             db.exec(f"""insert into auth.users (id, is_anonymous) values ('{uid}', false) on conflict (id) do nothing""")
             db.exec(f"""insert into public.profile_cards (user_id, handle, name_ko, name_en, searchable, adult_confirmed)
                         values ('{uid}', 'bulk_{i:02d}', '대량{i:02d}', 'Bulk {i:02d}', {str(i < 2).lower()}, true)""")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_search_profiles", {"p_query": "chul", "p_mode": "handle"})
         se = (res.get("rows") or [{}])[0].get("result") or {}
         items = se.get("items") or []
@@ -899,9 +899,9 @@ def main():
         r.check("truncated·total·nextCursor 를 함께 준다",
                 big_page.get("truncated") is True and big_page.get("total") >= 25 and big_page.get("nextCursor") == 20,
                 json.dumps({k: big_page.get(k) for k in ("truncated", "total", "nextCursor")}, ensure_ascii=False))
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "jihyun", "p_mode": "both"})
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "tester_a", "p_mode": "both"})
         selfres = ((res.get("rows") or [{}])[0].get("result") or {}).get("items") or []
-        r.check("자기 자신은 검색 결과에서 빠진다", all(x["handle"] != "jihyun_kim" for x in selfres), selfres)
+        r.check("자기 자신은 검색 결과에서 빠진다", all(x["handle"] != "tester_a_full" for x in selfres), selfres)
 
         res = db.rpc("tastecard_v3_search_profiles", {"p_query": "a", "p_mode": "handle"})
         r.check("한 글자 검색은 query_too_short", err_hint(res) == "query_too_short", err_hint(res))
@@ -916,8 +916,8 @@ def main():
 
         db.as_owner()
         db.exec(f"""insert into public.blocks (blocker_id, blocked_id) values ('{U2}', '{U1}')""")
-        db.as_perm(U1, "jihyun@example.com")
-        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "soyoung", "p_mode": "handle"})
+        db.as_perm(U1, "tester.a@example.com")
+        res = db.rpc("tastecard_v3_search_profiles", {"p_query": "tester_b", "p_mode": "handle"})
         r.check("나를 차단한 사람은 검색에서도 빠진다(양방향 제외)",
                 ((res.get("rows") or [{}])[0].get("result") or {}).get("items") == [],
                 (res.get("rows") or [{}])[0].get("result"))
@@ -926,15 +926,15 @@ def main():
 
         # ============================================================
         r.section("8. 계정 복구 코드 — 기본 비활성 · 해시 · 1회용 · 잠금")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_issue_recovery_code", {})
         r.check("복구 기능은 기본 비활성(recovery_disabled)", err_hint(res) == "recovery_disabled", err_hint(res))
-        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "jihyun_kim", "p_code": "0000-0000-0000-0000-0000-0000"})
+        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "tester_a_full", "p_code": "0000-0000-0000-0000-0000-0000"})
         r.check("비활성 상태에서는 복구 확인도 recovery_disabled", err_hint(res) == "recovery_disabled", err_hint(res))
 
         db.as_owner()
         db.exec("update public.v3_settings set value='on' where key='recovery_enabled'")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_issue_recovery_code", {})
         iss = (res.get("rows") or [{}])[0].get("result") or {}
         code1 = iss.get("code") or ""
@@ -948,23 +948,23 @@ def main():
                 and code1.replace("-", "") not in (row.get("code_hash") or ""), row)
         leak = db.q("select count(*) as n from public.account_recovery_codes where code_hash like $1", ["%" + code1[:8] + "%"])
         r.check("평문 조각으로도 찾히지 않는다", (leak.get("rows") or [{}])[0].get("n") == 0, leak.get("rows"))
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
 
-        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "jihyun_kim", "p_code": "0000-0000-0000-0000-0000-0000"})
+        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "tester_a_full", "p_code": "0000-0000-0000-0000-0000-0000"})
         r.check("틀린 코드는 recovery_failed(예외 대신 ok:false — 시도 기록을 남기기 위해)",
                 (result(res) or {}).get("hint") == "recovery_failed" and (result(res) or {}).get("ok") is False,
                 json.dumps(result(res), ensure_ascii=False)[:200])
         db.as_owner()
         row = db.one("select fail_count from public.account_recovery_codes where user_id = $1", [U1])
         r.check("실패 횟수가 누적된다", (row or {}).get("fail_count") == 1, row)
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
 
         res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "nobody_here", "p_code": code1})
         r.check("없는 핸들도 같은 결과로 답한다(계정 열거 방지)",
                 (result(res) or {}) == {"ok": False, "hint": "recovery_failed"}, result(res))
 
         db.as_anon()
-        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "jihyun_kim", "p_code": code1})
+        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "tester_a_full", "p_code": code1})
         rec = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("세션이 없어도 복구 확인을 호출할 수 있다(anon 허용)", rec.get("ok") is True, json.dumps(rec, ensure_ascii=False)[:200])
         ticket1 = rec.get("ticket") or ""
@@ -979,17 +979,17 @@ def main():
         res = db.rpc("tastecard_v3_redeem_recovery_ticket", {"p_ticket": ticket1})
         red = (res.get("rows") or [{}])[0].get("result") or {}
         r.check("티켓 사용 1회: 마스킹된 이메일만 알려 준다",
-                red.get("ok") is True and (red.get("emailMasked") or "").startswith("j***@e***"), json.dumps(red, ensure_ascii=False)[:200])
+                red.get("ok") is True and (red.get("emailMasked") or "").startswith("t***@e***"), json.dumps(red, ensure_ascii=False)[:200])
         res = db.rpc("tastecard_v3_redeem_recovery_ticket", {"p_ticket": ticket1})
         r.check("같은 티켓은 두 번 쓸 수 없다", (result(res) or {}).get("ok") is False, result(res))
 
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_issue_recovery_code", {})
         code2 = ((res.get("rows") or [{}])[0].get("result") or {}).get("code") or ""
         db.as_anon()
-        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "jihyun_kim", "p_code": code1})
+        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "tester_a_full", "p_code": code1})
         r.check("재발급하면 이전 코드는 즉시 무효", (result(res) or {}).get("hint") == "recovery_failed", result(res))
-        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "jihyun_kim", "p_code": code2})
+        res = db.rpc("tastecard_v3_begin_recovery", {"p_handle": "tester_a_full", "p_code": code2})
         r.check("재발급한 코드는 동작한다", (((res.get("rows") or [{}])[0].get("result")) or {}).get("ok") is True,
                 json.dumps((res.get("rows") or [{}])[0].get("result"), ensure_ascii=False)[:200])
 
@@ -1027,7 +1027,7 @@ def main():
 
         # ============================================================
         r.section("9. v3 데이터 삭제 · 90일 익명 정리 보호")
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_delete_my_profile", {})
         r.check("확인 없이 삭제하면 confirm_required", err_hint(res) == "confirm_required", err_hint(res))
 
@@ -1095,7 +1095,7 @@ def main():
                 isinstance(g, dict) and g.get("id") and g.get("slug"), json.dumps(g, ensure_ascii=False)[:300])
         gid = g.get("id") if isinstance(g, dict) else None
         res = db.rpc("tastecard_save_card",
-                     {"p_gathering": gid, "p_payload": {"name_ko": "김지현", "likes": ["한식"]},
+                     {"p_gathering": gid, "p_payload": {"name_ko": "가상테스터A", "likes": ["한식"]},
                       "p_consent": True, "p_contact_consent": None, "p_allergy_consent": None, "p_allergy_collect": None})
         r.check("v2.4 카드 저장 RPC 가 그대로 동작", isinstance((res.get("rows") or [{}])[0].get("result"), dict), err_msg(res)[:200])
         res = db.exec("select count(*) as n from public.cards_view")
@@ -1178,7 +1178,7 @@ def main():
         cv2 = db.q("select count(*)::int as n from public.cards_view where gathering_id = $1", [rgid])
         r.check("피차단자는 모임 카드뷰에서 상대 명함·카드를 볼 수 없다(명함 열람 불가)", ((cv2.get("rows") or [{}])[0]).get("n") in (2, 3), cv2)
 
-        db.as_perm(U1, "jihyun@example.com")
+        db.as_perm(U1, "tester.a@example.com")
         res = db.rpc("tastecard_v3_get_gathering_roster", {"p_gathering": rgid})
         r.check("비멤버 roster 요청은 not_member", err_hint(res) == "not_member", res)
 

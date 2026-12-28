@@ -32,7 +32,7 @@
 | # | 스위트 · 테스트 이름 | 이전 | 새 | 왜 (승인된 Stage 4B.3 개정 스펙) |
 |---|---|---|---|---|
 | A-1 | `tests/sql/run_v3_stage3_tests.py` — **"17 모임 목록 DTO 에 카드·연락처·알레르기·차단 표시 키가 없다(차단 사실 미노출)"** | `tastecard_v3_list_gatherings` 항목의 정확한 키 집합 9개 | 같은 키 + **`myCardColor`, `myCardColorVersion`** (11개) | **P0-01**: 모임 명함 색은 호출자 자신의 카드 행(`cards.card_color` / `card_color_version`)에서만 읽어 `myCardColor`·`myCardColorVersion` 으로 실어 보냅니다(이전 초안의 `roomCardColor` 는 폐기). 차단 상대 정보·카드 내용·연락처·알레르기는 여전히 없음. |
-| A-2 | `tests/sql/run_v3_stage3_tests.py` — **"9. Block 강화" 픽스처**(직접 `insert into archive_entries … 'preserved'` 2행) | `card = '{"nameKo":"김소영"}'` (cardColor 없음) | `card = '{"nameKo":"김소영","cardColor":"Rose"}'` · `'{"nameKo":"김지현","cardColor":"Navy"}'` | **R-01**: 강화된 `archive_entries_card_color_valid_check` 는 preserved 행의 `card->>'cardColor'` 가 유효한 문자열이어야 합니다. 기존 픽스처의 preserved 카드에는 cardColor 가 없어 새 CHECK 에 걸렸므로(2 FAIL) 카드 스냅샷에 유효한 색을 넣었습니다. 기대값(테스트 이름·단언)은 그대로입니다. |
+| A-2 | `tests/sql/run_v3_stage3_tests.py` — **"9. Block 강화" 픽스처**(직접 `insert into archive_entries … 'preserved'` 2행) | `card = '{"nameKo":"가상테스터B"}'` (cardColor 없음) | `card = '{"nameKo":"가상테스터B","cardColor":"Rose"}'` · `'{"nameKo":"가상테스터A","cardColor":"Navy"}'` | **R-01**: 강화된 `archive_entries_card_color_valid_check` 는 preserved 행의 `card->>'cardColor'` 가 유효한 문자열이어야 합니다. 기존 픽스처의 preserved 카드에는 cardColor 가 없어 새 CHECK 에 걸렸므로(2 FAIL) 카드 스냅샷에 유효한 색을 넣었습니다. 기대값(테스트 이름·단언)은 그대로입니다. |
 
 **기대값을 바꾸지 않은 것(확인)**:
 - `run_v3_sql_tests.py` 199개 체크 — 전부 기대값 그대로 통과(초안 적용 후에도). 추가된 1개는 새 초안 적용 확인 체크(§B 참조).
@@ -256,7 +256,7 @@
 3. **PGlite CDN 의존**: SQL 테스트가 jsDelivr 에서 PGlite 를 내려받습니다(CI 제안에 명시).
 4. **Node 러너 미실행**: 이 환경에 `node` 가 없어 `tests/v3/adapter.test.mjs` 미실행 — 같은 `adapter_cases.js` 58건을 Chromium 러너로 실행해 대체했습니다.
 5. **CI 미수정**: `.github/workflows/ci.yml` 그대로 — `V3-CI-PLAN.md` 제안 반영은 별도 결정.
-6. **실기기 Safari**: `STAGE4B3-IOS-SAFARI-CHECKLIST.md` + §D-6 은 지현 님·짚희 몫.
+6. **실기기 Safari**: `STAGE4B3-IOS-SAFARI-CHECKLIST.md` + §D-6 은 가상테스터A 님·짚희 몫.
 7. **목업 한계**: 메모리 목업은 새로고침 시 시드로 돌아가며 색·테마만 캐시로 복원. 프라이버시 설정·관계·모임 상태는 세션 내 저장 — 실서버에서 영속 확인(Stage 5).
 8. **확장 후 기존 호출자**: `p_expected_version` 을 빼고 부르던 구형 호출자는 이제 `22023 version_required` 로 거절됩니다(의도된 동작 — R-02). v3 어댑터·목업·UI 는 전부 수정 완료 — 외부/구버전 클라이언트가 있으면 버전을 보내도록 배포 전 확인.
 9. **R-03 테스트의 만료(expire)**: 운영에는 모임 만료를 전담하는 RPC 가 없고 `expires_at` 시각과 정리 RPC 로 구현됩니다. 동시성 테스트는 `gatherings.expires_at` 을 과거로 바꾸는 관리자 업데이트를 “만료 커밋”으로 모사하고, 같은 `gatherings` 행 잠금으로 직렬화됨을 확인했습니다(실환경은 Stage 5 에서 재확인).

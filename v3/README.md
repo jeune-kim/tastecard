@@ -1,7 +1,7 @@
 # TasteCard v3.0 — 브랜치 안내
 
 > 이 문서는 `feat/v3.0`(v3 통합 브랜치)의 **작업 규칙과 확정 사항**만 담습니다.
-> 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·김지현 님)에 있고,
+> 아키텍처 분석·설계 근거는 Phase 0 제안서(2026-12-17, 픽희 → 짚희·가상테스터A 님)에 있고,
 > API 계약의 살아있는 문서는 짚희가 쓰는 `v3/docs/v3-api-contract.md` 입니다.
 
 - 만든 날: 2026-12-17 · Phase 1 반영: 2026-12-18 · **Stage 3 반영: 2026-12-18** · **Stage 4A.1 반영: 2026-12-18** · **Stage 4A.2 반영: 2026-12-18** · **Stage 4B.3 통합 반영: 2026-12-23** · **Stage 5.4 보안 검증 반영: 2026-12-23** · **Stage 5.4.2 반영: 2026-12-24**
@@ -115,7 +115,7 @@ v3 신규(픽희): `v3/schema_v3.sql`, `v3/store-v3.js`(어댑터), `v3/README.m
 | 19 | **복구 기능 기본 OFF** — `v3_settings.recovery_enabled='off'`. 복구 티켓은 세션을 만들지 않음(인증 우회 없음) |
 | 20 | **RLS 헬퍼 최소 공개** — `tastecard_v3_blocked()` 만 authenticated 실행 허용(정책 평가용)하되, 호출자가 당사자일 때만 답을 줌 |
 
-### Stage 3 에서 확정한 정책 (2026-12-18, 지현 님)
+### Stage 3 에서 확정한 정책 (2026-12-18, 가상테스터A 님)
 
 | # | 규칙 |
 |---|---|
@@ -224,7 +224,7 @@ Stage 3 에서 `V3: { enabled:false, schemaExpect:'3.0-stage3', auth:{methods:nu
 - 문서: [`v3/docs/STAGE4B3-INTEGRATION.md`](docs/STAGE4B3-INTEGRATION.md) · [`STAGE4B3-IOS-SAFARI-CHECKLIST.md`](docs/STAGE4B3-IOS-SAFARI-CHECKLIST.md)
 - DB 초안(실행 금지 · 개정 2): [`migrations/v3.0/stage4b3_theme_color_draft.sql`](../migrations/v3.0/stage4b3_theme_color_draft.sql) · 롤백 [`stage4b3_theme_color_rollback_draft.sql`](../migrations/v3.0/stage4b3_theme_color_rollback_draft.sql) · [`stage4b3-impact-analysis.md`](../migrations/v3.0/stage4b3-impact-analysis.md) · [`STAGE5-PREPARATION.md`](docs/STAGE5-PREPARATION.md) · [`V3-CI-PLAN.md`](docs/V3-CI-PLAN.md)
 - 파일: `v3/app.js` · `v3/boot.js` · `v3/theme.js` · `v3/share-png.js` · `v3/styles/v3-network.css` · `v3/logic/search-filter.js` · `v3/mock/memory-adapter.js` · `v3/ui/{card-view,request-flow,relationship,viewer-permissions,discovery-search,following-directory,archive-directory,integration-settings,navigation-shell,room-view,menu-config}.js`
-- 라우트: 4A.7 **18 라우트·19 화면 전부 보존** + Stage 4B.3 `theme`(명함 컬러) · `share`(공유 미리보기) = **20 라우트·21 화면**. 최상위 3탭(내 카드/내 모임/네트워크) 유지
+- 라우트: 4A.7 **18 라우트·19 화면 전부 보존** + Stage 4B.3 `theme`(명함 컬러) · `share`(공유 미리보기) = **20 라우트·21 화면**. 최상위 3탭(내 카드/내 모임/명함첩 — QA round 2 PO 확정) 유지
 - 테마·컬러:
   - **앱 테마 8종**(Deep Teal 기본, Obsidian 포함)은 **설정(`settings`) 화면 안**에 배치. 사용자 자기 화면 전용(`localStorage` `tastecard.v3.appTheme.v1`) · 서버 전송 없음
   - **개인 명함 컬러 9종 + 자유 HEX**(`^#[0-9A-Fa-f]{6}$`, 대문자 정규화) · 라벨 `Custom (#RRGGBB)` · 프리셋 ✓ 해제. 저장: 프로필 `cardColor` + `localStorage` `tastecard.v3.cardColor.v1`

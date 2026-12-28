@@ -26,8 +26,8 @@ from psycopg2.extras import Json
 
 APP = os.path.join(os.path.dirname(__file__), "..", "..")
 
-U1 = "11111111-1111-4111-8111-111111111111"   # 지현
-U2 = "22222222-2222-4222-8222-222222222222"   # 소영 (보존 동의자)
+U1 = "11111111-1111-4111-8111-111111111111"   # 가상테스터A
+U2 = "22222222-2222-4222-8222-222222222222"   # 가상테스터B (보존 동의자)
 U3 = "33333333-3333-4333-8333-333333333333"   # 상대 3
 U4 = "44444444-4444-4444-8444-444444444444"   # 상대 4
 U5 = "55555555-5555-4555-8555-555555555555"   # 탈퇴 경쟁 — 보관하는 사람
@@ -37,10 +37,10 @@ EMAILS = {
     U1: "u1@example.com", U2: "u2@example.com", U3: "u3@example.com",
     U4: "u4@example.com", U5: "u5@example.com", U6: "u6@example.com",
 }
-HANDLES = {U1: "jihyun_c", U2: "soyoung_c", U3: "third_c", U4: "fourth_c", U5: "five_c", U6: "six_c"}
+HANDLES = {U1: "tester_a_c", U2: "tester_b_c", U3: "third_c", U4: "fourth_c", U5: "five_c", U6: "six_c"}
 
 CARD = {
-    "nameKo": "김지현", "nameEn": "Ji Hyun Kim", "likes": ["프렌치"], "avoids": ["고수"],
+    "nameKo": "가상테스터A", "nameEn": "Tester A", "likes": ["프렌치"], "avoids": ["고수"],
     "notes": ["조용한 자리"], "into": ["골프"], "regions": ["강남·서초"],
     "drinkPrefs": ["와인"], "noAlcohol": False, "role": "기획", "theme": "ivory",
 }

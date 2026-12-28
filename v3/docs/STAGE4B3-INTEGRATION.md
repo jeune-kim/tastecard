@@ -1,7 +1,7 @@
 # TasteCard v3 — Stage 4B.3 통합 리포트 (feat/v3.0)
 
 - 작성: 2026-12-23 (픽희) · 브랜치 `feat/v3.0` (기준 `314014f`)
-- 입력: 지현 님 승인 범위(18 라우트·19 화면 유지 + 4B.3 디자인 통합), `design-final/` 프로토타입(Stage 4B.3 `5a4ee66`), Stage 4A.7 프리뷰(`7e50046`), 통합 체크리스트(`handoffs/🎨-tastecard-stage-4b-3-배포-검증/stage4a7-to-4b3-integration-checklist.md`)
+- 입력: 가상테스터A 님 승인 범위(18 라우트·19 화면 유지 + 4B.3 디자인 통합), `design-final/` 프로토타입(Stage 4B.3 `5a4ee66`), Stage 4A.7 프리뷰(`7e50046`), 통합 체크리스트(`handoffs/🎨-tastecard-stage-4b-3-배포-검증/stage4a7-to-4b3-integration-checklist.md`)
 - 금지 사항 준수: `main` 병합·배포 없음 · 실제 Supabase DB(`tastecard-seoul`, `tastecard-seoul-v3`) 무변경 · 실명/실제 개인정보 없음(가상 이름만) · 실제 OTP·멀티유저 동기화·Realtime·실서버 권한은 Stage 5 · `jeune-kim/tastecard-preview` 무변경(읽기만)
 
 ---
@@ -34,7 +34,7 @@
 |---|---|
 | 통합 앱 진입점 | `v3/index.html` (정적 · 외부 요청 0 · CSP `script-src 'self'`) |
 | 라우트/화면 | **20 라우트** = 4A.7 18 라우트 전부 + Stage 4B.3 `theme`·`share` · **21 화면** = 4A.7 19 화면 + 명함 컬러 + 공유 미리보기 |
-| 최상위 3탭 | 내 카드 / 내 모임 / 네트워크 (4A.7 유지) |
+| 최상위 3탭 | 내 카드 / 내 모임 / 명함첩 (QA round 2 PO 확정 2026-12-25 — 기존 `네트워크` 라벨만 변경 · 라우트 키 `card/gatherings/following` 유지) |
 | 디자인 | A+D 통합(Ivory Atelier + The Edit) · 기본 **Deep Teal `#23696B` + Ivory `#F7F3EB`** · 카드 장식 테두리/아웃라인/그림자/씰 제거 · 내부 구분선만 `--cl` |
 | 앱 테마 8종 | 설정(`settings`) 화면 안에 배치 · 사용자별 `localStorage` · 어댑터로 전송 안 함(다른 사람에게 미노출) |
 | 명함 컬러 | 프리셋 9종 + 자유 HEX(`^#[0-9A-Fa-f]{6}$`) · 대문자 정규화 · `Custom (#RRGGBB)` 라벨 · 프리셋 ✓ 해제 |
@@ -76,7 +76,7 @@
 | **20** | **`theme`** *(4B.3)* | **명함 컬러** | 프리셋 9종 + 직접 고르기(`input type=color`) + HEX 입력/적용/오류 + `Custom (#RRGGBB)` 라벨 |
 | **21** | **`share`** *(4B.3)* | **공유 미리보기** | 민감 정보 제외 카드 · `PNG 저장`(실제 색 캔버스 · 민감정보 제외) |
 
-- 하위 메뉴: 내 카드 = `내 명함 · 명함 컬러 · 공유 미리보기 · 개인정보 설정 · 차단 목록` / 네트워크 = `명함첩 · 검색 · 팔로워 · 요청` + `Archive · 개인 기록`(명함첩 계열) + `보낸 요청`(요청 계열) — 4A.7 규칙 그대로.
+- 하위 메뉴: 내 카드 = `내 명함 · 명함 컬러 · 공유 미리보기 · 개인정보 설정 · 계정 설정 · 차단 목록` / 명함첩 = `저장한 명함 · 검색 · 팔로워 · 요청` + `Archive · 개인 기록`(명함첩 계열) + `보낸 요청`(요청 계열) — 4A.7 규칙 그대로(최상위 `명함첩` 과의 중복을 피하기 위해 하위 탭·목록 제목 라벨만 `저장한 명함` 으로 조정).
 - 쇼룸 잔재 제거: 헤더의 앱 테마 select·`Ivory / Obsidian` 토글·시안 버튼·`화면과 테마는 모든 시안에 동시에 적용됩니다` 문구 없음. 앱 테마 선택은 설정 화면 안에만 있음.
 
 ---
@@ -133,7 +133,7 @@
 - 3중 동의(기본·연락처·알레르기) · 요청 단계 임시 공개 · 승인 시 공개 범위 확정 · 종결 즉시 회수 · 30일 재요청 제한 · 90일 요청 이력 · Archive 보존 동의 기본 false · 동의 철회 시 즉시 파기 · 차단 양방향/한 트랜잭션/사실 은닉/모임 내 hide_cards — 모두 4A.7 mock 규칙을 그대로 유지(테스트 D·F·G·H).
 - 알레르기 3상태(`disclosed`/`explicit_none`/`not_disclosed`) 표시 그대로 — '미공개'를 '없음'으로 승격하지 않음.
 - 공유 미리보기·공유 PNG 는 민감 정보 제외(테스트 H1/H2, I4/I5). 공유 미리보기는 실제 외부 요청 없음(테스트 H8: 모든 요청 동일 출처).
-- 가상 데이터만: 김지현(가상) `@demo_a`, 홍길동(가상) `@demo_b`, 박서연(가상) `@demo_c`, 이도윤(가상) `@demo_d` · 이메일 `demo-*@example.invalid` · 가상 모임 `demo-room-1/2`. 정적 스캔으로 실제 개인정보 문자열 0 확인(테스트 L1).
+- 가상 데이터만: 가상테스터A(가상) `@demo_a`, 홍길동(가상) `@demo_b`, 박서연(가상) `@demo_c`, 이도윤(가상) `@demo_d` · 이메일 `demo-*@example.invalid` · 가상 모임 `demo-room-1/2`. 정적 스캔으로 실제 개인정보 문자열 0 확인(테스트 L1).
 
 ---
 
@@ -243,7 +243,7 @@
 - **실서버 미연결**: 실 OTP 가입·로그인, 실 멀티유저 동기화(팔로워 화면에 개인 명함 색 반영), Realtime, 실 RLS/서버 권한 검증 — Stage 5(별도 테스트 환경). 이번 확인은 mock 어댑터 + 어댑터 계약 테스트까지.
 - **DB 초안 미적용(여전히)**: `stage4b3_theme_color_draft.sql` 은 **로컬 PGlite(91/91) · 로컬 PostgreSQL 동시성(14/14)** 으로만 검증했고 실제 Supabase DB 어디에도 적용하지 않았습니다. 실환경 적용은 Stage 5 — [`STAGE5-PREPARATION.md`](STAGE5-PREPARATION.md) 참고.
 - **Node 러너**: `node` 미설치로 `tests/v3/adapter.test.mjs` 미실행(동일 케이스 Chromium 실행으로 대체).
-- **실기기 Safari**: iOS/iPadOS Safari 실기기 확인은 Jihyun/짚희 몫 — `STAGE4B3-IOS-SAFARI-CHECKLIST.md` 참고. 특히 iOS Safari 에서 `a[download]`(PNG 저장)는 새 탭/공유 시트로 열릴 수 있어 동작 확인이 필요합니다.
+- **실기기 Safari**: iOS/iPadOS Safari 실기기 확인은 Tester A/짚희 몫 — `STAGE4B3-IOS-SAFARI-CHECKLIST.md` 참고. 특히 iOS Safari 에서 `a[download]`(PNG 저장)는 새 탭/공유 시트로 열릴 수 있어 동작 확인이 필요합니다.
 - **CI**: `.github/workflows/ci.yml` 은 v2.4 3개 스위트만 실행합니다(이번 범위에서 수정하지 않음). v3 스위트 추가 제안은 [`V3-CI-PLAN.md`](V3-CI-PLAN.md).
 - **메모리 목업 특성**: 새로고침 시 시드로 돌아가므로 색·테마만 localStorage 캐시로 복원합니다(목업 전용 — 서버 어댑터에서는 서버 DTO 우선). 프라이버시 설정·관계·모임 등은 세션 내 어댑터 상태이며 실서버(Stage 5)에서 영속됩니다.
 - **레거시 카드 컬러 백필**: 서버 `theme='obsidian'` 사용자만 `Obsidian` 으로 백필하고 나머지는 `Ivory` 로 통일합니다(디자인 확정). v2.4 카드 PNG 테마와의 시각 차이는 의도된 디자인 변경입니다.
