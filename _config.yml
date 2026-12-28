@@ -1,0 +1,30 @@
+# TasteCard — GitHub Pages 배포 허용목록 (Workstream A · 2026-12-29)
+#
+# 이 저장소의 Pages 사이트(https://jeune-kim.github.io/tastecard/)는 main 루트를
+# GitHub Pages legacy(Jekyll) 빌드로 배포한다. Jekyll 은 아래 exclude 목록의 경로를
+# 배포 산출물(_site)에서 제외하므로, 앱 실행에 필요한 정적 리소스만 공개된다.
+#
+# 배포 허용(공개 대상) — 앱 실행 필수 리소스만:
+#   index.html · styles.css · app.js · config.js · storage.js
+#   vendor/fonts/** (fonts.css · woff2 · 폰트 라이선스)
+#   vendor/qrcode.js · vendor/qrcode/** (라이선스·출처)
+#   vendor/supabase-js/supabase-js-2.48.1.min.js · .integrity.txt · LICENSE · PACKAGE.json
+#   docs/privacy-policy.md (앱 '개인정보 안내'의 같은 내용을 담은 공개 문서)
+#
+# 배포 제외(공개 비대상): tests/** (테스트 코드·결과·스크린샷·requirements),
+#   preview/** (개발용 화면 캡처), migrations/**, supabase_schema.sql, README.md,
+#   vendor/README.md, _headers, .gitignore, .github/**, 이 파일.
+# ※ .nojekyll 을 만들면 Jekyll 처리가 꺼져 이 exclude 가 무시되므로 만들지 않는다.
+title: TasteCard
+description: PRIVATE PALATE — 당신을 알아가는 작은 취향 한 장
+exclude:
+  - tests
+  - preview
+  - migrations
+  - .github
+  - .gitignore
+  - README.md
+  - vendor/README.md
+  - supabase_schema.sql
+  - _headers
+  - tests/requirements.txt
