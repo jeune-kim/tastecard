@@ -153,7 +153,7 @@
 
 ## 7. QA round 2 반영 (2026-12-25 · 브랜치 `fix/menu-guide-qa-round2` · 기준 `c89730e`)
 
-지현 PO · 짚희 독립 QA 발행 「TasteCard — Menu Guide v2.1 QA Round 2 작업 지시서」(2026-12-25) 반영. 가상 데이터(`MemoryAdapter`)만 사용 · 외부 요청 0 · 외부 AI 0 · 추가 비용 ₩0 · DB/마이그레이션 변경 0.
+가상테스터A PO · 짚희 독립 QA 발행 「TasteCard — Menu Guide v2.1 QA Round 2 작업 지시서」(2026-12-25) 반영. 가상 데이터(`MemoryAdapter`)만 사용 · 외부 요청 0 · 외부 AI 0 · 추가 비용 ₩0 · DB/마이그레이션 변경 0.
 
 ### 7-1. P0 — 개인정보 차분 추론 추가 보완 (외부 공유 요약 정책 재구성)
 

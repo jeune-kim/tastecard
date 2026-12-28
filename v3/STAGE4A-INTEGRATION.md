@@ -1,4 +1,4 @@
-# TasteCard v3 — Stage 4A 통합 전 협의 답변 (픽희 → 짚희·김지현 님)
+# TasteCard v3 — Stage 4A 통합 전 협의 답변 (픽희 → 짚희·가상테스터A 님)
 
 > **2026-12-18 갱신:** 이 문서 작성 뒤 이름 검색 정책이 **2026-12-18 추가 확정(기본 허용 opt-out)** 으로 바뀌었고,
 > 서버 검토 7건·호스트 브리지가 뒤따랐습니다. 현행 기준은 **[`STAGE4A1-INTEGRATION.md`](./STAGE4A1-INTEGRATION.md)** 입니다.
@@ -116,6 +116,6 @@ Stage 4A 제안을 그대로 받아 서버와 어댑터에 넣었습니다. 차�
 - 복구 기능 비활성 유지(`v3_settings.recovery_enabled='off'`).
 - 모임 내 차단 정책·Archive 보존 동의 기본 닫힘·민감정보 payload 금지·서버 권위(RLS·SECURITY DEFINER) 그대로.
 - 확인이 필요한 **불일치 2건**(이번 범위에서 서버를 바꾸지 않음):
-  1. **이름 검색 기본값**: Stage 4A README/계약은 "name search opt-out(기본 노출)"로 적었지만 서버·지현 님 Stage 3 확정 정책은 **`search_name_policy='opt_in'`, `searchable` 기본 false**(이름은 선택 동의)입니다. mock 테스트(`name opt out preserves handle search`)는 `nameSearch=true` 기본을 전제하므로, 서버에 맞추려면 mock 기본값을 `false` 로 바꾸고 테스트를 "opt-in" 으로 고쳐야 합니다. 정책 자체를 바꿀지 지현 님 확인이 필요합니다.
+  1. **이름 검색 기본값**: Stage 4A README/계약은 "name search opt-out(기본 노출)"로 적었지만 서버·가상테스터A 님 Stage 3 확정 정책은 **`search_name_policy='opt_in'`, `searchable` 기본 false**(이름은 선택 동의)입니다. mock 테스트(`name opt out preserves handle search`)는 `nameSearch=true` 기본을 전제하므로, 서버에 맞추려면 mock 기본값을 `false` 로 바꾸고 테스트를 "opt-in" 으로 고쳐야 합니다. 정책 자체를 바꿀지 가상테스터A 님 확인이 필요합니다.
   2. **오류 코드 이름**: 서버는 `not_followed`(어댑터 `KNOWN_CODES`), Stage 4A mock 은 `not_following` 입니다. UI 가 코드로 분기한다면 `not_followed` 로 통일하거나 어댑터에서 별칭으로 받아 주세요.
 - 그 밖의 mock↔서버 차이(정보): mock `groups` DTO 의 `userIds`(서버는 생략), mock `blocks.add` 는 Archive 를 동의와 무관하게 삭제하고 메모도 보존하지 않음(서버는 차단 시 Archive 만 삭제, 내 메모·그룹은 보존 + `privateRecords`), mock `archive.list` 는 tombstone 생략·`sort` 미지원, mock `gatherings.role` 은 `member`(서버 `guest`), mock 은 `nameSearch` 기본 true(서버 false).

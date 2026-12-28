@@ -19,7 +19,7 @@
   var SEED = [
     {
       userId: 'a', handle: 'demo_a', isPermanent: true, archiveConsent: true, searchable: true, updatedAt: '2026-12-18',
-      card: { nameKo: '김지현', nameEn: 'Demo A', likes: ['프렌치', '일식'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'], into: ['골프', '와인'], regions: ['서울'] },
+      card: { nameKo: '가상테스터A', nameEn: 'Demo A', likes: ['프렌치', '일식'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'], into: ['골프', '와인'], regions: ['서울'] },
       sensitive: { contact: 'demo-a@example.invalid', allergyCollectConsent: true, allergyStatus: 'listed', allergies: ['가상 알레르기 A'] }
     },
     {

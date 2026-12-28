@@ -66,7 +66,7 @@
     var x = mk(S, {
       tastecard_v3_get_my_profile: {
         ok: true, exists: true, userId: 'u1', handle: 'me', version: 3, updatedAt: '2026-12-18T00:00:00Z',
-        card: { nameKo: '김지현', likes: ['프렌치'] },
+        card: { nameKo: '가상테스터A', likes: ['프렌치'] },
         sensitive: { contact: '010-1', allergies: ['갑각류'], allergyStatus: 'listed', allergyCollectConsent: true },
         recovery: { enabled: false, hasCode: false }
       }
@@ -80,9 +80,9 @@
 
   t('profile.save: 카드·버전·성인확인·핸들을 RPC 인자로 보낸다', async function (A, S) {
     var x = mk(S, { tastecard_v3_save_profile_card: { ok: true, version: 2 } });
-    await x.a.profile.save({ nameKo: '김지현' }, { expectedVersion: 1, adultConfirmed: true, handle: 'me' });
+    await x.a.profile.save({ nameKo: '가상테스터A' }, { expectedVersion: 1, adultConfirmed: true, handle: 'me' });
     A.eq(x.calls[0][0], 'tastecard_v3_save_profile_card');
-    A.deep(x.calls[0][1], { p_card: { nameKo: '김지현' }, p_expected_version: 1, p_adult_confirmed: true, p_handle: 'me' });
+    A.deep(x.calls[0][1], { p_card: { nameKo: '가상테스터A' }, p_expected_version: 1, p_adult_confirmed: true, p_handle: 'me' });
   });
 
   t('profile.save: 버전 충돌은 version_conflict + 서버 카드', async function (A, S) {
@@ -144,7 +144,7 @@
       tastecard_v3_handle_available: { available: false, hint: 'handle_taken' }
     });
     A.eq((await x.a.profile.setHandle('ME2')).handle, 'me2');
-    A.eq((await x.a.profile.suggestHandle('김지현')).suggestions.length, 3);
+    A.eq((await x.a.profile.suggestHandle('가상테스터A')).suggestions.length, 3);
     A.eq((await x.a.profile.handleAvailable('me')).available, false);
     A.deep(x.calls.map(function (c) { return c[0]; }),
       ['tastecard_v3_set_handle', 'tastecard_v3_suggest_handle', 'tastecard_v3_handle_available']);
@@ -174,9 +174,9 @@
 
   t('requests.send: 임시 공개는 요청 단계 플래그로만 전달(기본 false)', async function (A, S) {
     var x = mk(S, { tastecard_v3_send_follow_request: { ok: true, id: 'r1', status: 'pending' } });
-    await x.a.requests.send({ targetUserId: 'u2', intro: { company: '삼성SDI' }, sourceGatheringId: null });
+    await x.a.requests.send({ targetUserId: 'u2', intro: { company: '샘플컴퍼니' }, sourceGatheringId: null });
     A.deep(x.calls[0][1], {
-      p_target: 'u2', p_intro: { company: '삼성SDI' }, p_source_gathering: null,
+      p_target: 'u2', p_intro: { company: '샘플컴퍼니' }, p_source_gathering: null,
       p_disclosure_contact: false, p_disclosure_allergy: false
     });
     await x.a.requests.send({ targetUserId: 'u2', requestDisclosure: { contact: true, allergy: 'yes' } });
@@ -318,12 +318,12 @@
 
   t('notes get/save/remove 와 DTO', async function (A, S) {
     var x = mk(S, {
-      tastecard_v3_get_note: { userId: 'u2', note: '삼성 기획', updatedAt: '2026-12-18T00:00:00Z' },
+      tastecard_v3_get_note: { userId: 'u2', note: '샘플 기획', updatedAt: '2026-12-18T00:00:00Z' },
       tastecard_v3_save_note: { userId: 'u2', note: '새 메모', updatedAt: '2026-12-18T01:00:00Z' },
       tastecard_v3_remove_note: { ok: true, removed: true }
     });
     var g = await x.a.notes.get('u2');
-    A.eq(g.note, '삼성 기획');
+    A.eq(g.note, '샘플 기획');
     var s = await x.a.notes.save('u2', '새 메모');
     A.deep(x.calls[1][1], { p_user: 'u2', p_note: '새 메모' });
     A.eq(s.note, '새 메모');
@@ -405,11 +405,11 @@
   });
 
   t('gatherings.myCard: 내 모임 카드 사본은 RPC 그대로 넘긴다', async function (A, S) {
-    var x = mk(S, { tastecard_v3_get_my_gathering_card: { ok: true, exists: true, gatheringId: 'g1', card: { nameKo: '김지현' } } });
+    var x = mk(S, { tastecard_v3_get_my_gathering_card: { ok: true, exists: true, gatheringId: 'g1', card: { nameKo: '가상테스터A' } } });
     var out = await x.a.gatherings.myCard('g1');
     A.deep(x.calls[0][1], { p_gathering: 'g1' });
     A.eq(out.exists, true);
-    A.eq(out.card.nameKo, '김지현');
+    A.eq(out.card.nameKo, '가상테스터A');
   });
 
   t('subscribe: 실시간 통로가 없으면 아무 일도 하지 않는 해지 함수', function (A, S) {

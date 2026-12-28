@@ -20,6 +20,7 @@
     python3 -m http.server 8811 --bind 127.0.0.1   (tastecard-web 루트)
     python3 tests/v3/stage4b3_ui_browser.py
 """
+import hashlib
 import json
 import os
 import re
@@ -248,7 +249,7 @@ def sec_b(browser):
     c.set_actor("b", "홍길동")
     b_theme = pg.evaluate("document.documentElement.dataset.appTheme")
     check("B5 앱 테마는 사용자 자기 화면 전용 (b 로 전환하면 b 의 Deep Teal)", b_theme == "Deep Teal", b_theme)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     check("B6 a 로 돌아오면 a 의 Obsidian 유지", pg.evaluate("document.documentElement.dataset.appTheme") == "Obsidian")
     # 어댑터 DTO 에 appTheme 미포함 (누출 금지)
     leak = pg.evaluate("""async () => { const a = window.__tc3App.getAdapter('a'); const p = await a.profile.get(); const q = await a.people.get('b'); const s = JSON.stringify(p) + JSON.stringify(q); return { hasKey: /appTheme/i.test(s), hasValue: s.includes('Obsidian') }; }""")
@@ -424,7 +425,7 @@ def sec_d(browser):
     pg.press('#root input[aria-label="이름 또는 ID"]', "Enter")
     pg.wait_for_timeout(200)
     dt = c.text()
-    check("D6 ID 검색 → 1건(김지현→이도윤 · 신원·관계만, 취향 없음)", "이도윤" in dt and "@demo_d" in dt and "아직 팔로우하지 않은 사람" in dt and "스페인" not in dt and "타파스" not in dt, dt)
+    check("D6 ID 검색 → 1건(가상테스터A→이도윤 · 신원·관계만, 취향 없음)", "이도윤" in dt and "@demo_d" in dt and "아직 팔로우하지 않은 사람" in dt and "스페인" not in dt and "타파스" not in dt, dt)
 
     # 팔로우 요청 작성 → 보낸 요청
     pg.locator('#root article').get_by_role("button", name="팔로우 요청", exact=True).click()
@@ -449,7 +450,7 @@ def sec_d(browser):
     pg.wait_for_timeout(200)
     inb = c.text()
     inb_btns = pg.evaluate("Array.from(document.querySelectorAll('#root .tc3-panel button')).map(b => b.textContent.trim())")
-    check("D11 받은 요청: 요청자 카드(연락처·알레르기 미공개) · 소개글 표시", "김지현" in inb and "가상 인사말" in inb and "미공개" in inb and "승인" in inb_btns and "거절" in inb_btns and "차단" in inb_btns, (inb[:200], inb_btns))
+    check("D11 받은 요청: 요청자 카드(연락처·알레르기 미공개) · 소개글 표시", "가상테스터A" in inb and "가상 인사말" in inb and "미공개" in inb and "승인" in inb_btns and "거절" in inb_btns and "차단" in inb_btns, (inb[:200], inb_btns))
     pg.locator('#root .tc3-panel').get_by_role("button", name="승인", exact=True).click()
     pg.wait_for_timeout(120)
     dlg = pg.locator("dialog").inner_text()
@@ -459,7 +460,7 @@ def sec_d(browser):
     check("D13 승인 후 상대별 공개 관리로 이동 · 토스트 유지", pg.evaluate("window.__tc3App.state.mode") == "permissions" and "상대별 공개 관리" in c.text() and "승인 완료" in c.status(), (pg.evaluate("window.__tc3App.state.mode"), c.status()))
 
     # a 로 전환 → view d (following)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("view", {"target": TARGET_D})
     vt = c.text()
     check("D14 승인 뒤 a→d view: d 의 저장 색(Sand) 카드 + '내가 팔로우하는 사람' + '팔로잉 ✓'",
@@ -507,12 +508,12 @@ def sec_d(browser):
     pg.locator('#sub button[data-sub="inbox"]').click()
     pg.wait_for_timeout(200)
     og = pg.locator('#root .tc3-panel').get_by_role("button", name="승인", exact=True)
-    check("D23 b 받은 요청에 a 의 맞팔 요청 도착", og.count() == 1 and "김지현" in c.text())
+    check("D23 b 받은 요청에 a 의 맞팔 요청 도착", og.count() == 1 and "가상테스터A" in c.text())
     og.click()
     pg.wait_for_timeout(100)
     c.click_confirm()
     pg.wait_for_timeout(200)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("view", {"target": TARGET_B})
     check("D24 맞팔 승인 뒤 다시 mutual ('서로 팔로잉 ✓')", "서로 팔로우하는 사람" in c.text() and "서로 팔로잉 ✓" in c.text())
     c.show("archive")
@@ -592,7 +593,7 @@ def sec_e(browser):
     # 공개 관리 진입 (박서연 대상)
     pg.locator('#root article', has_text="박서연").get_by_role("button", name="공개 관리", exact=True).click()
     pg.wait_for_timeout(180)
-    check("E3 공개 관리 대상자 이름·ID 표시 (김지현 (가상) · @demo_a 등)", "상대별 공개 관리" in c.text() and "박서연 · @demo_c" in c.text(), c.text()[:100])
+    check("E3 공개 관리 대상자 이름·ID 표시 (가상테스터A (가상) · @demo_a 등)", "상대별 공개 관리" in c.text() and "박서연 · @demo_c" in c.text(), c.text()[:100])
     c.click("선택 공개 모두 철회", wait=200)
     check("E4 '선택 공개 모두 철회' → 저장 완료 토스트 · 체크 해제", "선택 공개 모두 철회 완료" in c.status() and c.status() != "")
     c.click("팔로워 목록으로 돌아가기", wait=200)
@@ -662,25 +663,25 @@ def sec_e(browser):
     check("E16b 개인정보 설정 재진입 유지(이름 검색 허용 꺼짐 · Archive 보존 허용 켜짐)", pg.locator('#root input[aria-label="이름 검색 허용 (ID 검색은 유지)"]').is_checked() is False and pg.locator('#root input[aria-label="Archive 보존 허용"]').is_checked() is True)
     c.set_actor("b", "홍길동")
     c.show("search")
-    pg.fill('#root input[aria-label="이름 또는 ID"]', "김지현")
+    pg.fill('#root input[aria-label="이름 또는 ID"]', "가상테스터A")
     pg.press('#root input[aria-label="이름 또는 ID"]', "Enter")
     pg.wait_for_timeout(200)
-    check("E17 a 이름 검색 끔 → b 로 '김지현' 이름 검색 0건", "검색 결과 없음" in c.text())
+    check("E17 a 이름 검색 끔 → b 로 '가상테스터A' 이름 검색 0건", "검색 결과 없음" in c.text())
     pg.fill('#root input[aria-label="이름 또는 ID"]', "@demo_a")
     pg.press('#root input[aria-label="이름 또는 ID"]', "Enter")
     pg.wait_for_timeout(200)
-    check("E18 @demo_a ID 검색 → 1건(신원·관계만)", "김지현" in c.text() and "@demo_a" in c.text() and "프렌치" not in c.text())
-    c.set_actor("a", "김지현")
+    check("E18 @demo_a ID 검색 → 1건(신원·관계만)", "가상테스터A" in c.text() and "@demo_a" in c.text() and "프렌치" not in c.text())
+    c.set_actor("a", "가상테스터A")
     c.show("settings")
     pg.wait_for_timeout(120)
     pg.locator('#root input[aria-label="이름 검색 허용 (ID 검색은 유지)"]').check()
     c.click("개인정보 설정 저장", wait=200)
     c.set_actor("b", "홍길동")
     c.show("search")
-    pg.fill('#root input[aria-label="이름 또는 ID"]', "김지현")
+    pg.fill('#root input[aria-label="이름 또는 ID"]', "가상테스터A")
     pg.press('#root input[aria-label="이름 또는 ID"]', "Enter")
     pg.wait_for_timeout(200)
-    check("E19 이름 검색 다시 켜면 ON 복원('김지현' 1건)", "김지현" in c.text() and "검색 결과 없음" not in c.text())
+    check("E19 이름 검색 다시 켜면 ON 복원('가상테스터A' 1건)", "가상테스터A" in c.text() and "검색 결과 없음" not in c.text())
     c.close()
 
 
@@ -706,13 +707,13 @@ def sec_f(browser):
     c.show("theme")
     pg.locator('#root [data-action="card-color"][data-value="Rose"]').click()
     pg.wait_for_timeout(120)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("archive")
     pg.wait_for_timeout(120)
     check("F2 b 가 개인 명함 컬러(Rose)를 바꿔도 Archive 카드는 Navy 스냅샷 유지", c.attr("#root .card", "data-card-color") == "Navy" and c.css("#root .card", "backgroundColor") == "rgb(22, 35, 61)", c.attr("#root .card", "data-card-color"))
 
     # a 가 b 에게 다시 맞팔 요청 → b 승인 → 승인된 팔로워(a) 화면에 b 의 새 색(Rose) 반영
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("search")
     pg.fill('#root input[aria-label="이름 또는 ID"]', "@demo_b")
     pg.press('#root input[aria-label="이름 또는 ID"]', "Enter")
@@ -729,7 +730,7 @@ def sec_f(browser):
     pg.wait_for_timeout(80)
     c.click_confirm()
     pg.wait_for_timeout(200)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("view", {"target": TARGET_B})
     check("F3 개인 명함 컬러 변경(Rose)이 승인된 팔로워(a)의 상대 명함 상세에 반영", c.attr("#root .card", "data-card-color") == "Rose" and c.css("#root .card", "backgroundColor") == "rgb(247, 231, 228)", c.attr("#root .card", "data-card-color"))
 
@@ -745,7 +746,7 @@ def sec_f(browser):
     pg.wait_for_timeout(120)
     pg.locator('#root input[aria-label="Archive 보존 허용"]').uncheck()
     c.click("개인정보 설정 저장", wait=200)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("archive")
     pg.wait_for_timeout(150)
     at = c.text()
@@ -769,7 +770,7 @@ def sec_f(browser):
     pg.wait_for_timeout(80)
     c.click_confirm()
     pg.wait_for_timeout(200)
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("view", {"target": TARGET_D})
     pg.locator("#root details summary").click()
     pg.locator("#root details").get_by_role("button", name="팔로우 종료", exact=True).click()
@@ -873,7 +874,7 @@ def sec_g(browser):
     rt = c2.text()
     access = p2.evaluate("Array.from(document.querySelectorAll('#root .room-attendee')).map(e => [e.textContent.trim(), e.getAttribute('data-access')])")
     card_ids = p2.evaluate("Array.from(document.querySelectorAll('#root .card[data-user-id]')).map(e => e.getAttribute('data-user-id'))")
-    check("G8 모임방 인원·참석자 유지(3명) · 내가 차단한 사용자 표시", "3명 참여" in rt and access == [["김지현", "visible"], ["홍길동", "visible"], ["박서연 · 내가 차단한 사용자", "blocked_by_me"]], access)
+    check("G8 모임방 인원·참석자 유지(3명) · 내가 차단한 사용자 표시", "3명 참여" in rt and access == [["가상테스터A", "visible"], ["홍길동", "visible"], ["박서연 · 내가 차단한 사용자", "blocked_by_me"]], access)
     check("G9 차단 상대(c) 명함은 모임 공개 명함에서 숨김(hide_cards) — a·b 2장만", card_ids == ["a", "b"], card_ids)
     p2.locator('#root [data-room-tab="taste"]').click()
     p2.wait_for_timeout(150)
@@ -892,9 +893,9 @@ def sec_g(browser):
     check("G12 피차단자 직접 모임원 접근 → '열람할 수 없습니다.'", "열람할 수 없습니다." in c2.text())
     c2.show("blocks")
     p2.wait_for_timeout(120)
-    check("G13 피차단자 차단 목록은 빈 목록 (차단 사실 은닉)", "목록이 비어 있습니다." in c2.text() and "김지현" not in c2.text())
+    check("G13 피차단자 차단 목록은 빈 목록 (차단 사실 은닉)", "목록이 비어 있습니다." in c2.text() and "가상테스터A" not in c2.text())
     # 차단 해제
-    c2.set_actor("a", "김지현")
+    c2.set_actor("a", "가상테스터A")
     c2.show("blocks")
     p2.wait_for_timeout(120)
     c2.click("차단 해제", wait=120)
@@ -980,7 +981,7 @@ def sec_i(browser):
 
     res = pg.evaluate("""() => {
       const V = TasteCardV3;
-      const prof = { handle: 'demo_a', card: { nameKo: '김지현', nameEn: 'Demo A', likes: ['프렌치', '일식'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'], into: ['골프'], regions: ['서울'] }, allergy: { state: 'disclosed', items: ['가상 갑각류'] }, contact: { state: 'shared', value: 'demo-a@example.invalid' } };
+      const prof = { handle: 'demo_a', card: { nameKo: '가상테스터A', nameEn: 'Demo A', likes: ['프렌치', '일식'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'], into: ['골프'], regions: ['서울'] }, allergy: { state: 'disclosed', items: ['가상 갑각류'] }, contact: { state: 'shared', value: 'demo-a@example.invalid' } };
       const c1 = document.createElement('canvas');
       const L1 = V.SharePng.draw(c1, prof, V.Theme.resolveCardColor('Forest Green'));
       const px1 = Array.from(c1.getContext('2d').getImageData(2, 2, 1, 1).data);
@@ -1002,7 +1003,7 @@ def sec_i(browser):
           "가상 갑각류" not in res["text"] and "demo-a@example.invalid" not in res["text"] and "ALLERGY" not in res["text"] and "CONTACT" not in res["text"],
           res["text"][:200])
     check("I5 공유 PNG 공개 필드 6종만 (LIKES·DRINK PREFERENCE·AVOID·DINING NOTE·INTO·REGIONS)", res["L1"]["fields"] == ["LIKES", "DRINK PREFERENCE", "AVOID", "DINING NOTE", "INTO", "REGIONS"], res["L1"]["fields"])
-    check("I6 공유 PNG 에 이름·아이브로우·풋터 텍스트 포함", "김지현" in res["text"] and "TASTECARD · PRIVATE PALATE" in res["text"] and "A little taste of you." in res["text"])
+    check("I6 공유 PNG 에 이름·아이브로우·풋터 텍스트 포함", "가상테스터A" in res["text"] and "TASTECARD · PRIVATE PALATE" in res["text"] and "A little taste of you." in res["text"])
     # 다운로드 뒤 토스트
     check("I7 PNG 저장 뒤 토스트", "PNG 이미지를 저장했습니다." in c.status(), c.status())
     c.close()
@@ -1173,7 +1174,7 @@ def sec_j(browser):
     check("J22b 호스트가 자기 색만 Rose 로 바꾼다 · guest a 의 Navy 는 그대로",
           g2c.get("c") == "Rose" and g2c.get("a") == "Navy", g2c)
     # a 로 돌아가 자기 카드 확인
-    c.set_actor("a", "김지현")
+    c.set_actor("a", "가상테스터A")
     c.show("room", {"slug": "demo-room-2"})
     pg.wait_for_timeout(220)
     check("J22c a 시점 모임 카드 색은 여전히 Navy (호스트 변경과 무관)", c.attr("#root .card[data-room-card]", "data-room-color") == "Navy",
@@ -1309,9 +1310,32 @@ def sec_l(browser=None):
             blob += "\n" + open(f, encoding="utf-8").read()
         except Exception:
             pass
-    forbidden_real = ["to.jihyun", "keai@", "010-2614", "서초힐스", "서리풀", "삼성SDI", "삼성전자", "NYU", "지현님"]
-    hits_real = [x for x in forbidden_real if x in blob]
-    check("L1 실제 개인정보·계정 문자열 0 (가상 데이터만)", len(hits_real) == 0, hits_real)
+    # L1 가드 — 실제 개인정보·계정 문자열 조각은 저장소에 원문을 두지 않는다.
+    # 금지 문자열은 (길이, 소문자 SHA-256) 해시로만 보관하고, v3 코드 blob 의 같은 길이
+    # 부분문자열을 해시해 대조한다. (원문 목록은 저장소 밖 비공개 목록에서 관리)
+    forbidden_real_hashes = [
+        (9, "7ec6c70e545f0f9a65f76cbc49be1e2945d25df0c75d88bd166b510255419f38"),  # A_EMAIL_LOCAL
+        (5, "91ae098514668c747e257445fe8fcb6aa74cbc70d6ab5e0c6c49ad5aeb095925"),  # B_EMAIL_LOCAL
+        (8, "f9032ffee58c9fe996f58cb90a5625e4bb3cfe244d0410ca25cc290fd0950eee"),  # PHONE_PREFIX
+        (4, "2ec4b278990d6a9283ecc767b1abbbbf3bcdc6c195123c98c2b3a7065f0508b5"),  # ADDR_BUILDING
+        (3, "811a3297dc5f077b3a25ed69626009142fac6d23d9ba602de751eb04dbe61843"),  # ADDR_ROAD
+        (5, "a6db61f3764f484b0ed85da76dc60fd6ffc106acbec23230585a60b7ebe6f1c7"),  # WORK_1
+        (4, "73b47d6729b4db7771aa0420f7acb25500b525b13e8141841fc446924445d868"),  # WORK_2
+        (3, "a691b6bc04f1996c0ae05aab9c29067fdbcd2d521788b728071b453b1efd840f"),  # SCHOOL
+        (3, "8561082eddb2b3f3fa359fb330eac4a1c241798adae16dbb074fa031f2e4e124"),  # NAME_HONORIFIC
+    ]
+    low = blob.lower()
+    hits_real = []
+    for tok_len, digest in forbidden_real_hashes:
+        for i in range(0, len(low) - tok_len + 1):
+            if hashlib.sha256(low[i:i + tok_len].encode("utf-8")).hexdigest() == digest:
+                hits_real.append("len%d:%s…" % (tok_len, digest[:8]))
+                break
+    check("L1 실제 개인정보·계정 문자열 0 (가상 데이터만 · 해시 대조)", len(hits_real) == 0, hits_real)
+    # L1b 패턴 보조 가드 — 소비자 이메일 도메인·비합성 휴대폰 번호가 v3 코드에 없다
+    consumer_email = re.findall(r"@(?:gmail|naver|kakao|daum|hanmail|nate)\.", low)
+    non_synthetic_phone = [m for m in re.findall(r"(?<!\d)01[016789][-. ]?\d{3,4}[-. ]\d{4}(?!\d)", blob) if not m.startswith("010-0000")]
+    check("L1b 소비자 이메일 도메인·비합성 휴대폰 번호 0", len(consumer_email) == 0 and len(non_synthetic_phone) == 0, (consumer_email[:5], non_synthetic_phone[:5]))
     leftovers = ["모든 시안", "DESIGN PROTOTYPE", "화면과 테마는", "쇼룸", "STAGE 4B.3 / DESIGN", "concept"]
     hits_left = [x for x in leftovers if x in blob]
     check("L2 쇼룸·프로토타입 잔재 문구 0", len(hits_left) == 0, hits_left)
@@ -1342,15 +1366,15 @@ def sec_m(browser):
         exists: true, userId: 'a', handle: 'demo_a', version: 7, updatedAt: '2026-12-23T00:00:00Z',
         searchable: true, searchableExplicit: true, searchPolicy: null, adultConfirmed: true,
         cardColor: 'Forest Green',
-        card: { nameKo: '김지현', nameEn: 'Demo A', likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'],
+        card: { nameKo: '가상테스터A', nameEn: 'Demo A', likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['와인'], notes: ['조용한 자리'],
                 into: ['골프'], regions: ['서울'], noAlcohol: false, role: '기획', theme: 'ivory', cardColor: 'Forest Green' },
         sensitive: { contact: '', allergies: [], allergyStatus: 'unknown', allergyCollectConsent: false },
         recovery: { enabled: false, hasCode: false }, policy: { version: 'v' }
       };
       const roomCard = function (uid, color) {
-        return { userId: uid, handle: 'h_' + uid, displayName: { ko: uid === 'a' ? '김지현' : '홍길동', en: 'Demo' },
+        return { userId: uid, handle: 'h_' + uid, displayName: { ko: uid === 'a' ? '가상테스터A' : '홍길동', en: 'Demo' },
           cardColor: color, cardColorVersion: 2,
-          card: { nameKo: uid === 'a' ? '김지현' : '홍길동', nameEn: 'Demo', likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['와인'],
+          card: { nameKo: uid === 'a' ? '가상테스터A' : '홍길동', nameEn: 'Demo', likes: ['프렌치'], avoids: ['고수'], drinkPrefs: ['와인'],
                   notes: [], into: [], regions: [], noAlcohol: false, role: '', theme: 'ivory', cardColor: color } };
       };
       const items = [{ id: 'g1', slug: 'demo-room-1', title: '와인 모임 (가상)', date: '2027-01-10', description: '',
@@ -1369,7 +1393,7 @@ def sec_m(browser):
             },
             demoRoom: {
               cards: async function () { calls.push('demoRoom.cards'); return [roomCard('a', 'Sage'), roomCard('b', 'Navy')]; },
-              roster: async function () { return [{ displayName: '김지현', access: 'visible' }, { displayName: '홍길동', access: 'visible' }]; },
+              roster: async function () { return [{ displayName: '가상테스터A', access: 'visible' }, { displayName: '홍길동', access: 'visible' }]; },
               setMyCardColor: async function (slug, c, o) { calls.push('demoRoom.setMyCardColor:' + c); return { ok: true, cardColor: c, version: 3 }; }
             },
             requests: { list: async function () { return { items: [], nextCursor: null, total: 0, counts: {} }; } },
