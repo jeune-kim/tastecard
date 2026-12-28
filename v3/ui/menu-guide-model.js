@@ -42,6 +42,12 @@
   var COURSE_ROLE_LABELS = { main: '메인', appetizer: '전채', other: '사이드·기타', dessert: '디저트' };
   var COURSE_ROLE_ORDER = ['main', 'appetizer', 'other', 'dessert'];
   var NOTICE_B1_SHARE = '※ 알레르기 정보 확인이 필요해 맞춤 추천은 생략했습니다.';
+  /* LEX-I03 — 알레르기 '없음(explicit_none/none)' 상태와 비어 있지 않은 알레르기 항목이 함께 온 모순 입력.
+     상태를 믿고 항목을 버리면 "알레르기 없음"으로 추천이 나가므로, 모순을 표시만 하고 항목은 분류·노출하지 않는다(B1 보류 · 내부 문구만). */
+  var B1_REASON_CONTRADICTION = 'held_allergy_contradiction';
+  var NOTICE_ALLERGY_CONTRADICTION = '알레르기 정보가 서로 맞지 않아 확인이 필요해요 — 알레르기 항목이 함께 저장된 "없음" 상태는 알레르기 없음으로 처리하지 않고, 확인 전까지 맞춤 추천을 모두 보류합니다. 해당 참석자 명함에서 알레르기 항목을 다시 저장하거나, 식당 예약 전 직접 확인해 주세요.';
+  var B1_CONTRADICTION_MESSAGE = '알레르기 정보 확인 필요 — 알레르기 항목과 "없음" 상태가 함께 저장되어 맞춤 메뉴 추천을 보류했어요.';
+  var B1_CONTRADICTION_DRINK_MESSAGE = '알레르기 정보 확인 필요 — 알레르기 항목과 "없음" 상태가 함께 저장되어 맞춤 음료 추천을 보류했어요.';
   var NOTICE_NO_MENU_SHARE = '※ 조건을 만족하는 추천 메뉴가 없습니다.';
   var SHARE_HEADER = '[모임 메뉴 참고사항 — 참고용, 안전 보장 아님]';
   var SHARE_FOOTER = '※ 이 요약은 복사 시점 기준입니다. 이미 복사·공유된 외부 사본은 철회할 수 없습니다.';
@@ -516,24 +522,54 @@
   }
 
   /* ---------------------------------------------------------------- 카드 정규화 · 분류 */
+  /* LEX-I03 — '없음' 상태 + 비어 있지 않은 유효 알레르기 항목이 함께 온 모순 입력의 항목 수.
+     유효 판정은 공개 경로의 nonEmpty 와 같은 normText 규칙(폭0 제거 · 반각 · trim · 소문자 · 공백 축약)을 쓴다.
+     null·undefined·빈 문자열·공백뿐인 항목은 항목 없음으로 본다. 배열이 아닌 items 는 단일 항목으로 본다. */
+  function validAllergyItemCount(list) {
+    if (!Array.isArray(list)) list = (list == null ? [] : [list]);
+    var n = 0;
+    list.forEach(function (x) {
+      if (x == null) return; // null·undefined 는 항목 없음
+      var s;
+      try { s = typeof x === 'string' ? x : String(x); } catch (e) { s = ''; }
+      if (normText(s).length > 0) n++;
+    });
+    return n;
+  }
   function normalizeCard(c) {
     c = c || {};
     var card = c.card || c;
     var state = 'private', items = [];
+    // 이미 정규화된 카드(evaluate → classifyCard 가 normalizeCard 를 한 번 더 통과)의 모순 표시를 보존한다.
+    var priorContradiction = c.allergyContradiction === true ? (c.allergyContradictionItemCount || 1) : 0;
+    var contradictionItems = 0;
     if (c.allergy && typeof c.allergy === 'object' && c.allergy.state) {
       if (c.allergy.state === 'disclosed') { state = 'disclosed'; items = (c.allergy.items || []).slice(); }
-      else if (c.allergy.state === 'explicit_none') { state = 'none'; items = []; }
+      else if (c.allergy.state === 'explicit_none' || c.allergy.state === 'none') {
+        state = c.allergy.state === 'explicit_none' ? 'none' : 'private'; // 객체 상태 'none' 은 기존대로 비공개(미지 상태 보수 처리) — 단 항목이 함께 오면 모순
+        items = [];
+        contradictionItems = validAllergyItemCount(c.allergy.items) + validAllergyItemCount(c.allergies);
+        if (card !== c && card.allergies !== c.allergies) contradictionItems += validAllergyItemCount(card.allergies);
+      }
       else { state = 'private'; items = []; }
     } else if (c.allergyState) {
-      state = c.allergyState === 'disclosed' ? 'disclosed' : c.allergyState === 'none' ? 'none' : 'private';
+      state = c.allergyState === 'disclosed' ? 'disclosed' : (c.allergyState === 'none' || c.allergyState === 'explicit_none') ? 'none' : 'private';
       items = (c.allergies || card.allergies || []).slice();
+      if (state === 'none') {
+        contradictionItems = validAllergyItemCount(c.allergies);
+        if (card !== c && card.allergies !== c.allergies) contradictionItems += validAllergyItemCount(card.allergies);
+      }
     }
+    if (priorContradiction > contradictionItems) contradictionItems = priorContradiction;
+    if (contradictionItems > 0) items = []; // 모순 항목은 분류·노출하지 않는다(원문을 정규화 결과에 남기지 않음)
     return {
       userId: c.userId != null ? c.userId : (card.userId != null ? card.userId : null),
       likes: (card.likes || c.likes || []).slice(),
       avoids: (card.avoids || c.avoids || []).slice(),
       allergyState: state,
       allergies: items,
+      allergyContradiction: contradictionItems > 0,
+      allergyContradictionItemCount: contradictionItems,
       drinkPrefs: (card.drinkPrefs || c.drinkPrefs || c.drinks || []).slice(),
       noAlcohol: (card.noAlcohol !== undefined ? card.noAlcohol : c.noAlcohol) === true,
       notes: (card.notes || c.notes || []).slice(),
@@ -545,6 +581,7 @@
     var c = normalizeCard(card);
     var person = {
       userId: c.userId, allergyState: c.allergyState, anomaly: false,
+      allergyContradiction: false, allergyContradictionItemCount: 0,
       allergySeeds: [], fromMaySeeds: [], dietary: [], dietaryPrefs: [],
       unclassifiedAllergy: [], allAllergyUnclassified: false,
       likeTerms: [], avoidTerms: [], unclassifiedAvoid: [],
@@ -556,13 +593,19 @@
     function addSeed(s) { var k = JSON.stringify([s.group, s.subtype || null, s.subgroup || null, !!s.fromMay]); if (!seenSeed[k]) { seenSeed[k] = true; person.allergySeeds.push(s); } }
 
     // ---- 알레르기 ----
-    if (c.allergyState === 'disclosed') {
-      var nonEmpty = c.allergies.map(function (x) { return normText(x); }).filter(function (x) { return x.length > 0; });
+    // LEX-I03: '없음' 상태와 항목이 함께 온 모순 입력은 항목을 분류하지 않고(임의 그룹 추정 금지) 확인 필요로 표시한다.
+    if (c.allergyContradiction) {
+      person.allergyContradiction = true;
+      person.allergyContradictionItemCount = c.allergyContradictionItemCount;
+    } else if (c.allergyState === 'disclosed') {
+      var nonEmpty = c.allergies.map(function (x) { return x == null ? '' : normText(typeof x === 'string' ? x : String(x)); }).filter(function (x) { return x.length > 0; });
       if (!nonEmpty.length) {
         person.anomaly = true; // allergy_data_anomaly — none 과 합치지 않는다
       } else {
         var classifiedAny = 0;
         c.allergies.forEach(function (raw) {
+          if (raw == null) return;
+          if (typeof raw !== 'string') raw = String(raw);
           if (!normText(raw)) return;
           var r = classifyAllergyString(raw, lex, idx);
           classifiedAny += r.classified;
@@ -976,6 +1019,7 @@
       flags: { singleCard: false, allergyUnconfirmed: false, noPreferenceSignal: false, noCandidates: false },
       people: [], publicCardCount: normalized.length,
       privateCount: 0, anomalyCount: 0, unclassifiedAllergyCount: 0, unclassifiedAllergyParticipants: 0,
+      allergyContradictionParticipants: 0, allergyContradictionItems: 0,
       mustAvoid: [], betterAvoid: [], conflicts: [], candidates: [], checkNeededCandidates: [], excluded: [],
       drinkGuide: { alcohol: [], noAlcohol: [], recommendedAlcohol: [], recommendedNoAlcohol: [], checkNeededAlcohol: [], checkNeededNoAlcohol: [], recommendationTier: 'none', mustAvoid: [], possible: [], insufficient: [] },
       reservation: { noAlcohol: false, avoidLabels: [], likeLabels: [], avoidLabelsShare: [], likeLabelsShare: [], diningLabels: [], drinkLabels: [] },
@@ -1002,15 +1046,20 @@
         internal.unclassifiedAllergyCount += p.unclassifiedAllergy.length;
         if (p.unclassifiedAllergy.length) internal.unclassifiedAllergyParticipants++;
       }
+      if (p.allergyContradiction) { internal.allergyContradictionParticipants++; internal.allergyContradictionItems += p.allergyContradictionItemCount; }
     });
     internal.flags.singleCard = normalized.length === 1;
-    internal.flags.allergyUnconfirmed = (internal.privateCount + internal.anomalyCount + internal.unclassifiedAllergyParticipants) > 0;
+    internal.flags.allergyUnconfirmed = (internal.privateCount + internal.anomalyCount + internal.unclassifiedAllergyParticipants + internal.allergyContradictionParticipants) > 0;
 
     var totalLike = 0; people.forEach(function (p) { totalLike += p.likeTerms.length; });
     internal.flags.noPreferenceSignal = totalLike === 0;
-    var heldB1 = internal.unclassifiedAllergyCount > 0; // Layer B
+    // LEX-I03: 알레르기 '없음' 상태 + 항목 모순도 B1(추천 보류) — 음식·음료 맞춤 추천 모두 보류.
+    var heldB1 = internal.unclassifiedAllergyCount > 0 || internal.allergyContradictionParticipants > 0; // Layer B
 
-    if (heldB1) { internal.layer = 'B'; internal.gateId = 'B1'; internal.reason = 'held_unclassified_allergen'; }
+    if (heldB1) {
+      internal.layer = 'B'; internal.gateId = 'B1';
+      internal.reason = internal.allergyContradictionParticipants > 0 ? B1_REASON_CONTRADICTION : 'held_unclassified_allergen';
+    }
 
     // ---- 시드 취합 ----
     var seedAgg = {}; // key -> {seed, users:Set, fromMay, rawKeys}
@@ -1393,7 +1442,9 @@
       privateCount: internal.privateCount,
       anomalyCount: internal.anomalyCount,
       unclassifiedAllergyCount: internal.unclassifiedAllergyCount,
-      unclassifiedAllergyParticipants: internal.unclassifiedAllergyParticipants
+      unclassifiedAllergyParticipants: internal.unclassifiedAllergyParticipants,
+      allergyContradictionParticipants: internal.allergyContradictionParticipants,
+      allergyContradictionItems: internal.allergyContradictionItems
     };
 
     return finalize(internal);
@@ -1437,7 +1488,13 @@
     if (internal.privateCount > 0) view.banner.badges.push({ id: 'D2-private', label: '알레르기 미확인 참석자 ' + internal.privateCount + '명 — 주문 전 직접 확인 필요' });
     if (internal.anomalyCount > 0) view.banner.badges.push({ id: 'D2-anomaly', label: '알레르기 정보 확인 필요 ' + internal.anomalyCount + '명 — 주문 전 직접 확인' });
     if (internal.unclassifiedAllergyParticipants > 0) view.banner.badges.push({ id: 'D2-unclassified', label: '알레르기 정보 확인 필요 ' + internal.unclassifiedAllergyParticipants + '명 — 주문 전 직접 확인' });
-    if (internal.unclassifiedAllergyCount > 0) view.banner.badges.push({ id: 'B1', label: '분류 불가 알레르기 ' + internal.unclassifiedAllergyCount + '건 → 추천 보류' });
+    if (internal.allergyContradictionParticipants > 0) view.banner.badges.push({ id: 'D2-contradiction', label: '알레르기 정보 확인 필요 ' + internal.allergyContradictionParticipants + '명 — 주문 전 직접 확인' });
+    if (internal.unclassifiedAllergyCount > 0 || internal.allergyContradictionParticipants > 0) {
+      var b1Parts = [];
+      if (internal.unclassifiedAllergyCount > 0) b1Parts.push('분류 불가 알레르기 ' + internal.unclassifiedAllergyCount + '건');
+      if (internal.allergyContradictionParticipants > 0) b1Parts.push('알레르기 정보 불일치 ' + internal.allergyContradictionParticipants + '명');
+      view.banner.badges.push({ id: 'B1', label: b1Parts.join(' · ') + ' → 추천 보류' });
+    }
 
     function calcItems(list) {
       return list.map(function (it) {
@@ -1463,7 +1520,8 @@
     if (flags.allergyUnconfirmed) {
       var chk = [];
       if (internal.privateCount > 0) chk.push('알레르기 미확인 참석자 ' + internal.privateCount + '명 — 주문 전 직접 확인 필요');
-      if (internal.anomalyCount > 0 || internal.unclassifiedAllergyParticipants > 0) chk.push('알레르기 정보 확인 필요 ' + (internal.anomalyCount + internal.unclassifiedAllergyParticipants) + '명 — 주문 전 직접 확인');
+      if (internal.anomalyCount > 0 || internal.unclassifiedAllergyParticipants > 0 || internal.allergyContradictionParticipants > 0) chk.push('알레르기 정보 확인 필요 ' + (internal.anomalyCount + internal.unclassifiedAllergyParticipants + internal.allergyContradictionParticipants) + '명 — 주문 전 직접 확인');
+      if (internal.allergyContradictionParticipants > 0) chk.push(NOTICE_ALLERGY_CONTRADICTION);
       var dietaryTerms = [];
       internal.people.forEach(function (p) { (p.unclassifiedAllergy || []).forEach(function (u) { if (u.code === 'dietary_term_in_allergy_field' && u.label && dietaryTerms.indexOf(u.label) < 0) dietaryTerms.push(u.label); }); });
       if (dietaryTerms.length) chk.push('알레르기 칸에 식이 관련 항목(' + dietaryTerms.join(' · ') + ')이 입력되었어요 — 알레르기인지 식이 제한·선호인지 확인해 주세요. 확인 전에는 맞춤 추천을 보류합니다.');
@@ -1502,7 +1560,7 @@
     var cards = internal.candidates.map(viewCard);
     var checkCards = (internal.checkNeededCandidates || []).map(viewCard);
     var gmEmpty = '';
-    if (internal.gateId === 'B1') gmEmpty = '분류할 수 없는 알레르기 항목이 있어 맞춤 메뉴 추천을 보류했어요.';
+    if (internal.gateId === 'B1') gmEmpty = internal.reason === B1_REASON_CONTRADICTION ? B1_CONTRADICTION_MESSAGE : '분류할 수 없는 알레르기 항목이 있어 맞춤 메뉴 추천을 보류했어요.';
     else if (flags.noPreferenceSignal) gmEmpty = '공통 선호 정보가 아직 없어 맞춤 추천을 만들 수 없어요.';
     else if (flags.noCandidates) gmEmpty = '조건을 모두 만족하는 메뉴 후보가 없습니다. ' + (internal.d4Reason === 'insufficient_data' ? '재료 정보가 충분한 메뉴가 없습니다 — 식당에 재료를 확인해 주세요.' : '알레르기·엄격 회피 조건을 모두 피할 수 있는 메뉴가 사전에 없습니다 — 식당과 직접 상의해 주세요.');
     else if (!cards.length) gmEmpty = TASTE_MATCH_EMPTY;
@@ -1530,7 +1588,7 @@
     // Drink Guide (⑧)
     var dg = internal.drinkGuide;
     var dgItems = [];
-    if (internal.gateId === 'B1') dgItems.push({ label: '분류할 수 없는 알레르기 항목이 있어 맞춤 음료 추천을 보류했어요.', count: null, note: '' });
+    if (internal.gateId === 'B1') dgItems.push({ label: internal.reason === B1_REASON_CONTRADICTION ? B1_CONTRADICTION_DRINK_MESSAGE : '분류할 수 없는 알레르기 항목이 있어 맞춤 음료 추천을 보류했어요.', count: null, note: '' });
     else {
       dg.alcohol.forEach(function (x) { dgItems.push({ label: '주류: ' + x.label, count: x.count, note: '선호 음료' }); });
       if (dg.recommendedAlcohol.length) dgItems.push({ label: '추천 주류: ' + dg.recommendedAlcohol.map(function (x) { return x.label; }).join(' · '), count: null, note: '' });
@@ -1578,7 +1636,7 @@
       previewText: internal.shareText || '',
       signature: canonicalJSON(internal.share)
     };
-    view.messages = { b1: internal.gateId === 'B1' ? '분류할 수 없는 알레르기 항목이 있어 맞춤 메뉴 추천을 보류했어요.' : null };
+    view.messages = { b1: internal.gateId === 'B1' ? (internal.reason === B1_REASON_CONTRADICTION ? B1_CONTRADICTION_MESSAGE : '분류할 수 없는 알레르기 항목이 있어 맞춤 메뉴 추천을 보류했어요.') : null };
     return view;
   }
 
@@ -1969,6 +2027,8 @@
     NOTICE_STANDARD: NOTICE_STANDARD, NOTICE_ALLERGY_NEUTRAL: NOTICE_ALLERGY_NEUTRAL, NOTICE_SCREEN_BANNER: NOTICE_SCREEN_BANNER,
     NOTICE_IRREVOCABLE: NOTICE_IRREVOCABLE, NOTICE_RESIDUAL: NOTICE_RESIDUAL, NOTICE_SINGLE_CARD: NOTICE_SINGLE_CARD,
     NOTICE_B1_SHARE: NOTICE_B1_SHARE, NOTICE_NO_MENU_SHARE: NOTICE_NO_MENU_SHARE,
+    B1_REASON_CONTRADICTION: B1_REASON_CONTRADICTION, NOTICE_ALLERGY_CONTRADICTION: NOTICE_ALLERGY_CONTRADICTION,
+    B1_CONTRADICTION_MESSAGE: B1_CONTRADICTION_MESSAGE, B1_CONTRADICTION_DRINK_MESSAGE: B1_CONTRADICTION_DRINK_MESSAGE,
     NOTICE_CHECK_NEEDED_SHARE: NOTICE_CHECK_NEEDED_SHARE, NOTICE_CHECK_NEEDED_CANDIDATES: NOTICE_CHECK_NEEDED_CANDIDATES,
     COURSE_ROLE_LABELS: COURSE_ROLE_LABELS, COURSE_ROLE_ORDER: COURSE_ROLE_ORDER.slice(),
     SHARE_HEADER: SHARE_HEADER, SHARE_FOOTER: SHARE_FOOTER, SHARE_RESERVATION_NOTICE: SHARE_RESERVATION_NOTICE, SHARE_ALLERGY_NOTICE: SHARE_ALLERGY_NOTICE,
